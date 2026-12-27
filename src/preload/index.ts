@@ -13,6 +13,8 @@ import type {
   MediaDetail,
   MediaReviewItem,
   MediaSummary,
+  NativePlayerOpenPayload,
+  NativePlayerResult,
   SearchChunkEvent,
   SearchProgressEvent,
   SkipConfig,
@@ -20,6 +22,9 @@ import type {
   UpdateState,
   VideoSource,
   WatchHistoryItem,
+  WebDavConfig,
+  WebDavSyncResult,
+  WebDavTestResult,
   WebRuleProbeResult,
   WebSiteRule
 } from '../shared/types'
@@ -101,20 +106,26 @@ const api = {
       meta?: Partial<AggregatedSearchResult>
       fromCache?: boolean
     }>,
-  onLinesChunk: (cb: (ev: LinesChunkEvent) => void) => {
+  onLinesChunk: (cb: (ev: LinesChunkEvent) => void): (() => void) => {
     const listener = (_e: Electron.IpcRendererEvent, data: LinesChunkEvent) => cb(data)
     ipcRenderer.on('search:linesChunk', listener)
-    return () => ipcRenderer.removeListener('search:linesChunk', listener)
+    return () => {
+      ipcRenderer.removeListener('search:linesChunk', listener)
+    }
   },
-  onSearchProgress: (cb: (ev: SearchProgressEvent) => void) => {
+  onSearchProgress: (cb: (ev: SearchProgressEvent) => void): (() => void) => {
     const listener = (_e: Electron.IpcRendererEvent, data: SearchProgressEvent) => cb(data)
     ipcRenderer.on('search:progress', listener)
-    return () => ipcRenderer.removeListener('search:progress', listener)
+    return () => {
+      ipcRenderer.removeListener('search:progress', listener)
+    }
   },
-  onSearchChunk: (cb: (ev: SearchChunkEvent) => void) => {
+  onSearchChunk: (cb: (ev: SearchChunkEvent) => void): (() => void) => {
     const listener = (_e: Electron.IpcRendererEvent, data: SearchChunkEvent) => cb(data)
     ipcRenderer.on('search:chunk', listener)
-    return () => ipcRenderer.removeListener('search:chunk', listener)
+    return () => {
+      ipcRenderer.removeListener('search:chunk', listener)
+    }
   },
 
   // ---- Stream Proxy, Sniffer & External Player ----
@@ -145,10 +156,12 @@ const api = {
     ipcRenderer.invoke('danmaku:fetch', payload) as Promise<DanmakuResult>,
   fetchDanmakuStream: (payload: { requestId: string; title: string; episode: number; episodeName?: string }) =>
     ipcRenderer.invoke('danmaku:fetchStream', payload) as Promise<DanmakuResult>,
-  onDanmakuStreamUpdate: (cb: (ev: DanmakuStreamEvent) => void) => {
+  onDanmakuStreamUpdate: (cb: (ev: DanmakuStreamEvent) => void): (() => void) => {
     const listener = (_e: Electron.IpcRendererEvent, data: DanmakuStreamEvent) => cb(data)
     ipcRenderer.on('danmaku:streamUpdate', listener)
-    return () => ipcRenderer.removeListener('danmaku:streamUpdate', listener)
+    return () => {
+      ipcRenderer.removeListener('danmaku:streamUpdate', listener)
+    }
   },
   clearDanmakuCache: () => ipcRenderer.invoke('danmaku:clearCache') as Promise<boolean>,
   clearLineCache: () => ipcRenderer.invoke('cache:clearLines') as Promise<boolean>,
@@ -242,6 +255,26 @@ const api = {
   updateSettings: (patch: Partial<AppSettings>) =>
     ipcRenderer.invoke('settings:update', patch) as Promise<AppSettings>,
 
+  // ---- WebDAV Multi-Device Sync ----
+  testWebDav: (cfg: Pick<WebDavConfig, 'serverUrl' | 'username' | 'password'>) =>
+    ipcRenderer.invoke('webdav:test', cfg) as Promise<WebDavTestResult>,
+  syncWebDav: (scope?: 'all' | 'watch' | 'rules') =>
+    ipcRenderer.invoke('webdav:sync', scope || 'all') as Promise<WebDavSyncResult>,
+
+  // ---- Mobile Native Player Hook (Android ExoPlayer) ----
+  openNativePlayer: async (_payload: NativePlayerOpenPayload): Promise<NativePlayerResult | null> =>
+    null,
+  pushNativeDanmaku: async (_items: DanmakuItem[]): Promise<void> => {},
+  pushNativeLines: async (_payload: {
+    lines: SourceLine[]
+    done: boolean
+    bestLineKey?: string
+  }): Promise<void> => {},
+  pushNativeDetail: async (_detail: MediaDetail): Promise<void> => {},
+  onNativePlayerEpisodeChange: (
+    _cb: (ev: { lineIndex: number; episodeIndex: number; episodeName: string }) => void
+  ): (() => void) => () => {},
+
   // ---- Auto Updater ----
   getUpdateState: () => ipcRenderer.invoke('updater:getState') as Promise<UpdateState>,
   checkForUpdates: (silent?: boolean) =>
@@ -249,10 +282,12 @@ const api = {
   downloadUpdate: () => ipcRenderer.invoke('updater:download'),
   quitAndInstall: () => ipcRenderer.invoke('updater:install'),
   ignoreUpdateVersion: (version: string) => ipcRenderer.invoke('updater:ignore', version),
-  onUpdateState: (cb: (state: UpdateState) => void) => {
+  onUpdateState: (cb: (state: UpdateState) => void): (() => void) => {
     const listener = (_e: Electron.IpcRendererEvent, state: UpdateState) => cb(state)
     ipcRenderer.on('updater:state', listener)
-    return () => ipcRenderer.removeListener('updater:state', listener)
+    return () => {
+      ipcRenderer.removeListener('updater:state', listener)
+    }
   }
 }
 

@@ -465,7 +465,7 @@ export class WebRuleEngine {
       const groupNames: string[] = []
       if (rule.episodeGroupNameSelector) {
         $(rule.episodeGroupNameSelector).each((_, el) => {
-          const n = $(el).text().replace(/\s+/g, ' ').trim()
+          const n = $(el).text().replace(/[\uE000-\uF8FF]/g, '').replace(/\s+/g, ' ').trim()
           if (n) groupNames.push(n)
         })
       }

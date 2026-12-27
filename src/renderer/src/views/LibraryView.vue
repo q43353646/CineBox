@@ -3,6 +3,8 @@ import { ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { Bookmark, Clock, Play, Trash2 } from 'lucide-vue-next'
 import type { FavoriteItem, WatchHistoryItem } from '@shared/types'
+import { isMobileApp } from '../bridge/env'
+import { launchMobileNativePlayback } from '../bridge/mobilePlayerLauncher'
 import { useAppStore } from '../stores/appStore'
 import { usePlayerStore } from '../stores/playerStore'
 
@@ -19,38 +21,52 @@ function formatTime(sec: number): string {
 }
 
 function playFromHistory(h: WatchHistoryItem) {
-  playerStore.openFromMedia(
-    {
-      id: h.key,
-      title: h.title,
-      poster: h.poster,
-      year: h.year,
-      typeName: h.typeName,
-      doubanId: h.doubanId
-    },
-    {
-      initialSourceId: h.sourceId,
-      initialEpisodeIndex: h.episodeIndex,
-      initialPositionSec: h.positionSec
-    }
-  )
-  router.push('/player')
-}
-
-function openDetailFromHistory(h: WatchHistoryItem) {
-  playerStore.openDetail({
+  const media = {
     id: h.key,
     title: h.title,
     poster: h.poster,
     year: h.year,
     typeName: h.typeName,
     doubanId: h.doubanId
-  })
+  }
+  const opts = {
+    initialSourceId: h.sourceId,
+    initialEpisodeIndex: h.episodeIndex,
+    initialEpisodeName: h.episodeName,
+    initialPositionSec: h.positionSec
+  }
+  if (isMobileApp) {
+    launchMobileNativePlayback(media, opts)
+    return
+  }
+  playerStore.openFromMedia(media, opts)
+  router.push('/player')
+}
+
+function openDetailFromHistory(h: WatchHistoryItem) {
+  const media = {
+    id: h.key,
+    title: h.title,
+    poster: h.poster,
+    year: h.year,
+    typeName: h.typeName,
+    doubanId: h.doubanId
+  }
+  if (isMobileApp) {
+    launchMobileNativePlayback(media, {
+      initialSourceId: h.sourceId,
+      initialEpisodeIndex: h.episodeIndex,
+      initialEpisodeName: h.episodeName,
+      initialPositionSec: h.positionSec
+    })
+    return
+  }
+  playerStore.openDetail(media)
   router.push('/detail')
 }
 
 function openDetailFromFavorite(f: FavoriteItem) {
-  playerStore.openDetail({
+  const media = {
     id: f.key,
     title: f.title,
     poster: f.poster,
@@ -59,7 +75,12 @@ function openDetailFromFavorite(f: FavoriteItem) {
     typeName: f.typeName,
     remarks: f.remarks,
     doubanId: f.doubanId
-  })
+  }
+  if (isMobileApp) {
+    launchMobileNativePlayback(media)
+    return
+  }
+  playerStore.openDetail(media)
   router.push('/detail')
 }
 
@@ -70,7 +91,7 @@ async function clearAllHistory() {
 </script>
 
 <template>
-  <div class="h-full overflow-y-auto px-6 py-5 space-y-5">
+  <div class="h-full overflow-y-auto px-3.5 md:px-6 py-4 md:py-5 space-y-4 md:space-y-5">
     <div class="flex items-center justify-between">
       <div class="flex items-center gap-2">
         <button

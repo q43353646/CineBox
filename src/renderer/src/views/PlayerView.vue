@@ -38,7 +38,14 @@ import type {
 } from '@shared/types'
 import { useAppStore } from '../stores/appStore'
 import { usePlayerStore } from '../stores/playerStore'
+import { isNativeAndroid } from '../bridge/env'
 import { convertChinese } from '@shared/zhConvert'
+import {
+  matchEpisodeIndexInLine,
+  orderLinesForDisplay,
+  pickBestAutoSwitchTarget,
+  pickFallbackLineForError
+} from '@shared/episodeMatch'
 
 const router = useRouter()
 const appStore = useAppStore()
@@ -103,6 +110,8 @@ let skipOutroTriggered = false
 let failedLineIndices = new Set<number>()
 let currentResolvedRawUrl = ''
 let userManuallySwitchedLine = false
+let desiredEpisodeName = ''
+let pendingResumeSecForMissingEp = 0
 let activeStreamRequestId = ''
 let activeDanmakuRequestId = ''
 let unsubscribeLinesChunk: (() => void) | null = null
@@ -113,6 +122,9 @@ const lines = computed<SourceLine[]>(() => session.value?.lines || [])
 const currentLine = computed<SourceLine | null>(() => lines.value[activeLineIdx.value] || null)
 const episodes = computed(() => currentLine.value?.episodes || [])
 const currentEpisode = computed(() => episodes.value[activeEpIdx.value] || null)
+const orderedDisplayLines = computed(() =>
+  orderLinesForDisplay(lines.value, currentEpisode.value, episodes.value.length)
+)
 const isFavorited = computed(() => (session.value ? appStore.isFavorited(session.value.key) : false))
 const totalDanmakuCount = computed(() => rawDanmaku.value.length + localDanmaku.value.length)
 
@@ -202,11 +214,26 @@ function buildFilteredArtDanmu(): Danmu[] {
 
 async function applyDanmakuToPlayer() {
   applyDanmakuCssVars()
+  const list = buildFilteredArtDanmu()
+  if (isAndroidNative) {
+    if (nativePlayerActive.value && list.length > 0) {
+      window.cinebox
+        .pushNativeDanmaku(
+          list.map((d) => ({
+            time: d.time,
+            text: d.text,
+            mode: (d.mode || 0) as 0 | 1 | 2,
+            color: d.color || '#ffffff'
+          }))
+        )
+        .catch(() => {})
+    }
+    return
+  }
   if (!danmukuPlugin) return
   const s = appStore.settings
   const areaPct = Math.max(25, Math.min(100, s?.danmakuAreaPercent ?? 80))
   const marginBottom = `${100 - areaPct}%` as `${number}%`
-  const list = buildFilteredArtDanmu()
   danmukuPlugin.config({
     danmuku: list,
     opacity: danmakuOpacity.value,
@@ -449,6 +476,14 @@ function buildQualitySelector() {
     }
   }
   lines.value.forEach((line, idx) => {
+    // 清晰度菜单严格过滤：不显示没有当前集数的线路（当前正播线路始终保留）
+    if (
+      idx !== activeLineIdx.value &&
+      currentEpisode.value &&
+      matchEpisodeIndexInLine(line, currentEpisode.value, episodes.value.length) < 0
+    ) {
+      return
+    }
     const q = idx === activeLineIdx.value ? detectedResolution.value : line.qualityLabel || '高清'
     items.push({
       html: `${line.sourceName} · ${q}`,
@@ -476,7 +511,6 @@ function syncArtControlLabels() {
       position: 'right',
       index: 12,
       html: detectedResolution.value || '清晰度',
-      tooltip: '切换清晰度 / 高清线路',
       style: {
         padding: '0 9px',
         fontSize: '12px',
@@ -500,7 +534,6 @@ function syncArtControlLabels() {
       position: 'right',
       index: 13,
       html: currentSpeed.value === 1 ? '倍速' : `${currentSpeed.value}x`,
-      tooltip: '倍速播放',
       style: {
         padding: '0 9px',
         fontSize: '12px',
@@ -558,8 +591,107 @@ async function saveCurrentProgress() {
   })
 }
 
+const isAndroidNative = isNativeAndroid()
+const nativePlayerActive = ref(false)
+
+async function launchAndroidNativePlayer(
+  playableUrl: string,
+  isHls: boolean,
+  seekSec: number
+) {
+  if (!session.value || !currentLine.value || !currentEpisode.value) return
+  nativePlayerActive.value = true
+  try {
+    const filteredDm = buildFilteredArtDanmu().map((d) => ({
+      time: d.time,
+      text: d.text,
+      mode: (d.mode || 0) as 0 | 1 | 2,
+      color: d.color || '#ffffff'
+    }))
+
+    const result = await window.cinebox.openNativePlayer({
+      mediaKey: session.value.key,
+      title: session.value.title,
+      poster: session.value.poster,
+      lines: lines.value,
+      lineIndex: activeLineIdx.value,
+      episodeIndex: activeEpIdx.value,
+      positionSec: seekSec,
+      speed: currentSpeed.value,
+      longPressSpeed: appStore.settings?.longPressSpeed || 2.0,
+      seekStepSec: appStore.settings?.seekStepSec || 15,
+      adFilter: adFilterOn.value,
+      autoNextEpisode: appStore.settings?.autoNextEpisode ?? true,
+      skipConfig: { ...skipConfig.value },
+      danmakuEnabled: danmakuVisible.value,
+      danmakuOpacity: danmakuOpacity.value,
+      danmakuFontSize: danmakuFontSize.value,
+      danmakuOffsetSec: danmakuOffsetSec.value,
+      danmakuItems: filteredDm,
+      playableUrl,
+      referer: currentEpisode.value.referer || currentLine.value.referer,
+      isHls,
+      proxyBaseUrl: appStore.proxyBaseUrl
+    })
+
+    if (result) {
+      activeLineIdx.value = Math.max(0, Math.min(lines.value.length - 1, result.lineIndex))
+      const lineAfter = lines.value[activeLineIdx.value] || currentLine.value
+      activeEpIdx.value = Math.max(
+        0,
+        Math.min((lineAfter?.episodes.length || 1) - 1, result.episodeIndex)
+      )
+      const epAfter = lineAfter?.episodes[activeEpIdx.value] || currentEpisode.value
+      currentSpeed.value = result.speed || currentSpeed.value
+      adFilterOn.value = result.adFilter
+      danmakuVisible.value = result.danmakuEnabled
+      danmakuOffsetSec.value = result.danmakuOffsetSec || 0
+
+      if (
+        result.skipConfig &&
+        (result.skipConfig.introSec !== skipConfig.value.introSec ||
+          result.skipConfig.outroSec !== skipConfig.value.outroSec)
+      ) {
+        skipConfig.value = result.skipConfig
+        await window.cinebox.saveSkipConfig({
+          mediaKey: session.value.key,
+          config: result.skipConfig
+        })
+      }
+
+      if (result.speed && result.speed !== appStore.settings?.defaultSpeed) {
+        appStore.updateSettings({ defaultSpeed: result.speed }).catch(() => {})
+      }
+
+      if (result.positionSec > 1 && lineAfter && epAfter) {
+        await appStore.upsertHistory({
+          key: session.value.key,
+          title: session.value.title,
+          poster: session.value.poster,
+          year: session.value.year,
+          typeName: session.value.typeName,
+          sourceId: lineAfter.sourceId,
+          sourceName: lineAfter.sourceName,
+          vodId: lineAfter.vodId,
+          episodeIndex: activeEpIdx.value,
+          episodeName: epAfter.name,
+          positionSec: Math.floor(result.positionSec),
+          durationSec: Math.floor(result.durationSec || 0),
+          updatedAt: Date.now(),
+          doubanId: session.value.doubanId
+        })
+      }
+    }
+  } catch (err) {
+    playError.value = `原生播放器启动失败：${(err as Error).message}`
+  } finally {
+    nativePlayerActive.value = false
+  }
+}
+
 async function initPlayerForCurrentEpisode(seekSec = 0) {
-  if (!currentEpisode.value || !currentLine.value || !playerContainer.value) return
+  if (!currentEpisode.value || !currentLine.value) return
+  if (!isAndroidNative && !playerContainer.value) return
   playError.value = ''
   adStats.value = null
   hlsLevels.value = []
@@ -596,6 +728,12 @@ async function initPlayerForCurrentEpisode(seekSec = 0) {
     return
   } finally {
     sniffingStream.value = false
+  }
+
+  // Android 移动端走原生 Media3 ExoPlayer Activity（支持手势/2x长按/画中画/60fps Canvas 弹幕）
+  if (isAndroidNative) {
+    await launchAndroidNativePlayer(playableUrl, isHls, seekSec)
+    return
   }
 
   applyDanmakuCssVars()
@@ -642,7 +780,6 @@ async function initPlayerForCurrentEpisode(seekSec = 0) {
         position: 'right',
         index: 12,
         html: detectedResolution.value || '清晰度',
-        tooltip: '切换清晰度 / 高清线路',
         style: {
           padding: '0 9px',
           fontSize: '12px',
@@ -666,7 +803,6 @@ async function initPlayerForCurrentEpisode(seekSec = 0) {
         position: 'right',
         index: 13,
         html: currentSpeed.value === 1 ? '倍速' : `${currentSpeed.value}x`,
-        tooltip: '倍速播放',
         style: {
           padding: '0 9px',
           fontSize: '12px',
@@ -809,40 +945,75 @@ function handleFatalPlaybackError(reason: string) {
   failedLineIndices.add(activeLineIdx.value)
   if (!appStore.settings?.autoSwitchOnError) return
 
-  const nextIdx = lines.value.findIndex((_, idx) => !failedLineIndices.has(idx))
-  if (nextIdx >= 0) {
+  const fallback = pickFallbackLineForError({
+    lines: lines.value,
+    currentLineIdx: activeLineIdx.value,
+    currentEp: currentEpisode.value,
+    currentLineLength: episodes.value.length,
+    failedIndices: failedLineIndices
+  })
+  if (fallback) {
     const keepSec = art ? Math.floor(art.currentTime || pendingSeekSec) : pendingSeekSec
-    appStore.showToast(`当前线路异常，自动无缝切换至「${lines.value[nextIdx].sourceName}」`)
-    switchLine(nextIdx, keepSec, true)
+    appStore.showToast(`当前线路异常，自动无缝切换至「${fallback.line.sourceName}」`)
+    switchLine(fallback.lineIndex, keepSec, true, fallback.episodeIndex)
+  } else {
+    appStore.showToast('当前线路异常，其余备用线路暂缺当前集数，请手动选源', 'error')
   }
 }
 
-async function switchLine(lineIndex: number, keepPositionSec?: number, isAuto = false) {
+async function switchLine(
+  lineIndex: number,
+  keepPositionSec?: number,
+  isAuto = false,
+  explicitEpisodeIdx?: number
+) {
   if (lineIndex < 0 || lineIndex >= lines.value.length) return
   if (!isAuto) {
     userManuallySwitchedLine = true
   }
-  const preserveSec =
-    keepPositionSec !== undefined ? keepPositionSec : art ? Math.floor(art.currentTime || 0) : 0
-  const prevEpName = currentEpisode.value?.name || ''
+  const prevEp = currentEpisode.value
+  const prevLen = episodes.value.length
+  const targetLine = lines.value[lineIndex]
+  if (!targetLine || targetLine.episodes.length === 0) return
 
-  activeLineIdx.value = lineIndex
-  const nextEps = lines.value[lineIndex].episodes
-  const sameNameIdx = nextEps.findIndex((e) => e.name === prevEpName)
-  if (sameNameIdx >= 0) {
-    activeEpIdx.value = sameNameIdx
-  } else {
-    activeEpIdx.value = Math.min(activeEpIdx.value, Math.max(0, nextEps.length - 1))
+  let nextEpIdx =
+    explicitEpisodeIdx !== undefined && explicitEpisodeIdx >= 0 && explicitEpisodeIdx < targetLine.episodes.length
+      ? explicitEpisodeIdx
+      : matchEpisodeIndexInLine(targetLine, prevEp, prevLen)
+
+  let preserveSec =
+    keepPositionSec !== undefined ? keepPositionSec : art ? Math.floor(art.currentTime || 0) : 0
+
+  if (nextEpIdx < 0) {
+    // 自动切源严格禁止降级切集（例如绝不把第 8 集切到第 7 集）
+    if (isAuto) return
+    nextEpIdx = targetLine.episodes.length - 1
+    preserveSec = 0
+    const fallbackEp = targetLine.episodes[nextEpIdx]
+    appStore.showToast(
+      `「${targetLine.sourceName}」暂缺 ${prevEp?.name || '当前集'}，已切换至该源最新集（${fallbackEp.name}）`
+    )
+    desiredEpisodeName = fallbackEp.name
+  } else if (!isAuto) {
+    desiredEpisodeName = targetLine.episodes[nextEpIdx]?.name || desiredEpisodeName
   }
 
+  activeLineIdx.value = lineIndex
+  activeEpIdx.value = nextEpIdx
+  pendingResumeSecForMissingEp = 0
+
   await initPlayerForCurrentEpisode(preserveSec)
+  syncArtControlLabels()
 }
 
 async function switchEpisode(epIndex: number, seekSec = 0) {
   if (epIndex < 0 || epIndex >= episodes.value.length) return
   await saveCurrentProgress()
   activeEpIdx.value = epIndex
+  desiredEpisodeName = episodes.value[epIndex]?.name || ''
+  pendingResumeSecForMissingEp = 0
   await initPlayerForCurrentEpisode(seekSec)
+  syncArtControlLabels()
   loadDanmakuForCurrentEpisode()
 }
 
@@ -931,6 +1102,8 @@ async function bootstrapSession() {
 
   failedLineIndices = new Set()
   userManuallySwitchedLine = false
+  desiredEpisodeName = ''
+  pendingResumeSecForMissingEp = 0
   autoSwitchingText.value = ''
   backgroundResolving.value = false
   adFilterOn.value = appStore.settings?.adFilterEnabled ?? true
@@ -946,31 +1119,59 @@ async function bootstrapSession() {
 
   const startPlaybackWithCurrentLines = async () => {
     if (lines.value.length === 0) return
+    const wantEpName =
+      s.initialEpisodeName ||
+      (s.initialLineIndex === undefined ? hist?.episodeName : undefined) ||
+      ''
+    if (wantEpName) {
+      desiredEpisodeName = wantEpName
+    }
+
     if (s.initialLineIndex !== undefined && s.initialLineIndex >= 0 && s.initialLineIndex < lines.value.length) {
       activeLineIdx.value = s.initialLineIndex
     } else {
       const wantSourceId = s.initialSourceId || hist?.sourceId
-      const foundLineIdx = wantSourceId
-        ? lines.value.findIndex((l) => l.sourceId === wantSourceId)
+      let foundLineIdx = wantSourceId
+        ? lines.value.findIndex(
+            (l) => l.sourceId === wantSourceId && (!wantEpName || matchEpisodeIndexInLine(l, wantEpName) >= 0)
+          )
         : -1
+      if (foundLineIdx < 0 && wantEpName) {
+        foundLineIdx = lines.value.findIndex((l) => matchEpisodeIndexInLine(l, wantEpName) >= 0)
+      }
+      if (foundLineIdx < 0 && wantSourceId) {
+        foundLineIdx = lines.value.findIndex((l) => l.sourceId === wantSourceId)
+      }
       activeLineIdx.value = foundLineIdx >= 0 ? foundLineIdx : 0
     }
 
+    const activeLineObj = lines.value[activeLineIdx.value]
+    const matchedByNameIdx = wantEpName ? matchEpisodeIndexInLine(activeLineObj, wantEpName) : -1
     const wantEpIdx =
-      s.initialEpisodeIndex !== undefined && s.initialEpisodeIndex > 0
-        ? s.initialEpisodeIndex
-        : s.initialLineIndex !== undefined
-          ? s.initialEpisodeIndex ?? 0
-          : hist?.episodeIndex ?? 0
+      matchedByNameIdx >= 0
+        ? matchedByNameIdx
+        : s.initialEpisodeIndex !== undefined && s.initialEpisodeIndex > 0
+          ? s.initialEpisodeIndex
+          : s.initialLineIndex !== undefined
+            ? s.initialEpisodeIndex ?? 0
+            : hist?.episodeIndex ?? 0
     activeEpIdx.value = Math.min(wantEpIdx, Math.max(0, episodes.value.length - 1))
 
+    if (!desiredEpisodeName) {
+      desiredEpisodeName = episodes.value[activeEpIdx.value]?.name || ''
+    }
+
     const canAutoResume = appStore.settings?.autoResume ?? true
-    const startSec =
+    const matchedDesired =
+      !wantEpName || matchEpisodeIndexInLine(activeLineObj, wantEpName) === activeEpIdx.value
+    const intendedResumeSec =
       s.initialPositionSec && s.initialPositionSec > 0
         ? s.initialPositionSec
-        : canAutoResume && s.initialLineIndex === undefined && hist && hist.episodeIndex === activeEpIdx.value
+        : canAutoResume && s.initialLineIndex === undefined && hist && matchedDesired
           ? hist.positionSec
           : 0
+    const startSec = matchedDesired ? intendedResumeSec : 0
+    pendingResumeSecForMissingEp = matchedDesired ? 0 : intendedResumeSec
 
     await initPlayerForCurrentEpisode(startSec)
     loadDanmakuForCurrentEpisode()
@@ -1036,15 +1237,37 @@ async function bootstrapSession() {
     }
     syncArtControlLabels()
 
-    // 若用户未手动切源，且发现更优的排名第一线路（且集数覆盖当前集），自动继承秒数切换并提示
-    if (!userManuallySwitchedLine && ev.bestLineKey && ev.bestLineKey !== currentPlayingKey) {
-      const bestIdx = lines.value.findIndex((l) => lineKeyOf(l) === ev.bestLineKey)
-      const bestLine = bestIdx >= 0 ? lines.value[bestIdx] : null
-      if (bestLine && bestLine.episodes.length > activeEpIdx.value && !failedLineIndices.has(bestIdx)) {
-        autoSwitchingText.value = `已发现更优源「${bestLine.sourceName}」，正在切源中...`
-        showOsd(`已发现更优源「${bestLine.sourceName}」，正在切源中...`, 2800)
-        const keepSec = art ? Math.floor(art.currentTime || 0) : 0
-        await switchLine(bestIdx, keepSec, true)
+    // 若用户未手动切源，仅在「包含当前集」的线路中顺延优选自动切换，绝不降级切集
+    if (!userManuallySwitchedLine) {
+      const targetEpForAuto = desiredEpisodeName || currentEpisode.value?.name || ''
+      const currentHasDesired =
+        !targetEpForAuto ||
+        (currentLine.value &&
+          matchEpisodeIndexInLine(currentLine.value, targetEpForAuto, episodes.value.length) >= 0)
+      const decision = pickBestAutoSwitchTarget({
+        lines: lines.value,
+        currentLineKey: currentPlayingKey,
+        currentEp: targetEpForAuto,
+        currentLineLength: episodes.value.length,
+        failedIndices: failedLineIndices,
+        lineKeyOf
+      })
+      if (decision) {
+        const isUpgradingMissingEp = !currentHasDesired
+        const notice = isUpgradingMissingEp
+          ? `已匹配到含 ${targetEpForAuto} 的线路「${decision.line.sourceName}」，正在切换...`
+          : `已发现更优源「${decision.line.sourceName}」，正在切源中...`
+        autoSwitchingText.value = notice
+        showOsd(notice, 2800)
+        const keepSec = isUpgradingMissingEp
+          ? pendingResumeSecForMissingEp
+          : art
+            ? Math.floor(art.currentTime || 0)
+            : 0
+        await switchLine(decision.lineIndex, keepSec, true, decision.episodeIndex)
+        if (isUpgradingMissingEp) {
+          loadDanmakuForCurrentEpisode()
+        }
         setTimeout(() => {
           autoSwitchingText.value = ''
         }, 1800)
@@ -1171,7 +1394,7 @@ onBeforeUnmount(async () => {
     </button>
   </div>
 
-  <div v-else class="h-full flex overflow-hidden">
+  <div v-else class="h-full flex flex-col lg:flex-row overflow-hidden">
     <!-- 左侧：视频播放画布 + 底部弹幕发射/快捷倍速清晰度控制条 -->
     <div class="flex-1 min-w-0 flex flex-col bg-black overflow-hidden">
       <!-- 顶部影片信息条 -->
@@ -1429,21 +1652,46 @@ onBeforeUnmount(async () => {
 
           <div class="flex flex-wrap gap-1.5">
             <button
-              v-for="(line, idx) in lines"
-              :key="`${line.sourceId}-${line.vodId}-${line.playFrom}-${idx}`"
+              v-for="item in orderedDisplayLines"
+              :key="`${item.line.sourceId}-${item.line.vodId}-${item.line.playFrom}-${item.originalIndex}`"
               class="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl text-[11px] border transition text-left"
               :class="
-                idx === activeLineIdx
+                item.originalIndex === activeLineIdx
                   ? 'bg-brand border-brand text-white font-medium shadow-soft'
-                  : 'bg-surface-subtle border-surface-border text-ink hover:border-brand/50'
+                  : item.hasCurrentEpisode
+                    ? 'bg-surface-subtle border-surface-border text-ink hover:border-brand/50'
+                    : 'bg-surface-subtle/60 border-surface-border/60 text-ink-faint opacity-60 hover:opacity-85'
               "
-              @click="switchLine(idx)"
+              :title="
+                item.hasCurrentEpisode
+                  ? `${item.line.sourceName}（共 ${item.line.episodes.length} 集）`
+                  : `${item.line.sourceName}（共 ${item.line.episodes.length} 集，缺当前集）`
+              "
+              @click="switchLine(item.originalIndex)"
             >
-              <Globe v-if="line.kind === 'web'" class="w-3 h-3 opacity-80" />
-              <Zap v-else class="w-3 h-3 opacity-80" />
-              <span>{{ line.sourceName }}</span>
-              <span v-if="line.latencyMs && line.latencyMs < 9000" class="opacity-75 font-mono">
-                {{ line.latencyMs }}ms
+              <Globe v-if="item.line.kind === 'web'" class="w-3 h-3 opacity-80 shrink-0" />
+              <Zap v-else class="w-3 h-3 opacity-80 shrink-0" />
+              <span>{{ item.line.sourceName }}</span>
+              <span
+                class="px-1 py-0.2 rounded text-[10px] font-mono"
+                :class="
+                  item.originalIndex === activeLineIdx
+                    ? 'bg-white/20 text-white'
+                    : item.hasCurrentEpisode
+                      ? 'bg-surface-panel text-ink-muted'
+                      : 'bg-surface-panel/70 text-ink-faint'
+                "
+              >
+                {{ item.line.episodes.length }}集
+              </span>
+              <span v-if="!item.hasCurrentEpisode" class="text-[10px] text-amber-600 dark:text-amber-400">
+                缺当前集
+              </span>
+              <span
+                v-else-if="item.line.latencyMs && item.line.latencyMs < 9000"
+                class="opacity-75 font-mono"
+              >
+                {{ item.line.latencyMs }}ms
               </span>
             </button>
           </div>

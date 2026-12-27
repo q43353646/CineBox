@@ -3,6 +3,8 @@ import { onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { Clock, Info, Loader2, Play, Search, Sparkles, Trash2, X } from 'lucide-vue-next'
 import type { AggregatedSearchResult } from '@shared/types'
+import { isMobileApp } from '../bridge/env'
+import { launchMobileNativePlayback } from '../bridge/mobilePlayerLauncher'
 import { useAppStore } from '../stores/appStore'
 import { usePlayerStore } from '../stores/playerStore'
 
@@ -72,7 +74,7 @@ async function runSearch(kw?: string) {
 }
 
 function openDetail(item: AggregatedSearchResult) {
-  playerStore.openDetail({
+  const media = {
     id: item.key,
     title: item.title,
     poster: item.poster,
@@ -85,28 +87,35 @@ function openDetail(item: AggregatedSearchResult) {
     description: item.description,
     matchedLines: item.lines,
     sourceCount: item.lines.length
-  })
+  }
+  if (isMobileApp) {
+    launchMobileNativePlayback(media)
+    return
+  }
+  playerStore.openDetail(media)
   router.push('/detail')
 }
 
 function playItemDirectly(item: AggregatedSearchResult, preferredSourceId?: string) {
-  playerStore.openFromMedia(
-    {
-      id: item.key,
-      title: item.title,
-      poster: item.poster,
-      year: item.year,
-      area: item.area,
-      typeName: item.typeName,
-      remarks: item.remarks,
-      actors: item.actors,
-      director: item.director,
-      description: item.description,
-      matchedLines: item.lines,
-      sourceCount: item.lines.length
-    },
-    { initialSourceId: preferredSourceId }
-  )
+  const media = {
+    id: item.key,
+    title: item.title,
+    poster: item.poster,
+    year: item.year,
+    area: item.area,
+    typeName: item.typeName,
+    remarks: item.remarks,
+    actors: item.actors,
+    director: item.director,
+    description: item.description,
+    matchedLines: item.lines,
+    sourceCount: item.lines.length
+  }
+  if (isMobileApp) {
+    launchMobileNativePlayback(media, { initialSourceId: preferredSourceId })
+    return
+  }
+  playerStore.openFromMedia(media, { initialSourceId: preferredSourceId })
   router.push('/player')
 }
 
@@ -147,8 +156,8 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div class="h-full overflow-y-auto px-6 py-5 space-y-5">
-    <div class="rounded-3xl bg-surface-panel border border-surface-border/75 p-5 space-y-3 shadow-soft">
+  <div class="h-full overflow-y-auto px-3.5 md:px-6 py-4 md:py-5 space-y-4 md:space-y-5">
+    <div class="rounded-3xl bg-surface-panel border border-surface-border/75 p-3.5 md:p-5 space-y-3 shadow-soft">
       <form class="flex gap-2.5" @submit.prevent="runSearch()">
         <div class="relative flex-1">
           <Search class="w-4 h-4 text-ink-faint absolute left-4 top-1/2 -translate-y-1/2" />

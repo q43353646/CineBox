@@ -10,8 +10,20 @@ import type {
   SkipConfig,
   VideoSource,
   WatchHistoryItem,
+  WebDavConfig,
   WebSiteRule
 } from '../../shared/types'
+
+export const DEFAULT_WEBDAV_CONFIG: WebDavConfig = {
+  enabled: false,
+  serverUrl: '',
+  username: '',
+  password: '',
+  syncHistory: true,
+  syncFavorites: true,
+  syncDanmakuBlockWords: true,
+  syncSources: false
+}
 
 export const DEFAULT_DANMAKU_SOURCES: AppSettings['danmakuSources'] = {
   bilibili: true,
@@ -96,7 +108,8 @@ export const DEFAULT_SETTINGS: AppSettings = {
   githubProxyPrefix: '',
   autoCheckUpdate: true,
   ignoredUpdateVersion: '',
-  alwaysOnTop: false
+  alwaysOnTop: false,
+  webdav: { ...DEFAULT_WEBDAV_CONFIG }
 }
 
 export class LocalStore {
@@ -244,7 +257,11 @@ export class LocalStore {
       proxyMode: savedSettings.proxyMode || 'auto',
       manualProxyUrl: savedSettings.manualProxyUrl || '',
       autoCheckUpdate: savedSettings.autoCheckUpdate ?? true,
-      themeMode: savedSettings.themeMode || 'light'
+      themeMode: savedSettings.themeMode || 'light',
+      webdav: {
+        ...DEFAULT_WEBDAV_CONFIG,
+        ...(savedSettings.webdav || {})
+      }
     }
     this.localDanmaku = this.readJson<Record<string, DanmakuItem[]>>('local-danmaku', {})
     this.localReviews = this.readJson<Record<string, MediaReviewItem[]>>('local-reviews', {})
@@ -315,9 +332,21 @@ export class LocalStore {
     return []
   }
 
+  replaceHistory(list: WatchHistoryItem[]): WatchHistoryItem[] {
+    this.history = [...list].sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0)).slice(0, 300)
+    this.writeJson('history', this.history)
+    return this.getHistory()
+  }
+
   // ---- Favorites ----
   getFavorites(): FavoriteItem[] {
     return [...this.favorites].sort((a, b) => b.addedAt - a.addedAt)
+  }
+
+  replaceFavorites(list: FavoriteItem[]): FavoriteItem[] {
+    this.favorites = [...list].sort((a, b) => (b.addedAt || 0) - (a.addedAt || 0))
+    this.writeJson('favorites', this.favorites)
+    return this.getFavorites()
   }
 
   toggleFavorite(item: Omit<FavoriteItem, 'addedAt'>): { favorited: boolean; list: FavoriteItem[] } {
@@ -359,6 +388,11 @@ export class LocalStore {
         ...DEFAULT_DANMAKU_SOURCES,
         ...(this.settings.danmakuSources || {}),
         ...(patch.danmakuSources || {})
+      },
+      webdav: {
+        ...DEFAULT_WEBDAV_CONFIG,
+        ...(this.settings.webdav || {}),
+        ...(patch.webdav || {})
       }
     }
     this.writeJson('settings', this.settings)

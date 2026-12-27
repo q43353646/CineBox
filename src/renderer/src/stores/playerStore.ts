@@ -17,6 +17,7 @@ export interface ActivePlaySession {
   initialSourceId?: string
   initialLineIndex?: number
   initialEpisodeIndex?: number
+  initialEpisodeName?: string
   initialPositionSec?: number
 }
 
@@ -37,6 +38,7 @@ export const usePlayerStore = defineStore('player', {
         initialSourceId?: string
         initialLineIndex?: number
         initialEpisodeIndex?: number
+        initialEpisodeName?: string
         initialPositionSec?: number
       }
     ) {
@@ -56,6 +58,7 @@ export const usePlayerStore = defineStore('player', {
         initialSourceId: options?.initialSourceId,
         initialLineIndex: options?.initialLineIndex,
         initialEpisodeIndex: options?.initialEpisodeIndex ?? 0,
+        initialEpisodeName: options?.initialEpisodeName,
         initialPositionSec: options?.initialPositionSec ?? 0
       }
     },

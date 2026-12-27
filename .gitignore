@@ -8,3 +8,12 @@ dist/
 coverage/
 vendor/danmu-engine/
 ANTIGRAVITY_CHANGELOG.md
+dist-mobile/
+android/.gradle/
+android/app/build/
+android/build/
+android/capacitor-cordova-android-plugins/build/
+android/local.properties
+android/keystore/
+android/keystore.properties
+*.tsbuildinfo

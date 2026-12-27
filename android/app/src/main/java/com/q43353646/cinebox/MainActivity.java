@@ -1,0 +1,27 @@
+package com.q43353646.cinebox;
+
+import android.os.Bundle;
+import android.webkit.WebSettings;
+import com.getcapacitor.BridgeActivity;
+import com.q43353646.cinebox.plugins.CineHttpPlugin;
+import com.q43353646.cinebox.plugins.CinePlayerPlugin;
+import com.q43353646.cinebox.plugins.CineProxyPlugin;
+import com.q43353646.cinebox.plugins.CineSnifferPlugin;
+import com.q43353646.cinebox.plugins.CineUpdaterPlugin;
+
+public class MainActivity extends BridgeActivity {
+    @Override
+    public void onCreate(Bundle savedInstanceState) {
+        registerPlugin(CineHttpPlugin.class);
+        registerPlugin(CineProxyPlugin.class);
+        registerPlugin(CineSnifferPlugin.class);
+        registerPlugin(CineUpdaterPlugin.class);
+        registerPlugin(CinePlayerPlugin.class);
+        super.onCreate(savedInstanceState);
+
+        if (getBridge() != null && getBridge().getWebView() != null) {
+            WebSettings settings = getBridge().getWebView().getSettings();
+            settings.setMixedContentMode(WebSettings.MIXED_CONTENT_ALWAYS_ALLOW);
+        }
+    }
+}

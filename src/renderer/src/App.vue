@@ -1,10 +1,13 @@
 <script setup lang="ts">
-import { onMounted } from 'vue'
+import { onMounted, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
+import { Capacitor } from '@capacitor/core'
+import { StatusBar, Style } from '@capacitor/status-bar'
 import {
   Bookmark,
   ChevronLeft,
   Compass,
+  Loader2,
   Moon,
   Pin,
   PlayCircle,
@@ -13,10 +16,19 @@ import {
   Settings,
   Sun
 } from 'lucide-vue-next'
+import MobileTabBar from './components/MobileTabBar.vue'
 import TitleBar from './components/TitleBar.vue'
 import UpdateModal from './components/UpdateModal.vue'
+import { isMobileApp } from './bridge/env'
+import {
+  cancelMobilePlaybackLoading,
+  mobilePlaybackLoading,
+  mobilePlaybackStatus
+} from './bridge/mobilePlayerLauncher'
 import { useAppStore } from './stores/appStore'
 import { usePlayerStore } from './stores/playerStore'
+
+const isDesktopWin = !isMobileApp
 
 const route = useRoute()
 const router = useRouter()
@@ -41,12 +53,23 @@ async function togglePin() {
 onMounted(() => {
   appStore.init()
 })
+
+watch(
+  () => appStore.themeMode,
+  (mode) => {
+    if (Capacitor.isNativePlatform()) {
+      StatusBar.setStyle({ style: mode === 'dark' ? Style.Dark : Style.Light }).catch(() => {})
+    }
+  },
+  { immediate: true }
+)
 </script>
 
 <template>
   <div class="h-screen w-screen flex bg-surface-bg text-ink overflow-hidden">
-    <!-- B站桌面端风格极浅灰窄侧栏（贯穿全高） -->
+    <!-- B站桌面端风格极浅灰窄侧栏（仅 Windows Electron 桌面端显示，Android 手机与平板一律走移动端底部导航） -->
     <aside
+      v-if="isDesktopWin"
       class="w-[68px] shrink-0 bg-surface-panel border-r border-surface-border flex flex-col items-center py-3 select-none"
     >
       <!-- 顶部返回按钮（对齐顶栏高度） -->
@@ -97,6 +120,7 @@ onMounted(() => {
         </button>
 
         <button
+          v-if="isDesktopWin"
           type="button"
           title="窗口置顶"
           class="w-10 h-10 rounded-xl flex items-center justify-center transition cursor-pointer"
@@ -132,6 +156,27 @@ onMounted(() => {
       <main class="flex-1 min-w-0 min-h-0 overflow-hidden bg-surface-bg">
         <router-view />
       </main>
+      <MobileTabBar v-if="isMobileApp" />
+    </div>
+
+    <!-- 移动端直启原生播放器解析遮罩（支持一键取消） -->
+    <div
+      v-if="mobilePlaybackLoading"
+      class="fixed inset-0 z-50 flex items-center justify-center bg-black/55 backdrop-blur-sm p-6"
+    >
+      <div
+        class="w-full max-w-xs rounded-3xl bg-surface-panel border border-surface-border p-5 flex flex-col items-center gap-3.5 text-center shadow-elevated"
+      >
+        <Loader2 class="w-8 h-8 text-brand animate-spin" />
+        <p class="text-sm font-semibold text-ink">{{ mobilePlaybackStatus || '正在准备播放...' }}</p>
+        <button
+          type="button"
+          class="px-5 py-1.5 rounded-full bg-surface-subtle text-xs text-ink-muted hover:text-ink transition"
+          @click="cancelMobilePlaybackLoading"
+        >
+          取消
+        </button>
+      </div>
     </div>
 
     <!-- 全局 Toast -->
@@ -145,14 +190,15 @@ onMounted(() => {
     >
       <div
         v-if="appStore.toastMessage"
-        class="fixed bottom-6 left-1/2 -translate-x-1/2 z-50 px-5 py-2.5 rounded-full text-xs font-medium shadow-elevated border backdrop-blur-md"
-        :class="
+        class="fixed left-1/2 -translate-x-1/2 z-50 px-5 py-2.5 rounded-full text-xs font-medium shadow-elevated border backdrop-blur-md max-w-[90vw] truncate"
+        :class="[
+          isMobileApp ? 'bottom-20' : 'bottom-6',
           appStore.toastType === 'error'
             ? 'bg-rose-600 text-white border-rose-500'
             : appStore.toastType === 'success'
               ? 'bg-brand text-white border-brand'
               : 'bg-surface-bg/95 text-ink border-surface-border'
-        "
+        ]"
       >
         {{ appStore.toastMessage }}
       </div>

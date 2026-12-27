@@ -1,3 +1,5 @@
+import axios from 'axios'
+import https from 'https'
 import fs from 'fs'
 import path from 'path'
 import { spawn } from 'child_process'
@@ -12,8 +14,15 @@ import type {
   SkipConfig,
   VideoSource,
   WatchHistoryItem,
+  WebDavConfig,
   WebSiteRule
 } from '../../shared/types'
+import type { HttpTransport } from '../../core/httpClient'
+import {
+  performWebDavSync,
+  testWebDavConnection,
+  type WebDavSyncScope
+} from '../../core/webdavSync'
 import type { DanmakuManager } from '../danmaku/manager'
 import type { LocalStreamProxy } from '../proxy/streamProxy'
 import type { CatalogService } from '../services/catalogService'
@@ -868,6 +877,84 @@ export function registerIpcHandlers(ctx: IpcContext): void {
       getWindow()?.setAlwaysOnTop(patch.alwaysOnTop)
     }
     return updated
+  })
+
+  // ---- WebDAV Multi-Device Sync ----
+  const createNodeWebDavTransport = async (): Promise<HttpTransport> => {
+    const proxyInfo = await resolveProxyForSettings()
+    const looseAgent = new https.Agent({ rejectUnauthorized: false })
+    return {
+      async request(req) {
+        const agent = proxyInfo.enabled ? proxyResolver.getAgent(proxyInfo.proxyUrl) : undefined
+        const res = await axios.request<string>({
+          url: req.url,
+          method: (req.method || 'GET') as any,
+          headers: req.headers,
+          data: req.body,
+          timeout: req.timeoutMs || 12000,
+          responseType: 'text',
+          transformResponse: [(d) => (typeof d === 'string' ? d : d == null ? '' : String(d))],
+          validateStatus: () => true,
+          proxy: false,
+          httpsAgent: agent || looseAgent,
+          httpAgent: agent
+        })
+        const outHeaders: Record<string, string> = {}
+        for (const [k, v] of Object.entries(res.headers || {})) {
+          outHeaders[k.toLowerCase()] = Array.isArray(v) ? v.join('; ') : String(v ?? '')
+        }
+        return {
+          status: res.status,
+          headers: outHeaders,
+          text: String(res.data || '')
+        }
+      }
+    }
+  }
+
+  ipcMain.handle(
+    'webdav:test',
+    async (_e, cfg: Pick<WebDavConfig, 'serverUrl' | 'username' | 'password'>) => {
+      const transport = await createNodeWebDavTransport()
+      return testWebDavConnection(cfg, transport)
+    }
+  )
+
+  ipcMain.handle('webdav:sync', async (_e, scope: WebDavSyncScope = 'all') => {
+    const settings = store.getSettings()
+    const transport = await createNodeWebDavTransport()
+    const { result, merged } = await performWebDavSync(
+      settings.webdav,
+      {
+        history: store.getHistory(),
+        favorites: store.getFavorites(),
+        danmakuBlockWords: settings.danmakuBlockWords || [],
+        sources: store.getSources(),
+        webRules: store.getWebRules()
+      },
+      scope,
+      transport
+    )
+    if (result.ok) {
+      const wantWatch = scope === 'all' || scope === 'watch'
+      const wantRules = scope === 'all' || scope === 'rules'
+      if (wantWatch && settings.webdav.syncHistory) store.replaceHistory(merged.history)
+      if (wantWatch && settings.webdav.syncFavorites) store.replaceFavorites(merged.favorites)
+      if (wantRules && settings.webdav.syncSources) {
+        store.saveSources(merged.sources)
+        store.saveWebRules(merged.webRules)
+      }
+      store.updateSettings({
+        ...(wantRules && settings.webdav.syncDanmakuBlockWords
+          ? { danmakuBlockWords: merged.danmakuBlockWords }
+          : {}),
+        webdav: {
+          ...settings.webdav,
+          lastSyncedAt: result.syncedAt
+        }
+      })
+    }
+    return result
   })
 
   // ---- Updater ----

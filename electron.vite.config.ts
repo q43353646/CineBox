@@ -7,7 +7,8 @@ export default defineConfig({
     plugins: [externalizeDepsPlugin({ exclude: ['https-proxy-agent'] })],
     resolve: {
       alias: {
-        '@shared': resolve('src/shared')
+        '@shared': resolve('src/shared'),
+        '@core': resolve('src/core')
       }
     }
   },
@@ -15,7 +16,8 @@ export default defineConfig({
     plugins: [externalizeDepsPlugin()],
     resolve: {
       alias: {
-        '@shared': resolve('src/shared')
+        '@shared': resolve('src/shared'),
+        '@core': resolve('src/core')
       }
     }
   },
@@ -23,7 +25,8 @@ export default defineConfig({
     resolve: {
       alias: {
         '@renderer': resolve('src/renderer/src'),
-        '@shared': resolve('src/shared')
+        '@shared': resolve('src/shared'),
+        '@core': resolve('src/core')
       }
     },
     plugins: [vue()]

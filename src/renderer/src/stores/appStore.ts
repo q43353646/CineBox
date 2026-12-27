@@ -13,7 +13,7 @@ export type DiscoverTabId = 'tv' | 'movie' | 'anime' | 'show' | 'source'
 
 export const useAppStore = defineStore('app', {
   state: () => ({
-    version: '1.2.0',
+    version: '1.3.0',
     proxyBaseUrl: '',
     dataDir: '',
     isPortable: false,
@@ -26,7 +26,7 @@ export const useAppStore = defineStore('app', {
     settings: null as AppSettings | null,
     updateState: {
       status: 'idle',
-      currentVersion: '1.2.0'
+      currentVersion: '1.3.0'
     } as UpdateState,
     showUpdateModal: false,
     toastMessage: '',
@@ -158,6 +158,21 @@ export const useAppStore = defineStore('app', {
       if (typeof patch.disableAnimations === 'boolean') {
         this.applyAnimations(patch.disableAnimations)
       }
+    },
+
+    async reloadAfterSync() {
+      const [sources, webRules, history, favorites, settings] = await Promise.all([
+        window.cinebox.getSources(),
+        window.cinebox.getWebRules(),
+        window.cinebox.getHistory(),
+        window.cinebox.getFavorites(),
+        window.cinebox.getSettings()
+      ])
+      this.sources = sources
+      this.webRules = webRules
+      this.history = history
+      this.favorites = favorites
+      this.settings = settings
     },
 
     async checkUpdate(silent = false) {

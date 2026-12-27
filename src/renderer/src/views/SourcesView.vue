@@ -15,9 +15,11 @@ import {
   XCircle
 } from 'lucide-vue-next'
 import type { VideoSource, WebRuleCategory, WebRuleProbeResult, WebSiteRule } from '@shared/types'
+import { isMobileApp, isMobileScreen } from '../bridge/env'
 import { useAppStore } from '../stores/appStore'
 
 const appStore = useAppStore()
+const useCardLayout = computed(() => isMobileApp || isMobileScreen.value)
 const activeTab = ref<'maccms' | 'web'>('maccms')
 
 // MacCMS 源状态
@@ -336,40 +338,54 @@ onMounted(() => {
 </script>
 
 <template>
-  <div class="h-full overflow-y-auto px-6 py-5 space-y-5">
+  <div class="h-full overflow-y-auto px-3.5 sm:px-6 py-4 sm:py-5 pb-10 space-y-4 sm:space-y-5">
     <div class="flex flex-wrap items-center justify-between gap-3">
-      <div>
+      <div v-if="!isMobileApp">
         <h1 class="text-base font-bold text-ink">片源与网页规则管理中心</h1>
         <p class="text-xs text-ink-muted mt-0.5">
           双轨并行：标准高速采集 API + 全量实测在线影视网页规则（按类型智能路由、不卡顿）
         </p>
       </div>
 
-      <div class="flex items-center gap-2">
+      <div
+        class="w-full sm:w-auto grid grid-cols-2 sm:inline-flex items-center p-1 rounded-2xl bg-surface-panel border border-surface-border/80 shadow-soft gap-1"
+      >
         <button
-          class="inline-flex items-center gap-1.5 px-4 py-2 rounded-full text-xs font-medium transition"
+          class="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-semibold whitespace-nowrap transition"
           :class="
             activeTab === 'maccms'
               ? 'bg-brand text-white shadow-soft'
-              : 'bg-surface-panel text-ink-muted border border-surface-border hover:text-ink'
+              : 'text-ink-muted hover:text-ink hover:bg-surface-subtle/70'
           "
           @click="activeTab = 'maccms'"
         >
-          <Server class="w-3.5 h-3.5" />
-          标准采集源（{{ appStore.sources.length }}）
+          <Server class="w-3.5 h-3.5 shrink-0" />
+          <span>采集源</span>
+          <span
+            class="px-1.5 py-0.2 rounded-full text-[10px] font-mono"
+            :class="activeTab === 'maccms' ? 'bg-white/20 text-white' : 'bg-surface-subtle text-ink-faint'"
+          >
+            {{ appStore.sources.length }}
+          </span>
         </button>
 
         <button
-          class="inline-flex items-center gap-1.5 px-4 py-2 rounded-full text-xs font-medium transition"
+          class="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-semibold whitespace-nowrap transition"
           :class="
             activeTab === 'web'
               ? 'bg-brand text-white shadow-soft'
-              : 'bg-surface-panel text-ink-muted border border-surface-border hover:text-ink'
+              : 'text-ink-muted hover:text-ink hover:bg-surface-subtle/70'
           "
           @click="activeTab = 'web'"
         >
-          <Globe class="w-3.5 h-3.5" />
-          在线影视网页规则（{{ visibleWebRules.length }}）
+          <Globe class="w-3.5 h-3.5 shrink-0" />
+          <span>网页规则</span>
+          <span
+            class="px-1.5 py-0.2 rounded-full text-[10px] font-mono"
+            :class="activeTab === 'web' ? 'bg-white/20 text-white' : 'bg-surface-subtle text-ink-faint'"
+          >
+            {{ visibleWebRules.length }}
+          </span>
         </button>
       </div>
     </div>
@@ -379,55 +395,55 @@ onMounted(() => {
       <div class="flex flex-wrap items-center gap-2">
         <button
           :disabled="testingAll"
-          class="inline-flex items-center gap-1.5 px-4 py-2 rounded-full bg-brand hover:bg-brand-hover text-xs font-medium text-white transition disabled:opacity-50 shadow-soft"
+          class="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-brand hover:bg-brand-hover text-xs font-medium text-white whitespace-nowrap transition disabled:opacity-50 shadow-soft"
           @click="testAll"
         >
-          <Loader2 v-if="testingAll" class="w-3.5 h-3.5 animate-spin" />
-          <Activity v-else class="w-3.5 h-3.5" />
-          {{ testingAll ? '并发测速中...' : '一键全源测活排序' }}
+          <Loader2 v-if="testingAll" class="w-3.5 h-3.5 animate-spin shrink-0" />
+          <Activity v-else class="w-3.5 h-3.5 shrink-0" />
+          {{ testingAll ? '并发测速中...' : '一键测活排序' }}
         </button>
 
         <button
-          class="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-full bg-surface-panel border border-surface-border hover:border-brand text-xs text-ink transition"
+          class="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-surface-panel border border-surface-border hover:border-brand text-xs text-ink whitespace-nowrap transition"
           @click="showImportBox = !showImportBox"
         >
-          <Upload class="w-3.5 h-3.5" />
+          <Upload class="w-3.5 h-3.5 shrink-0" />
           导入 JSON
         </button>
 
         <button
-          class="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-full bg-surface-panel border border-surface-border hover:border-brand text-xs text-ink transition"
+          class="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-surface-panel border border-surface-border hover:border-brand text-xs text-ink whitespace-nowrap transition"
           @click="exportJson"
         >
-          <Download class="w-3.5 h-3.5" />
+          <Download class="w-3.5 h-3.5 shrink-0" />
           导出 JSON
         </button>
 
         <button
-          class="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-full bg-surface-panel border border-surface-border hover:border-brand text-xs text-ink-muted hover:text-ink transition"
+          class="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-surface-panel border border-surface-border hover:border-brand text-xs text-ink-muted hover:text-ink whitespace-nowrap transition"
           @click="resetDefaults"
         >
-          <RotateCcw class="w-3.5 h-3.5" />
+          <RotateCcw class="w-3.5 h-3.5 shrink-0" />
           恢复默认源
         </button>
       </div>
 
-      <div class="grid grid-cols-1 lg:grid-cols-2 gap-4">
-        <div class="rounded-2xl bg-surface-panel border border-surface-border/75 p-4 space-y-2.5 shadow-soft">
+      <div class="grid grid-cols-1 lg:grid-cols-2 gap-3 sm:gap-4">
+        <div class="rounded-2xl bg-surface-panel border border-surface-border/75 p-3.5 sm:p-4 space-y-2.5 shadow-soft min-w-0">
           <div class="flex items-center gap-1.5 text-xs font-semibold text-ink">
             <Globe class="w-3.5 h-3.5 text-brand" />
             远程片源订阅链接
           </div>
-          <div class="flex gap-2">
+          <div class="flex flex-col sm:flex-row gap-2">
             <input
               v-model="subscriptionUrl"
               type="text"
               placeholder="https://raw.githubusercontent.com/.../sources.json"
-              class="flex-1 h-9 px-3 rounded-xl bg-surface-subtle border border-surface-border text-xs text-ink placeholder-ink-faint focus:outline-none focus:border-brand"
+              class="w-full sm:flex-1 min-w-0 h-9 px-3 rounded-xl bg-surface-subtle border border-surface-border text-xs text-ink placeholder-ink-faint focus:outline-none focus:border-brand"
             />
             <button
               :disabled="syncingSub"
-              class="px-4 h-9 rounded-xl bg-brand-soft text-brand-softText font-medium text-xs hover:brightness-95 transition disabled:opacity-50"
+              class="w-full sm:w-auto px-4 h-9 rounded-xl bg-brand-soft text-brand-softText font-medium text-xs hover:brightness-95 transition disabled:opacity-50 shrink-0"
               @click="syncSub"
             >
               {{ syncingSub ? '同步中...' : '同步更新' }}
@@ -435,26 +451,26 @@ onMounted(() => {
           </div>
         </div>
 
-        <div class="rounded-2xl bg-surface-panel border border-surface-border/75 p-4 space-y-2.5 shadow-soft">
+        <div class="rounded-2xl bg-surface-panel border border-surface-border/75 p-3.5 sm:p-4 space-y-2.5 shadow-soft min-w-0">
           <div class="flex items-center gap-1.5 text-xs font-semibold text-ink">
             <Plus class="w-3.5 h-3.5 text-brand" />
             手动添加单个苹果 CMS 接口
           </div>
-          <div class="flex gap-2">
+          <div class="flex flex-col sm:flex-row gap-2">
             <input
               v-model="newName"
               type="text"
               placeholder="源名称"
-              class="w-28 h-9 px-3 rounded-xl bg-surface-subtle border border-surface-border text-xs text-ink placeholder-ink-faint focus:outline-none focus:border-brand"
+              class="w-full sm:w-28 h-9 px-3 rounded-xl bg-surface-subtle border border-surface-border text-xs text-ink placeholder-ink-faint focus:outline-none focus:border-brand shrink-0"
             />
             <input
               v-model="newApi"
               type="text"
               placeholder="https://example.com/api.php/provide/vod/"
-              class="flex-1 h-9 px-3 rounded-xl bg-surface-subtle border border-surface-border text-xs text-ink placeholder-ink-faint focus:outline-none focus:border-brand"
+              class="w-full sm:flex-1 min-w-0 h-9 px-3 rounded-xl bg-surface-subtle border border-surface-border text-xs text-ink placeholder-ink-faint focus:outline-none focus:border-brand"
             />
             <button
-              class="px-4 h-9 rounded-xl bg-brand hover:bg-brand-hover text-xs text-white font-medium transition"
+              class="w-full sm:w-auto px-4 h-9 rounded-xl bg-brand hover:bg-brand-hover text-xs text-white font-medium transition shrink-0"
               @click="addSource"
             >
               添加
@@ -481,7 +497,76 @@ onMounted(() => {
         </div>
       </div>
 
-      <div class="rounded-2xl bg-surface-panel border border-surface-border/75 overflow-hidden shadow-soft">
+      <!-- 移动端与平板：MacCMS 采集源卡片流（手机单列 / 平板双列，无挤字无溢出） -->
+      <div v-if="useCardLayout" class="grid grid-cols-1 md:grid-cols-2 gap-3 pb-4">
+        <div
+          v-for="src in appStore.sources"
+          :key="src.id"
+          class="rounded-2xl bg-surface-panel border border-surface-border/80 p-3.5 space-y-2.5 shadow-soft min-w-0"
+        >
+          <div class="flex items-center justify-between gap-2">
+            <div class="flex items-center gap-2 min-w-0">
+              <span class="text-sm font-semibold text-ink truncate">{{ src.name }}</span>
+              <span
+                v-if="src.status === 'ok'"
+                class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 font-mono text-[10px] shrink-0"
+              >
+                <CheckCircle2 class="w-3 h-3" />
+                {{ src.latencyMs }}ms
+              </span>
+              <span
+                v-else-if="src.status === 'error'"
+                class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-rose-500/15 text-rose-500 text-[10px] shrink-0"
+              >
+                <XCircle class="w-3 h-3" />
+                不可用
+              </span>
+              <span
+                v-else
+                class="px-2 py-0.5 rounded-full bg-surface-subtle text-ink-faint text-[10px] shrink-0"
+              >
+                未检测
+              </span>
+            </div>
+
+            <button
+              type="button"
+              class="relative w-10 h-5 rounded-full transition-colors duration-200 shrink-0"
+              :class="src.enabled ? 'bg-brand' : 'bg-ink-faint/30'"
+              @click="toggleEnabled(src)"
+            >
+              <span
+                class="block w-4 h-4 rounded-full bg-white shadow transition-transform duration-200"
+                :class="src.enabled ? 'translate-x-5' : 'translate-x-0.5'"
+              />
+            </button>
+          </div>
+
+          <p class="font-mono text-[11px] text-ink-muted truncate">{{ src.api }}</p>
+
+          <div class="flex items-center justify-end gap-2 pt-2 border-t border-surface-border/60">
+            <button
+              type="button"
+              :disabled="testingId === src.id"
+              class="px-3 py-1 rounded-lg bg-surface-subtle text-xs text-ink transition active:scale-95 disabled:opacity-50"
+              @click="testSingle(src)"
+            >
+              {{ testingId === src.id ? '测速中...' : '测速' }}
+            </button>
+            <button
+              type="button"
+              class="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs text-rose-500 bg-rose-500/10 transition active:scale-95"
+              @click="deleteSource(src.id)"
+            >
+              <Trash2 class="w-3.5 h-3.5" />
+              删除
+            </button>
+          </div>
+        </div>
+      </div>
+
+      <!-- 桌面端：保留完整 MacCMS 表格视图 -->
+      <div v-else class="rounded-2xl bg-surface-panel border border-surface-border/75 overflow-hidden shadow-soft">
         <table class="w-full text-left border-collapse">
           <thead>
             <tr class="border-b border-surface-border text-[11px] text-ink-faint bg-surface-subtle/60">
@@ -572,11 +657,11 @@ onMounted(() => {
         </label>
       </div>
 
-      <!-- 分类筛选胶囊（需代理分类仅在用户打开开关后才显示） -->
-      <div class="flex flex-wrap items-center justify-between gap-3">
-        <div class="flex flex-wrap items-center gap-1.5">
+      <!-- 分类筛选胶囊（需代理分类仅在用户打开开关后才显示；移动端横滑不拥挤） -->
+      <div class="flex flex-col sm:flex-row sm:flex-wrap sm:items-center sm:justify-between gap-2.5">
+        <div class="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-0.5">
           <button
-            class="px-3.5 py-1.5 rounded-full text-xs font-medium transition"
+            class="px-3.5 py-1.5 rounded-full text-xs font-medium whitespace-nowrap shrink-0 transition"
             :class="
               webCategoryFilter === 'all'
                 ? 'bg-brand text-white shadow-soft'
@@ -587,7 +672,7 @@ onMounted(() => {
             全部直连（{{ categoryCounts.all }}）
           </button>
           <button
-            class="px-3.5 py-1.5 rounded-full text-xs font-medium transition"
+            class="px-3.5 py-1.5 rounded-full text-xs font-medium whitespace-nowrap shrink-0 transition"
             :class="
               webCategoryFilter === 'cinema'
                 ? 'bg-brand text-white shadow-soft'
@@ -598,7 +683,7 @@ onMounted(() => {
             在线影院（{{ categoryCounts.cinema }}）
           </button>
           <button
-            class="px-3.5 py-1.5 rounded-full text-xs font-medium transition"
+            class="px-3.5 py-1.5 rounded-full text-xs font-medium whitespace-nowrap shrink-0 transition"
             :class="
               webCategoryFilter === 'featured'
                 ? 'bg-brand text-white shadow-soft'
@@ -609,7 +694,7 @@ onMounted(() => {
             特色影视（{{ categoryCounts.featured }}）
           </button>
           <button
-            class="px-3.5 py-1.5 rounded-full text-xs font-medium transition"
+            class="px-3.5 py-1.5 rounded-full text-xs font-medium whitespace-nowrap shrink-0 transition"
             :class="
               webCategoryFilter === 'anime'
                 ? 'bg-brand text-white shadow-soft'
@@ -621,7 +706,7 @@ onMounted(() => {
           </button>
           <button
             v-if="showProxySources"
-            class="px-3.5 py-1.5 rounded-full text-xs font-medium transition"
+            class="px-3.5 py-1.5 rounded-full text-xs font-medium whitespace-nowrap shrink-0 transition"
             :class="
               webCategoryFilter === 'proxy'
                 ? 'bg-amber-600 text-white shadow-soft'
@@ -788,7 +873,75 @@ onMounted(() => {
         </div>
       </div>
 
-      <div class="rounded-2xl bg-surface-panel border border-surface-border/75 overflow-hidden shadow-soft">
+      <!-- 移动端与平板：网页规则卡片流（手机单列 / 平板双列） -->
+      <div v-if="useCardLayout" class="grid grid-cols-1 md:grid-cols-2 gap-3 pb-4">
+        <div
+          v-for="rule in filteredWebRules"
+          :key="rule.id"
+          class="rounded-2xl bg-surface-panel border border-surface-border/80 p-3.5 space-y-2.5 shadow-soft min-w-0"
+        >
+          <div class="flex items-center justify-between gap-2">
+            <div class="flex items-center gap-1.5 min-w-0">
+              <span class="text-sm font-semibold text-ink truncate">{{ rule.name }}</span>
+              <span
+                class="px-2 py-0.5 rounded-full text-[10px] font-medium shrink-0"
+                :class="
+                  rule.requiresProxy
+                    ? 'bg-amber-500/15 text-amber-700 dark:text-amber-300'
+                    : 'bg-brand-soft text-brand-softText'
+                "
+              >
+                {{ categoryLabel(rule) }}
+              </span>
+            </div>
+
+            <button
+              type="button"
+              class="relative w-10 h-5 rounded-full transition-colors duration-200 shrink-0"
+              :class="rule.enabled ? 'bg-brand' : 'bg-ink-faint/30'"
+              @click="toggleWebRule(rule)"
+            >
+              <span
+                class="block w-4 h-4 rounded-full bg-white shadow transition-transform duration-200"
+                :class="rule.enabled ? 'translate-x-5' : 'translate-x-0.5'"
+              />
+            </button>
+          </div>
+
+          <div class="space-y-0.5">
+            <p class="font-mono text-[11px] text-ink-muted truncate">{{ rule.baseUrl }}</p>
+            <div class="flex items-center gap-2 text-[10px] text-ink-faint">
+              <span>{{ rule.qualityHint || '高清网页源' }}</span>
+              <span v-if="rule.status === 'ok'" class="text-emerald-600 dark:text-emerald-400 font-mono">
+                · {{ rule.latencyMs }}ms
+              </span>
+              <span v-else-if="rule.status === 'error'" class="text-rose-500">· 不可用</span>
+            </div>
+          </div>
+
+          <div class="flex items-center justify-end gap-2 pt-2 border-t border-surface-border/60">
+            <button
+              type="button"
+              :disabled="testingWebId === rule.id"
+              class="px-3 py-1 rounded-lg bg-surface-subtle text-xs text-ink transition active:scale-95 disabled:opacity-50"
+              @click="testSingleWebRule(rule)"
+            >
+              {{ testingWebId === rule.id ? '检测中...' : '测试' }}
+            </button>
+            <button
+              type="button"
+              class="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs text-rose-500 bg-rose-500/10 transition active:scale-95"
+              @click="deleteWebRule(rule.id)"
+            >
+              <Trash2 class="w-3.5 h-3.5" />
+              删除
+            </button>
+          </div>
+        </div>
+      </div>
+
+      <!-- 桌面端：保留完整网页规则表格 -->
+      <div v-else class="rounded-2xl bg-surface-panel border border-surface-border/75 overflow-hidden shadow-soft">
         <table class="w-full text-left border-collapse">
           <thead>
             <tr class="border-b border-surface-border text-[11px] text-ink-faint bg-surface-subtle/60">

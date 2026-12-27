@@ -107,3 +107,24 @@ html.no-anim *::after {
   font-weight: 600 !important;
   letter-spacing: 0.01em;
 }
+
+/* 清晰度与倍速弹窗按钮彻底禁用悬停 tooltip，防止遮挡选项菜单底部 */
+.artplayer-app .art-control-cinebox-quality::before,
+.artplayer-app .art-control-cinebox-quality::after,
+.artplayer-app .art-control-cinebox-speed::before,
+.artplayer-app .art-control-cinebox-speed::after {
+  display: none !important;
+}
+
+.artplayer-app .art-control-cinebox-quality .art-selector-list {
+  max-height: 280px;
+  overflow-y: auto;
+}
+
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}

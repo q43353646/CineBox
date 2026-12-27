@@ -3,14 +3,20 @@ import { computed, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import {
   ArrowDownCircle,
+  ArrowLeft,
   Maximize2,
   Minimize2,
   Minus,
+  Moon,
   Search,
+  Sun,
   X
 } from 'lucide-vue-next'
 import logoImg from '../assets/logo.png'
+import { isMobileApp } from '../bridge/env'
 import { type DiscoverTabId, useAppStore } from '../stores/appStore'
+
+const isDesktopWin = !isMobileApp
 
 const route = useRoute()
 const router = useRouter()
@@ -28,7 +34,20 @@ const discoverTabs: Array<{ id: DiscoverTabId; label: string }> = [
 
 const isDiscoverPage = computed(() => route.path === '/')
 
+const settingsSectionTitles: Record<string, string> = {
+  playback: '播放设置',
+  danmaku: '弹幕设置',
+  sources: '片源与过滤',
+  appearance: '外观与网络',
+  sync: '同步设置',
+  storage: '存储与更新',
+  about: '关于 CineBox'
+}
+
 const pageTitle = computed(() => {
+  if (route.path === '/settings' && typeof route.query.section === 'string') {
+    return settingsSectionTitles[route.query.section] || '设置'
+  }
   switch (route.path) {
     case '/search':
       return '聚合搜索'
@@ -42,10 +61,22 @@ const pageTitle = computed(() => {
       return '设置'
     case '/detail':
       return '影片详情'
+    case '/me':
+      return '我的'
     default:
       return ''
   }
 })
+
+function handleMobileBack() {
+  if (window.history.length > 1) {
+    router.back()
+  } else if (route.path === '/settings' && route.query.section) {
+    router.replace('/settings')
+  } else {
+    router.replace('/me')
+  }
+}
 
 function selectDiscoverTab(id: DiscoverTabId) {
   appStore.setDiscoverTab(id)
@@ -74,8 +105,92 @@ function closeWindow() {
 </script>
 
 <template>
-  <!-- B站桌面端风格纯白顶栏：左 Logo + 水平分类标签 / 页标题，右圆角搜索框 + 极简窗口控制 -->
+  <!-- Android 移动端与平板统一顶部栏（基于平台判定，绝不回退为桌面窗口顶栏） -->
   <header
+    v-if="isMobileApp && route.path !== '/detail' && route.path !== '/player'"
+    class="shrink-0 bg-surface-bg border-b border-surface-border select-none"
+    style="padding-top: env(safe-area-inset-top)"
+  >
+    <div v-if="isDiscoverPage" class="px-3.5 sm:px-5 pt-2 pb-1 space-y-1.5">
+      <div class="flex items-center justify-between gap-2.5">
+        <div class="flex items-center gap-2 shrink-0">
+          <img :src="logoImg" alt="CineBox" class="w-7 h-7 rounded-lg object-cover" />
+          <span class="font-bold tracking-tight text-brand text-[16px]">CineBox</span>
+        </div>
+
+        <button
+          type="button"
+          class="flex-1 max-w-md h-9 px-3.5 rounded-full bg-surface-subtle text-ink-faint text-xs flex items-center gap-2"
+          @click="router.push('/search')"
+        >
+          <Search class="w-3.5 h-3.5 shrink-0" />
+          <span class="truncate">搜索全网剧集、电影、动漫...</span>
+        </button>
+
+        <button
+          v-if="
+            appStore.updateState.status === 'available' ||
+            appStore.updateState.status === 'downloading' ||
+            appStore.updateState.status === 'downloaded'
+          "
+          type="button"
+          class="p-2 rounded-full bg-brand-soft text-brand shrink-0"
+          @click="appStore.showUpdateModal = true"
+        >
+          <ArrowDownCircle class="w-4 h-4 animate-pulse" />
+        </button>
+      </div>
+
+      <nav class="flex items-center gap-1 overflow-x-auto no-scrollbar">
+        <button
+          v-for="tab in discoverTabs"
+          :key="tab.id"
+          type="button"
+          class="relative px-3 py-1.5 text-[13px] shrink-0 transition"
+          :class="
+            appStore.discoverTab === tab.id ? 'text-brand font-semibold' : 'text-ink-muted font-medium'
+          "
+          @click="selectDiscoverTab(tab.id)"
+        >
+          {{ tab.label }}
+          <span
+            v-if="appStore.discoverTab === tab.id"
+            class="absolute left-1/2 -translate-x-1/2 bottom-0 w-4 h-[2.5px] rounded-full bg-brand"
+          />
+        </button>
+      </nav>
+    </div>
+
+    <div v-else class="h-12 px-3.5 sm:px-5 flex items-center justify-between gap-2">
+      <div class="flex items-center gap-2 min-w-0">
+        <button
+          v-if="route.path === '/sources' || route.path === '/settings'"
+          type="button"
+          class="w-8 h-8 rounded-full flex items-center justify-center text-ink-muted active:bg-surface-subtle"
+          @click="handleMobileBack"
+        >
+          <ArrowLeft class="w-4 h-4" />
+        </button>
+        <span class="text-[15px] font-bold text-ink truncate">{{ pageTitle }}</span>
+      </div>
+
+      <!-- /me 页面顶部卡片内已自带主题切换按钮，避免右上角重复 -->
+      <div v-if="route.path !== '/me'" class="flex items-center gap-1.5 shrink-0">
+        <button
+          type="button"
+          class="w-8 h-8 rounded-full flex items-center justify-center text-ink-muted active:bg-surface-subtle"
+          @click="appStore.toggleTheme()"
+        >
+          <Sun v-if="appStore.themeMode === 'dark'" class="w-4 h-4 text-brand-gold" />
+          <Moon v-else class="w-4 h-4" />
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <!-- Windows Electron 桌面端纯白顶栏 -->
+  <header
+    v-else-if="isDesktopWin"
     class="h-14 shrink-0 flex items-center pl-5 pr-3 bg-surface-bg border-b border-surface-border select-none"
   >
     <!-- 品牌 Logo -->
@@ -165,33 +280,35 @@ function closeWindow() {
         </span>
       </button>
 
-      <button
-        type="button"
-        title="最小化"
-        class="w-9 h-8 rounded-lg flex items-center justify-center text-ink-muted hover:text-ink hover:bg-surface-subtle transition cursor-pointer"
-        @click="minimizeWindow"
-      >
-        <Minus class="w-4 h-4" />
-      </button>
+      <template v-if="isDesktopWin">
+        <button
+          type="button"
+          title="最小化"
+          class="w-9 h-8 rounded-lg flex items-center justify-center text-ink-muted hover:text-ink hover:bg-surface-subtle transition cursor-pointer"
+          @click="minimizeWindow"
+        >
+          <Minus class="w-4 h-4" />
+        </button>
 
-      <button
-        type="button"
-        :title="isMaximized ? '还原' : '最大化'"
-        class="w-9 h-8 rounded-lg flex items-center justify-center text-ink-muted hover:text-ink hover:bg-surface-subtle transition cursor-pointer"
-        @click="toggleMaximize"
-      >
-        <Minimize2 v-if="isMaximized" class="w-3.5 h-3.5" />
-        <Maximize2 v-else class="w-3.5 h-3.5" />
-      </button>
+        <button
+          type="button"
+          :title="isMaximized ? '还原' : '最大化'"
+          class="w-9 h-8 rounded-lg flex items-center justify-center text-ink-muted hover:text-ink hover:bg-surface-subtle transition cursor-pointer"
+          @click="toggleMaximize"
+        >
+          <Minimize2 v-if="isMaximized" class="w-3.5 h-3.5" />
+          <Maximize2 v-else class="w-3.5 h-3.5" />
+        </button>
 
-      <button
-        type="button"
-        title="关闭"
-        class="w-9 h-8 rounded-lg flex items-center justify-center text-ink-muted hover:text-white hover:bg-rose-500 transition cursor-pointer"
-        @click="closeWindow"
-      >
-        <X class="w-4 h-4" />
-      </button>
+        <button
+          type="button"
+          title="关闭"
+          class="w-9 h-8 rounded-lg flex items-center justify-center text-ink-muted hover:text-white hover:bg-rose-500 transition cursor-pointer"
+          @click="closeWindow"
+        >
+          <X class="w-4 h-4" />
+        </button>
+      </template>
     </div>
   </header>
 </template>

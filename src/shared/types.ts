@@ -343,6 +343,95 @@ export interface SkipConfig {
   outroSec: number
 }
 
+export interface WebDavConfig {
+  enabled: boolean
+  serverUrl: string
+  username: string
+  password: string
+  syncHistory: boolean
+  syncFavorites: boolean
+  syncDanmakuBlockWords: boolean
+  syncSources: boolean
+  lastSyncedAt?: number
+}
+
+export interface WebDavTestResult {
+  ok: boolean
+  message: string
+  status?: number
+}
+
+export interface WebDavSyncResult {
+  ok: boolean
+  message: string
+  syncedAt: number
+  counts?: {
+    history: number
+    favorites: number
+    danmakuBlockWords: number
+    sources: number
+    webRules: number
+  }
+}
+
+export interface NativePlayerOpenPayload {
+  mediaKey: string
+  title: string
+  poster?: string
+  mode?: 'portrait-detail' | 'landscape-fullscreen'
+  darkMode?: boolean
+  year?: string
+  area?: string
+  rating?: string
+  typeName?: string
+  description?: string
+  actors?: string
+  director?: string
+  tags?: string[]
+  reviews?: MediaReviewItem[]
+  isFavorited?: boolean
+  loadingLines?: boolean
+  targetEpisodeName?: string
+  autoSwitchOnError?: boolean
+  lines: SourceLine[]
+  lineIndex: number
+  episodeIndex: number
+  positionSec: number
+  speed: number
+  longPressSpeed: number
+  seekStepSec: number
+  adFilter: boolean
+  autoNextEpisode: boolean
+  skipConfig: SkipConfig
+  danmakuEnabled: boolean
+  danmakuOpacity: number
+  danmakuFontSize: number
+  danmakuOffsetSec: number
+  danmakuItems: DanmakuItem[]
+  playableUrl: string
+  referer?: string
+  isHls: boolean
+  proxyBaseUrl?: string
+}
+
+export interface NativePlayerResult {
+  lineIndex: number
+  episodeIndex: number
+  sourceId?: string
+  sourceName?: string
+  vodId?: string
+  playFrom?: string
+  episodeName?: string
+  positionSec: number
+  durationSec: number
+  speed: number
+  adFilter: boolean
+  skipConfig: SkipConfig
+  danmakuEnabled: boolean
+  danmakuOffsetSec: number
+  isFavorited?: boolean
+}
+
 export interface AppSettings {
   themeMode: ThemeMode
   showProxySources: boolean
@@ -392,6 +481,7 @@ export interface AppSettings {
   autoCheckUpdate: boolean
   ignoredUpdateVersion: string
   alwaysOnTop: boolean
+  webdav: WebDavConfig
 }
 
 export interface UpdateState {

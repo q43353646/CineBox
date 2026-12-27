@@ -4,16 +4,16 @@
 
 # CineBox
 
-**CineBox Desktop · v1.2.1**
+**CineBox · v1.3.0 (Windows + Android)**
 
 <br>
 
 <div>
   <img src="https://img.shields.io/badge/Electron-35-47848F?style=flat-square&logo=electron&logoColor=white" alt="Electron" />
-  <img src="https://img.shields.io/badge/Platform-Windows%2010%2F11-0078D4?style=flat-square" alt="Platform" />
+  <img src="https://img.shields.io/badge/Android-Capacitor%207%20%2B%20Media3-3DDC84?style=flat-square&logo=android&logoColor=white" alt="Android" />
+  <img src="https://img.shields.io/badge/Platform-Windows%20%7C%20Android-0078D4?style=flat-square" alt="Platform" />
   <img src="https://img.shields.io/badge/UI-Vue%203%20%2B%20TypeScript-42B883?style=flat-square" alt="UI" />
-  <img src="https://img.shields.io/badge/Player-ArtPlayer%20%2B%20HLS.js-16A34A?style=flat-square" alt="Player" />
-  <img src="https://img.shields.io/badge/OpenSource-Free-10B981?style=flat-square" alt="OpenSource" />
+  <img src="https://img.shields.io/badge/Sync-WebDAV-16A34A?style=flat-square" alt="WebDAV Sync" />
 </div>
 <br />
 <div>
@@ -30,9 +30,9 @@
 
 <br>
 
-莫兰迪森林绿双主题美学 · 集**全网双轨聚合搜片、15 平台多通道弹幕、智能流代理去广告与客户端内自动更新**于一体的 Windows 本地桌面影音工作台
+莫兰迪森林绿双主题美学 · 集**全网双轨聚合搜片、多通道弹幕、智能流代理去广告、WebDAV 多端云同步与客户端内自动更新**于一体的 Windows & Android 跨平台本地影音工作台
 
-### [前往 Releases 下载最新 Windows 安装版 / 便携版](https://github.com/q43353646/CineBox/releases/latest)
+### [前往 Releases 下载最新 Windows 安装版 / 便携版 / Android APK](https://github.com/q43353646/CineBox/releases/latest)
 
 项目仓库：[https://github.com/q43353646/CineBox](https://github.com/q43353646/CineBox)
 
@@ -44,23 +44,57 @@
 <div align="center">
   <img src="assets/preview.png" width="900" alt="CineBox 主界面预览" />
   <img src="assets/video.png" width="900" alt="CineBox 播放界面预览" />
-  <img src="assets/setting.png" width="900" alt="CineBox 设置页面预览" />
 </div>
 
 ---
 
-**CineBox Desktop** 是一款基于 Electron + Vue 3 + TypeScript + ArtPlayer 构建的 Windows 桌面影视聚合与弹幕客户端。采用 **标准采集源（MacCMS）+ 在线影视/番剧网页规则（CSS / XPath / REST API）** 双轨并发架构，内置本地 m3u8 代理与广告切片剥离、15 平台并发弹幕聚合、精准相关性过滤与历史搜索，并原生对接 **GitHub Releases 自动检测更新**。
+**CineBox** 是一款基于 **Electron + Vue 3 + TypeScript + ArtPlayer（Windows 桌面端）** 与 **Capacitor 7 + Kotlin 原生插件 + Media3 ExoPlayer（Android 移动端）** 构建的跨平台影视聚合与弹幕客户端。采用 **标准采集源（MacCMS）+ 在线影视/番剧网页规则（CSS / XPath / REST API）** 双轨并发架构，内置本地 m3u8 代理与广告切片剥离、多通道弹幕聚合、智能集数匹配、WebDAV 多设备进度同步，并支持 **Windows 与 Android 双端对接 GitHub Releases 自动检测更新**。
 
 ---
 
-## v1.2.1 重磅更新 What's New
+## v1.3.0 重磅更新 What's New
 
-- **双轨并发流式聚合搜索与相关性过滤**：搜索页现已同时并发检索**标准采集站**与**所有已启用的网页/番剧规则**，结果流式实时渲染不阻塞首屏；新增严格标题相关性过滤，彻底剔除搜番剧时混入的无关赛事/脏数据；网页独占番剧可直接卡片展示并进入详情页选集播放。
-- **搜索页持久化「历史搜索」**：在热门搜索旁新增「历史搜索」标签栏，自动去重保留最近 15 条记录，支持一键回搜、悬浮 `×` 单条删除与一键清空，并遵循「无痕模式」设置。
-- **全格式网页/番剧规则引擎升级**：原生支持 **CSS 选择器、XPath HTML 解析与 REST JSON API** 三种规则模式，支持一键选择本地规则 JSON 文件导入与「网址探测添加」自动建规；国内直连优先，仅在被阻断且检测到本机代理时自动回退。
-- **15 平台多通道聚合弹幕**：内置进程内多通道弹幕聚合引擎，默认开启国内 6 大主流平台（B站、腾讯视频、爱奇艺、优酷、芒果TV、人人视频），并可在设置中按需展开另外 9 个扩展源及自定义弹幕接口，支持热力图、时间轴偏移微调（-60s ~ +60s）与本地 XML 导入。
-- **启动提速与图标/安装包修复**：路由懒加载拆分首屏体积（`2,245 KB → 372 KB`）、主窗口瞬时响应；重生成标准 Windows 多帧 `icon.ico`（16~128px 32 位 BMP DIB + 256px PNG），修复 `CineBox.exe` 图标显示及 NSIS 安装程序启动问题。
-- **预置源一键同步工具**：新增 `npm run sync:defaults` 本地脚本，可将本机测通的绿灯启用规则自动清洗并合并入 `resources/default-web-rules.json`，打包分享或点击「恢复预置」均默认自带。
+### 1. 全新 Android 移动端 APK（手机与平板全面适配）
+- **腾讯视频风「竖屏一体化详情 + 原生播放器」**：
+  - 点击影片直接进入原生竖屏播放页，后台流式并发加载片源、豆瓣简介/短评吐槽与 5 平台弹幕，无需等待全量测完即可秒开起播。
+  - 首屏上半区固定 16:9 **Media3 ExoPlayer** 自动起播 + **60fps 原生 Canvas 弹幕层** + 右下角固定全屏按钮；下半区为紧凑 `详情 / 吐槽` 双标签页，移除冗余 5 星柱状图与超大封面，首屏直接展示剧名 + `简介 >` 抽屉、评分元数据 + 追剧开关、单行横向 `源名 · XX集` 线路条 + `全部线路 >` 抽屉、单行横向选集方格 + `共 XX 集 · 全部 >`（每 30 集分组分页抽屉）。
+  - **横竖屏无缝切换**：点击右下角全屏无刷新切换横屏播放（保留左滑亮度、右滑音量、水平滑进度、双击暂停、**长按 2.0x 临时加速**、锁屏防误触、画中画 PiP）；横屏按返回键退回竖屏详情态并自动滚动高亮当前集，竖屏按返回键保存播放进度与追剧状态并返回列表。
+- **移动端专属交互重构（手机 & 平板统一移动壳）**：
+  - 顶部刘海/状态栏安全区适配、底部 4-Tab 导航（`发现 / 搜索 / 片单 / 我的`）、卡片化片源管理（手机单列 / 平板双列）与分组二级设置页（自动隐藏 PC 专属项）。
+- **移动端原生能力完备**：
+  - 内置 `127.0.0.1` 本地流代理自动去除 HLS 插播广告切片、离屏 WebView 网页流嗅探、5 大国内视频站（腾讯视频 / 爱奇艺 / 哔哩哔哩 / 优酷 / 芒果 TV）直连弹幕 + 本地 XML 导入。
+- **Android 应用内一键自动更新**：
+  - 启动静默检测 GitHub Releases 最新 `.apk`，支持下载进度展示、GitHub 加速镜像前缀与系统 `FileProvider` 一键覆盖安装（固定正式签名，升级保留全部本地数据）。
+
+### 2. WebDAV 多设备云同步（Windows + Android 双端互通）
+- 在「设置 -> 同步设置」中连接任意标准 WebDAV 网盘（坚果云、Alist、Nextcloud、群晖 NAS 等），支持连接测试与按时间戳双向合并 **观看历史进度、追剧收藏、弹幕屏蔽词、采集源与网页规则**，电脑与手机无缝续看。
+
+### 3. 智能集数语义匹配与播放器深度优化（双端一致）
+- **彻底解决自动切源错集/降级问题**：
+  - 新增跨端统一集数语义匹配引擎，自动规范化 `第08集 / 第8集 / EP08 / S01E08 / 08 / 第八集` 等各类命名，自动识别并排除 `预告 / 花絮 / 抢先看` 等非正片项，兼容倒序与单集电影。
+  - 后台全量源聚合完成后的「自动优选切源」与播放报错「容灾切源」，均严格仅在**包含当前集**的线路中顺延选取最优源，绝不再把正在看的第 8 集误切回第 7 集。
+- **清晰度弹窗过滤 & 悬浮提示去遮挡**：
+  - 清晰度选择菜单（PC 与 Android）严格隐藏所有不含当前集的线路，只展示可直接无缝续播当前集的清晰度与片源。
+  - 移除 PC 播放器清晰度与倍速控件的悬浮提示框，彻底消除悬停黑框遮挡下拉选项底部的现象。
+- **播放线路清晰度与排版全面美化**：
+  - PC 右侧「播放线路」面板、PC 详情页及移动端横向线路栏全部清晰标注 `XX集`；含当前集的线路排在前排，缺当前集的线路自动排到末尾并置灰标注 `缺当前集`。
+  - 片源管理页顶部切换栏重构为单行等宽分段控件（`采集源` | `网页规则`），彻底消除窄屏换行挤压。
+  - 自动清洗部分网页源线路名中的私有区图标字体字符，消除缺字方块显示异常。
+
+---
+
+## 历史版本记录
+
+<details>
+<summary><b>展开查看 v1.2.1 更新记录</b></summary>
+
+- **双轨并发流式聚合搜索与相关性过滤**：搜索页同时并发检索标准采集站与全部已启用网页/番剧规则，流式实时渲染并严格过滤脏数据。
+- **持久化历史搜索**：自动去重保留最近 15 条记录，支持一键回搜、单条删除、清空及无痕模式控制。
+- **全格式网页/番剧规则引擎**：支持 CSS、XPath 与 REST JSON API 三类规则格式，支持本地 JSON 文件导入与「网址探测添加」。
+- **15 平台多通道聚合弹幕**：PC 端内置多通道弹幕聚合引擎，支持 6 大主流平台默认开启 + 9 个扩展源 + 自定义弹幕源、热力图与时间轴偏移微调。
+- **启动提速与预置同步**：路由懒加载拆分首屏体积，新增 `npm run sync:defaults` 一键将本机测通绿灯规则写回预置文件。
+
+</details>
 
 ---
 
@@ -68,14 +102,14 @@
 
 | 特性模块 | 说明 |
 | :--- | :--- |
-| **双版本分发与自动更新** | GitHub Releases 同时提供 **NSIS 安装版（支持应用内一键下载与静默安装更新）** 与 **单文件便携版（免安装，有新版本时弹窗引导直达下载）**。 |
-| **双轨流式聚合搜片** | 并发检索标准采集 API 与已启用的在线网页/番剧规则，自动按片名合并多条线路并按画质/集数/延迟综合评分排序，严格过滤无关脏数据。 |
-| **全格式规则与自动探测** | 兼容 CSS、XPath 与 REST API 三类规则格式，支持本地 JSON 一键导入、「网址探测添加」自动生成规则、分组批量测活与「恢复预置」。 |
-| **15 平台多通道弹幕** | 默认直连聚合 6 大国内平台弹幕 + 9 个可扩展平台 + 自定义弹幕源，支持流式追加、高能进度条热力图、屏蔽词、简繁转换与本地 XML 弹幕导入。 |
-| **智能流代理与去广告** | 内置本地 HTTP 流代理，自动处理跨域、防盗链与宽松 TLS，自动识别并剥离插播广告切片；播放异常自动切线并继承当前秒数，支持调用外部 PotPlayer / MPV / VLC。 |
-| **沉浸式影片档案页** | 顶部高斯模糊海报 Hero + 5 星评分分布 + 追剧收藏，提供 `概览 / 选集与线路 / 吐槽 / 演职员 / 关联 / 制作信息` 六大板块，支持记录本地短评。 |
-| **精细播放与快捷键** | 控制栏常驻独立清晰度与倍速（`0.5x ~ 3.0x` 跨集记忆）按钮；支持点按 `← / →` 快退/快进、长按 `→` 临时 `2.0x` 加速、`Space` 暂停、`↑ / ↓` 音量、`F` 全屏。 |
-| **清新双主题与隐私保护** | 莫兰迪森林绿浅色主题与暗夜护眼深色模式一键切换，播放画布恒定纯黑沉浸；内置纯净过滤与无痕模式（开启后不记录观看与搜索历史）。 |
+| **双端分发与自动更新** | GitHub Releases 同时提供 **Windows 安装版（应用内静默更新）**、**Windows 单文件便携版** 与 **Android 签名 APK（应用内下载一键覆盖安装）**。 |
+| **WebDAV 多端云同步** | Windows 与 Android 通过标准 WebDAV 双向同步观看历史、追剧收藏、弹幕屏蔽词及片源规则，多设备无缝接续。 |
+| **双轨流式聚合搜片** | 并发检索标准采集 API 与在线网页/番剧规则，自动按片名聚合线路并综合评分排序，严格相关性过滤。 |
+| **智能集数匹配与防错切** | 精准解析集号、剔除预告片并兼容倒序；后台自动优选与报错容灾绝不降级切集；清晰度菜单严格隐藏缺当前集的线路。 |
+| **多通道弹幕聚合** | Windows 端支持 15 平台全通道弹幕聚合，Android 端支持 5 大国内视频站直连弹幕；均支持屏蔽词、时间轴偏移、字号透明度与本地 XML 导入。 |
+| **本地流代理与去广告** | 双端均内置本地 `127.0.0.1` 流代理，自动处理跨域/防盗链并识别剥离 HLS 插播广告切片；PC 端支持一键拉起 PotPlayer / MPV / VLC。 |
+| **原生移动端影院体验** | Android 端内置腾讯视频风竖屏一体化详情播放页、Media3 ExoPlayer 硬件解码、全手势操控、2.0x 长按加速、30 集分组选集与画中画 PiP。 |
+| **双主题与隐私保护** | 莫兰迪森林绿浅色主题与暗夜护眼深色模式一键切换；支持纯净过滤与无痕模式（不留观看与搜索痕迹）。 |
 
 ---
 
@@ -83,43 +117,46 @@
 
 ### 方式一：从 GitHub Releases 下载（推荐普通用户，免配环境）
 
-前往 **[GitHub Releases 最新版本](https://github.com/q43353646/CineBox/releases/latest)**，根据使用习惯二选一：
+前往 **[GitHub Releases 最新版本](https://github.com/q43353646/CineBox/releases/latest)**，按设备选择下载：
 
-| 版本 | 文件名示例 | 特点与自动更新支持 |
+| 平台与版本 | 文件名示例 | 特点与自动更新支持 |
 | :--- | :--- | :--- |
-| **Windows 安装版（推荐）** | `CineBox-Setup-1.2.1.exe` | 支持自定义安装路径与创建桌面快捷方式；**完整支持应用内自动检测、进度条下载与一键重启安装更新**（依赖同 Release 中的 `latest.yml` 与 `.blockmap`）。 |
-| **Windows 便携版** | `CineBox-Portable-1.2.1.exe` | 单文件免安装，适合 U 盘随身携带或临时体验；检测到新版本时弹窗展示更新日志并引导前往 Releases 页手动下载替换。 |
+| **Windows 安装版（推荐）** | `CineBox-Setup-1.3.0.exe` | 支持自定义安装路径与桌面快捷方式；**完整支持应用内自动检测、进度下载与一键重启安装更新**（依赖同 Release 中的 `latest.yml` 与 `.blockmap`）。 |
+| **Windows 便携版** | `CineBox-Portable-1.3.0.exe` | 单文件免安装，适合随身携带；检测到新版本时弹窗展示更新日志并引导前往 Releases 手动下载替换。 |
+| **Android 移动端 APK** | `CineBox-Android-1.3.0.apk` | 支持 Android 6.0+ 手机、平板与模拟器；内置原生 ExoPlayer、60fps Canvas 弹幕、手势/画中画、WebDAV 同步，**支持应用内自动检测并一键下载覆盖安装更新**。 |
 
 ### 方式二：源码开发与本地打包（开发者）
 
 <details>
-<summary><b>展开查看本地环境要求、开发调试与 Windows 打包命令</b></summary>
+<summary><b>展开查看环境要求、开发调试与双端打包命令</b></summary>
 
 <br>
 
-- **环境要求**：Node.js 20+、npm 10+（Windows 10/11 推荐 PowerShell 终端）。
-- **安装依赖与开发运行**：
+- **环境要求**：
+  - Windows 桌面端：Node.js 20+、npm 10+。
+  - Android 移动端：额外需要 JDK 21（Temurin 推荐）与 Android SDK（Platform 35/36）。
+- **安装依赖与开发校验**：
   ```powershell
   npm install
   npm run dev        # 启动 Electron + Vite 热重载开发窗口
   npm run typecheck  # TypeScript 类型检查
-  npm test           # 运行 Vitest 单元测试
+  npm test           # 运行 Vitest 单元测试（含集数匹配与 WebDAV 同步单测）
   ```
 - **将本机测通的绿灯规则同步为默认预置（可选）**：
   ```powershell
   npm run sync:defaults
   ```
-  > 会自动读取本机 `%APPDATA%\CineBox\cinebox-data\web-rules.json` 中已启用且测活为绿灯的规则，合并写入 `resources/default-web-rules.json`。
-- **重新生成标准 Windows 图标（仅替换 `resources/icon.png` 后需要）**：
-  ```powershell
-  npm run icon
-  ```
 - **打包 Windows 安装版与便携版**：
   ```powershell
   npm run build:win
   ```
-  打包产物输出在 `dist/` 目录，包括 `CineBox-Setup-<版本>.exe`、`CineBox-Setup-<版本>.exe.blockmap`、`latest.yml` 与 `CineBox-Portable-<版本>.exe`。
-- **说明**：公开源码仓库默认忽略本地第三方弹幕引擎目录（`vendor/danmu-engine/`），如需完整内置 15 平台弹幕引擎请在本地放置对应引擎目录后再打包。
+  产物输出在 `dist/`：`CineBox-Setup-<版本>.exe`、`CineBox-Setup-<版本>.exe.blockmap`、`latest.yml`、`CineBox-Portable-<版本>.exe`。
+- **打包 Android 正式签名 APK**：
+  ```powershell
+  npm run build:android
+  ```
+  产物输出为 `dist/CineBox-Android-<版本>.apk`。固定签名密钥位于本地 `android/keystore/cinebox-release.jks` 与 `android/keystore.properties`（已加入 `.gitignore`，切勿提交公开仓库，请做好本地备份以保证后续版本可覆盖安装）。
+- **说明**：公开源码仓库默认忽略本地第三方弹幕引擎目录（`vendor/danmu-engine/`），如需 Windows 端完整内置 15 平台弹幕引擎请在本地放置后再执行 `npm run build:win`。
 
 </details>
 
@@ -128,110 +165,70 @@
 ## 使用指南 Usage
 
 1. **全网搜片与历史搜索**  
-   在顶部搜索栏或左侧「搜索」页输入剧名、电影名或番剧名，点击 **全网搜片**。程序将并发检索采集站与已启用网页/番剧源，命中结果实时流式呈现并自动按片名聚合线路；最近 15 次搜索会自动保留在「历史搜索」栏，可一键回搜、单条删除或清空。
-
-2. **片源管理、测活与导入规则**  
-   进入左侧「片源」页可切换 **标准采集源** 与 **在线影视网页规则**：
-   - 点击 **测活本组** 批量检测各站点延迟与可用性；
-   - 点击 **+ 网址探测添加** 粘贴站点首页链接自动探测生成规则；
-   - 点击 **导入规则** 粘贴 JSON 或直接选择本地规则 JSON 文件导入（自动兼容 CSS / XPath / API 格式）；
-   - 点击 **恢复预置** 一键还原内置默认源。
-
-3. **观看、切线与 15 平台弹幕**  
-   点击影片卡片可先查看评分、简介与短评，也可点击 **直接播** 秒开播放。播放页右侧支持随时切换清晰度与备用线路（自动继承当前进度）；在弹幕面板可按平台勾选弹幕源、手动重搜、粘贴官方视频页链接抓弹幕、导入本地 XML 或调整时间偏移。
-
-4. **检查更新与网络加速**  
-   进入「设置 → 关于与更新」可手动点击 **检查更新** 或开关「启动时静默检查更新」。若国内访问 GitHub Releases 较慢，可在同一页面填写 **GitHub 加速镜像前缀**，自动更新下载将自动走加速通道。
+   在顶部搜索栏或「搜索」页输入剧名、电影名或番剧名，双轨并发实时呈现结果并按片名自动聚合线路；最近 15 条记录自动留在「历史搜索」，支持一键回搜与管理。
+2. **片源管理、测活与规则导入**  
+   在「片源」页顶部切换 `采集源` 与 `网页规则`，支持一键测活排序、「网址探测添加」自动建规、本地 JSON 导入导出及「恢复预置」。
+3. **观看、精准切线与多通道弹幕**  
+   - **Windows 端**：点击片卡进入详情页或直接播放；右侧线路栏显示各源集数，缺当前集的源排在末尾置灰；播放器内清晰度弹窗自动过滤缺当前集的线路。
+   - **Android 端**：点击任意片卡直接进入腾讯视频风竖屏一体化详情播放页，首屏即可看视频、切线路、选分集与切 `吐槽` 标签；点击视频右下角 `全屏` 无缝旋转横屏播放。
+4. **WebDAV 跨设备同步**  
+   在「设置 -> 同步设置」填入 WebDAV 地址、账号与应用密码，测试通过后即可一键或自动同步 Windows 与 Android 两端的观影进度、追剧片单与屏蔽词。
+5. **自动更新与 GitHub 加速**  
+   进入「设置 -> 关于与更新」可手动检测或开关静默检查更新；如国内访问 GitHub 较慢，可配置 **GitHub 加速镜像前缀**，Windows 与 Android 端下载更新包均会自动走加速前缀。
 
 ---
 
-## GitHub 仓库与 Releases 自动更新指南
+## GitHub Releases 发布与双端自动更新说明
 
-CineBox 内置基于 `electron-updater` 的自动更新模块（指向 `q43353646/CineBox`），按以下规范推送源码与发布 Release 即可确保所有客户端自动检测更新正常生效。
+CineBox 的 **Windows 安装版**（`electron-updater`）与 **Android APK**（内置 `CineUpdater` 插件）均直接读取 GitHub Releases 最新正式版本（`https://github.com/q43353646/CineBox/releases/latest`）。
 
-### 1. 首次推送源码到 GitHub 公开仓库
+每次发版时，将以下 **5 个本地构建产物**从 `dist/` 原名上传至同一个 Release（**不要改文件名，不要勾选 Pre-release，必须勾选 Set as the latest release**）：
 
-> **注意**：自动更新无需 Token 即可读取 Release 信息，仓库必须设为 **Public（公开）**。
-
-```powershell
-# 在项目根目录 E:\桌面\TOOL\cinebox 执行
-git init
-git add .
-git commit -m "feat: CineBox v1.2.1"
-git branch -M main
-git remote add origin https://github.com/q43353646/CineBox.git
-git push -u origin main
-```
-
-### 2. 打包并发布 GitHub Release（保证自动更新可用）
-
-1. **确认版本号**：核对 `package.json` 中的 `"version"`（例如 `"1.2.1"`，后续发新版时改为 `"1.2.2"`）。
-2. **同步默认预置源并打包**：
-   ```powershell
-   npm run sync:defaults
-   npm run build:win
-   ```
-3. **打 Tag 并推送**（Tag 必须为 `v<版本号>`，与 `package.json` 严格一致）：
-   ```powershell
-   git tag v1.2.1
-   git push origin v1.2.1
-   ```
-4. **在 GitHub 网页创建 Release 并上传以下文件（从 `dist/` 直接拖入，切勿修改文件名）**：
-   - ✅ **`latest.yml`**（**必需**：客户端自动更新靠它校验最新版本号、文件名与 SHA512 哈希）
-   - ✅ **`CineBox-Setup-1.2.1.exe`**（**必需**：NSIS 安装包，安装版应用内一键下载更新的目标文件）
-   - ✅ **`CineBox-Setup-1.2.1.exe.blockmap`**（**必需**：差分更新索引文件，大幅减少增量更新下载流量）
-   - ⭕ **`CineBox-Portable-1.2.1.exe`**（**可选**：免安装单文件便携版，方便分享给不愿安装的用户）
-5. 发布时勾选 **Set as the latest release**（不要勾选 Pre-release，因客户端默认 `allowPrerelease = false`）。
+| 文件名 | 用途 | 是否必传 |
+| :--- | :--- | :--- |
+| `latest.yml` | Windows 安装版检测新版本与校验文件哈希的核心清单 | 必传（PC 自动更新必需） |
+| `CineBox-Setup-1.3.0.exe` | Windows NSIS 安装包（支持应用内静默更新） | 必传 |
+| `CineBox-Setup-1.3.0.exe.blockmap` | Windows 安装版差分增量更新索引 | 必传 |
+| `CineBox-Portable-1.3.0.exe` | Windows 单文件免安装便携版 | 推荐上传 |
+| `CineBox-Android-1.3.0.apk` | Android 正式签名 APK（Android 端自动更新直接抓取最新 Release 中以 `.apk` 结尾的资产下载并覆盖安装） | 必传（Android 自动更新必需） |
 
 ---
 
-## 数据目录与本地文件布局 Data Layout
+## 数据存储布局 Data Layout
 
-所有用户配置、片源规则、观看历史、收藏与搜索历史均独立保存在 Windows 用户数据目录，升级或重装程序不会丢失数据：
-
-```text
-%APPDATA%\CineBox\cinebox-data\
-├── sources.json          # 标准采集源列表与测活状态
-├── web-rules.json        # 在线影视/番剧网页规则与测活状态
-├── history.json          # 观看历史与断点进度
-├── search-history.json   # 搜索历史记录（最多 15 条，受无痕模式控制）
-├── favorites.json        # 追剧收藏片单
-├── skip-configs.json     # 单剧跳过片头/片尾秒数配置
-├── settings.json         # 主题、代理、弹幕源、播放与更新偏好
-├── local-danmaku.json    # 本地自定义发送的弹幕
-└── local-reviews.json    # 影片本地短评记录
-```
+- **Windows 端**：独立保存在 `%APPDATA%\CineBox\cinebox-data\`（`sources.json`、`web-rules.json`、`history.json`、`search-history.json`、`favorites.json`、`skip-configs.json`、`settings.json`、`local-danmaku.json`、`local-reviews.json`），升级重装不丢数据。
+- **Android 端**：保存在应用私有 `Preferences` 存储中；使用同一把 Release 签名证书打包的后续版本可直接覆盖安装并完整保留全部本地记录，也可开启 WebDAV 与电脑双向同步。
 
 ---
 
 ## 常见问题 FAQ
 
 <details>
-<summary><b>1. 安装版（Setup）和便携版（Portable）自动更新有什么区别？</b></summary>
+<summary><b>1. Android APK 如何实现自动更新？需要额外传配置文件吗？</b></summary>
 
-- **安装版（`CineBox-Setup-x.y.z.exe`）**：检测到新版本后，可直接在应用内点击下载、查看实时进度条并一键重启完成静默替换安装。
-- **便携版（`CineBox-Portable-x.y.z.exe`）**：同样会自动检测新版本并弹窗展示更新说明，点击后会打开 GitHub Releases 最新页面供手动下载新版单文件替换。
-
-</details>
-
-<details>
-<summary><b>2. 为什么自动检测更新提示网络超时或下载很慢？</b></summary>
-
-受国内网络直连 GitHub 波动影响，可在 **设置 → 关于与更新 → GitHub 加速镜像前缀** 中填写可用的加速前缀，保存后再次点击「检查更新」即可提速。
+不需要额外清单文件。Android 端启动静默检查或手动点击「检查更新」时，会自动请求 GitHub Releases Latest API，比对 `tag_name`（如 `v1.3.1` > `1.3.0`）并自动找到该 Release 资产列表中以 `.apk` 结尾的文件；用户确认后在应用内流式下载（支持配置的 GitHub 加速前缀），下载完毕直接通过系统 `FileProvider` 拉起安装器一键覆盖升级。只要每次发版都使用同一套本地签名证书（`cinebox-release.jks`）打包并把 `.apk` 传到同一次 Release，旧版用户就能无缝升级且不丢数据。
 
 </details>
 
 <details>
-<summary><b>3. 为什么部分海外影视站点测活不可用？</b></summary>
+<summary><b>2. Windows 安装版（Setup）和便携版（Portable）自动更新有什么区别？</b></summary>
 
-国内直连站点与 6 大国内弹幕源默认永远不走代理；仅标记为「需代理站点」的海外源会走代理。如需使用海外源，请在「片源」页勾选「显示并加载需代理站点」并确保本机代理已开启。
+- **安装版（`CineBox-Setup-x.y.z.exe`）**：检测到新版本后，可直接在应用内点击下载、查看进度条并一键重启静默替换安装。
+- **便携版（`CineBox-Portable-x.y.z.exe`）**：同样会自动检测新版本并弹窗展示更新说明，点击后会打开 Releases 最新页面供手动下载替换。
 
 </details>
 
 <details>
-<summary><b>4. 如何把新测通的片源分享给朋友一起用？</b></summary>
+<summary><b>3. 为什么自动检测更新提示超时或下载很慢？</b></summary>
 
-在「片源」页点击 **导出** 即可复制规则 JSON 发给朋友（朋友点「导入规则」粘贴即可）；如果你自己重新打包分发，在打包前执行一次 `npm run sync:defaults`，本机所有绿灯可用源就会自动写进默认预置里。
+受国内访问 GitHub 网络波动影响，可在 **设置 -> 关于与更新 -> GitHub 加速镜像前缀** 中填写可用镜像前缀，保存后重新检查更新即可提速（Windows 与 Android 均生效）。
+
+</details>
+
+<details>
+<summary><b>4. 为什么部分海外影视站点测活不可用？</b></summary>
+
+国内直连站点与国内弹幕通道默认永不走代理；仅标记为「需代理站点」的海外源会走代理。如需使用，请在「片源」页开启「显示并加载需代理站点」并确保本机代理可用。
 
 </details>
 
@@ -240,4 +237,4 @@ git push -u origin main
 ## 声明 Announcement
 
 - **开源免费声明**：本工具完全开源免费，源代码托管于 [GitHub](https://github.com/q43353646/CineBox)，切勿轻信任何付费倒卖渠道。
-- **合规与免责声明**：CineBox 仅作为本地桌面播放器与规则解析工具使用，**不存储、不托管、不上传任何影视视频资源或弹幕内容**。所有视频流与弹幕均由用户本地配置的公开接口或规则实时获取，请遵守当地法律法规，仅限个人学习与技术交流使用。
+- **合规与免责声明**：CineBox 仅作为本地影音播放器与规则解析工具使用，**不存储、不托管、不上传任何影视视频资源或弹幕内容**。所有视频流与弹幕均由用户本地配置的公开接口或规则实时获取，请遵守当地法律法规，仅限个人学习与技术交流使用。

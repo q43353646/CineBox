@@ -1,7 +1,10 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
 import {
   CheckCircle2,
+  ChevronRight,
+  Cloud,
   FolderOpen,
   Globe,
   Info,
@@ -18,11 +21,76 @@ import {
   Trash2
 } from 'lucide-vue-next'
 import type { AppSettings, DanmakuProviderId } from '@shared/types'
+import { isMobileApp } from '../bridge/env'
 import { useAppStore } from '../stores/appStore'
+import WebDavSettings from '../components/WebDavSettings.vue'
 
+const route = useRoute()
+const router = useRouter()
 const appStore = useAppStore()
 const scrollContainer = ref<HTMLElement | null>(null)
 const activeAnchor = ref('playback')
+
+const activeMobileSection = computed(() =>
+  isMobileApp && typeof route.query.section === 'string' ? route.query.section : ''
+)
+const isMobileMenu = computed(() => isMobileApp && !activeMobileSection.value)
+const showSection = (id: string) => (!isMobileApp ? true : activeMobileSection.value === id)
+
+function openMobileSection(id: string) {
+  router.push({ path: '/settings', query: { section: id } })
+}
+
+const mobileMenuGroups = computed(() => {
+  const cur = s.value
+  const webdavReady = Boolean(cur?.webdav?.enabled && cur?.webdav?.serverUrl)
+  return [
+    {
+      id: 'playback',
+      label: '播放设置',
+      desc: cur
+        ? `默认 ${cur.defaultSpeed}x · 长按 ${(cur.longPressSpeed || 2).toFixed(1)}x · 去广告${cur.adFilterEnabled ? '开' : '关'}`
+        : '倍速、续播、去广告与片头跳过',
+      icon: PlayCircle
+    },
+    {
+      id: 'danmaku',
+      label: '弹幕设置',
+      desc: '5 大直连弹幕源、字号、透明度、屏蔽词与区域',
+      icon: MessageSquare
+    },
+    {
+      id: 'sync',
+      label: '同步设置',
+      desc: webdavReady ? 'WebDAV 已启用 · 跨设备同步记录与收藏' : 'WebDAV 未配置 · 连接自己的云盘多设备接续看',
+      icon: Cloud
+    },
+    {
+      id: 'sources',
+      label: '片源与过滤',
+      desc: `纯净过滤${cur?.pureFilter ? '已开启' : '已关闭'} · 屏蔽词与订阅同步`,
+      icon: Shield
+    },
+    {
+      id: 'appearance',
+      label: '外观与网络',
+      desc: `${cur?.themeMode === 'dark' ? '深色护眼' : '纯白浅色'} · 代理与 GitHub 更新镜像`,
+      icon: Palette
+    },
+    {
+      id: 'storage',
+      label: '存储与更新',
+      desc: `当前 v${appStore.version} · 缓存清理与检查新版本`,
+      icon: Sliders
+    },
+    {
+      id: 'about',
+      label: '关于 CineBox',
+      desc: '版本信息与特性介绍',
+      icon: Info
+    }
+  ]
+})
 
 const tocItems = [
   { id: 'playback', label: '播放设置', icon: PlayCircle },
@@ -30,18 +98,24 @@ const tocItems = [
   { id: 'shortcuts', label: '快捷键说明', icon: Keyboard },
   { id: 'sources', label: '片源与过滤', icon: Shield },
   { id: 'appearance', label: '外观与网络', icon: Palette },
+  { id: 'sync', label: '同步设置', icon: Cloud },
   { id: 'storage', label: '存储与更新', icon: Sliders },
   { id: 'about', label: '关于 CineBox', icon: Info }
 ]
 
-const primaryDanmakuMeta: Array<{ id: DanmakuProviderId; name: string; desc: string }> = [
-  { id: 'bilibili', name: '哔哩哔哩弹幕', desc: '番剧、国漫、新番分P与纪录片主力弹幕库' },
-  { id: 'qq', name: '腾讯视频弹幕', desc: '国产剧、国漫、院线大片正片弹幕库' },
-  { id: 'iqiyi', name: '爱奇艺弹幕', desc: '迷雾剧场、热播剧集正片弹幕' },
-  { id: 'youku', name: '优酷弹幕', desc: '港剧、经典剧集与国漫弹幕' },
-  { id: 'mgtv', name: '芒果TV弹幕', desc: '热门综艺、独播剧集与青春剧弹幕' },
-  { id: 'renren', name: '人人视频弹幕', desc: '美剧、英剧、日韩剧与海外大片弹幕' }
-]
+const primaryDanmakuMeta = computed<Array<{ id: DanmakuProviderId; name: string; desc: string }>>(() => {
+  const base: Array<{ id: DanmakuProviderId; name: string; desc: string }> = [
+    { id: 'bilibili', name: '哔哩哔哩弹幕', desc: '番剧、国漫、新番分P与纪录片主力弹幕库' },
+    { id: 'qq', name: '腾讯视频弹幕', desc: '国产剧、国漫、院线大片正片弹幕库' },
+    { id: 'iqiyi', name: '爱奇艺弹幕', desc: '迷雾剧场、热播剧集正片弹幕' },
+    { id: 'youku', name: '优酷弹幕', desc: '港剧、经典剧集与国漫弹幕' },
+    { id: 'mgtv', name: '芒果TV弹幕', desc: '热门综艺、独播剧集与青春剧弹幕' }
+  ]
+  if (!isMobileApp) {
+    base.push({ id: 'renren', name: '人人视频弹幕', desc: '美剧、英剧、日韩剧与海外大片弹幕' })
+  }
+  return base
+})
 
 const extraDanmakuMeta: Array<{ id: DanmakuProviderId; name: string; desc: string }> = [
   { id: 'sohu', name: '搜狐视频弹幕', desc: '经典国产剧、悬疑网剧与美剧补充源' },
@@ -255,17 +329,44 @@ onMounted(async () => {
 </script>
 
 <template>
-  <div v-if="s" class="h-full flex bg-surface-bg overflow-hidden">
+  <!-- Android 移动端与平板：设置一级分类导航菜单（点进对应精简二级子页） -->
+  <div v-if="s && isMobileMenu" class="h-full overflow-y-auto bg-surface-bg px-4 py-4">
+    <div class="max-w-2xl mx-auto space-y-2.5 pb-10">
+      <button
+        v-for="group in mobileMenuGroups"
+        :key="group.id"
+        type="button"
+        class="w-full flex items-center justify-between gap-3.5 px-4 py-3.5 rounded-2xl bg-surface-panel/85 border border-surface-border/75 active:bg-surface-hover/50 transition text-left"
+        @click="openMobileSection(group.id)"
+      >
+        <div class="flex items-center gap-3.5 min-w-0">
+          <div
+            class="w-10 h-10 rounded-xl bg-brand-soft text-brand flex items-center justify-center shrink-0"
+          >
+            <component :is="group.icon" class="w-5 h-5" />
+          </div>
+          <div class="min-w-0">
+            <p class="text-sm font-semibold text-ink">{{ group.label }}</p>
+            <p class="text-[11px] text-ink-muted truncate mt-0.5">{{ group.desc }}</p>
+          </div>
+        </div>
+        <ChevronRight class="w-4 h-4 text-ink-faint shrink-0" />
+      </button>
+    </div>
+  </div>
+
+  <!-- 桌面端全量设置页 / Android 二级子页 -->
+  <div v-else-if="s" class="h-full flex bg-surface-bg overflow-hidden">
     <!-- 左侧主滚动区（纯白极简分组，B站桌面端同款清晰层级） -->
     <div
       ref="scrollContainer"
-      class="flex-1 min-w-0 h-full overflow-y-auto px-8 lg:px-12 py-7 scroll-smooth"
+      class="flex-1 min-w-0 h-full overflow-y-auto px-4 md:px-8 lg:px-12 py-5 md:py-7 scroll-smooth"
       @scroll="onScroll"
     >
-      <div class="max-w-3xl space-y-10 pb-16">
+      <div :class="isMobileApp ? 'max-w-2xl mx-auto space-y-6 pb-12' : 'max-w-3xl space-y-10 pb-16'">
         <!-- 1. 播放设置 -->
-        <section id="sec-playback" class="space-y-4">
-          <div class="flex items-center justify-between pb-2 border-b border-surface-border">
+        <section v-if="showSection('playback')" id="sec-playback" class="space-y-4">
+          <div v-if="!isMobileApp" class="flex items-center justify-between pb-2 border-b border-surface-border">
             <h2 class="text-[16px] font-bold text-ink">播放设置</h2>
             <span class="text-xs text-ink-faint">所有参数实时生效于 ArtPlayer 播放器</span>
           </div>
@@ -356,7 +457,7 @@ onMounted(async () => {
                 </div>
                 <span class="value-pill">{{ s.defaultSpeed.toFixed(2).replace(/\.00$/, '.0') }}x</span>
               </div>
-              <div class="flex items-center gap-1.5 pt-1">
+              <div class="flex flex-wrap items-center gap-1.5 pt-1">
                 <button
                   v-for="v in speedSteps"
                   :key="v"
@@ -371,14 +472,20 @@ onMounted(async () => {
             </div>
 
             <div class="setting-slider-card">
-              <div class="flex items-center justify-between">
-                <div>
+              <div class="flex items-center justify-between gap-2">
+                <div class="min-w-0">
                   <p class="setting-title">长按倍速</p>
-                  <p class="setting-desc">播放页按住右方向键（→）时的临时加速倍率</p>
+                  <p class="setting-desc">
+                    {{
+                      isMobileApp
+                        ? '播放页长按屏幕任意处时的临时加速倍率，松手恢复'
+                        : '播放页按住右方向键（→）时的临时加速倍率'
+                    }}
+                  </p>
                 </div>
                 <span class="value-pill">{{ (s.longPressSpeed || 2).toFixed(1) }}x</span>
               </div>
-              <div class="flex items-center gap-1.5 pt-1">
+              <div class="flex flex-wrap items-center gap-1.5 pt-1">
                 <button
                   v-for="v in longPressSteps"
                   :key="v"
@@ -393,14 +500,20 @@ onMounted(async () => {
             </div>
 
             <div class="setting-slider-card">
-              <div class="flex items-center justify-between">
-                <div>
-                  <p class="setting-title">方向键跳转时长</p>
-                  <p class="setting-desc">轻按左 / 右方向键单次快退与快进的秒数</p>
+              <div class="flex items-center justify-between gap-2">
+                <div class="min-w-0">
+                  <p class="setting-title">{{ isMobileApp ? '快进 / 快退步长' : '方向键跳转时长' }}</p>
+                  <p class="setting-desc">
+                    {{
+                      isMobileApp
+                        ? '点按播放器快进 / 后退按钮单次跳转的秒数'
+                        : '轻按左 / 右方向键单次快退与快进的秒数'
+                    }}
+                  </p>
                 </div>
                 <span class="value-pill">{{ s.seekStepSec || 10 }} 秒</span>
               </div>
-              <div class="flex items-center gap-1.5 pt-1">
+              <div class="flex flex-wrap items-center gap-1.5 pt-1">
                 <button
                   v-for="v in seekSteps"
                   :key="v"
@@ -415,7 +528,7 @@ onMounted(async () => {
             </div>
 
             <div class="setting-row">
-              <div>
+              <div class="min-w-0">
                 <p class="setting-title">全局默认跳过片头（秒）</p>
                 <p class="setting-desc">当单部影片未单独配置片头时长时生效（设为 0 表示不跳过）</p>
               </div>
@@ -424,12 +537,12 @@ onMounted(async () => {
                 type="number"
                 min="0"
                 max="300"
-                class="w-24 h-8 px-3 rounded-lg bg-surface-bg border border-surface-border text-xs text-ink text-right font-mono focus:outline-none focus:border-brand"
+                class="w-24 h-8 px-3 rounded-lg bg-surface-bg border border-surface-border text-xs text-ink text-right font-mono focus:outline-none focus:border-brand shrink-0"
                 @change="(e) => patch({ defaultSkipIntroSec: Math.max(0, Number((e.target as HTMLInputElement).value) || 0) })"
               />
             </div>
 
-            <div class="setting-slider-card">
+            <div v-if="!isMobileApp" class="setting-slider-card">
               <div class="flex items-center justify-between">
                 <div>
                   <p class="setting-title">控制栏自动隐藏时间</p>
@@ -437,7 +550,7 @@ onMounted(async () => {
                 </div>
                 <span class="value-pill">{{ s.controlHideSec || 4 }} 秒</span>
               </div>
-              <div class="flex items-center gap-1.5 pt-1">
+              <div class="flex flex-wrap items-center gap-1.5 pt-1">
                 <button
                   v-for="v in hideSteps"
                   :key="v"
@@ -451,7 +564,7 @@ onMounted(async () => {
               </div>
             </div>
 
-            <div class="setting-row">
+            <div v-if="!isMobileApp" class="setting-row">
               <div>
                 <p class="setting-title">默认视频画面比例</p>
                 <p class="setting-desc">新开播视频的默认缩放比例</p>
@@ -468,7 +581,7 @@ onMounted(async () => {
               </select>
             </div>
 
-            <div class="setting-slider-card">
+            <div v-if="!isMobileApp" class="setting-slider-card">
               <div class="flex items-center justify-between">
                 <div>
                   <p class="setting-title">本地外部播放器路径</p>
@@ -494,7 +607,7 @@ onMounted(async () => {
         </section>
 
         <!-- 2. 弹幕设置 -->
-        <section id="sec-danmaku" class="space-y-4">
+        <section v-if="showSection('danmaku')" id="sec-danmaku" class="space-y-4">
           <div class="flex items-center justify-between pb-2 border-b border-surface-border">
             <h2 class="text-[16px] font-bold text-ink">弹幕设置</h2>
             <button
@@ -536,7 +649,7 @@ onMounted(async () => {
               </div>
             </div>
 
-            <div class="space-y-2 pt-1">
+            <div v-if="!isMobileApp" class="space-y-2 pt-1">
               <p class="text-xs font-semibold text-ink-muted">更多扩展弹幕源（默认关闭，按需一键开启）</p>
               <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
                 <div
@@ -664,7 +777,7 @@ onMounted(async () => {
                 <p class="setting-title">弹幕显示区域</p>
                 <span class="value-pill">{{ s.danmakuAreaPercent ?? 80 }}%</span>
               </div>
-              <div class="flex items-center gap-1.5 pt-1">
+              <div class="flex flex-wrap items-center gap-1.5 pt-1">
                 <button
                   v-for="v in areaSteps"
                   :key="v"
@@ -679,14 +792,14 @@ onMounted(async () => {
             </div>
 
             <div class="setting-slider-card">
-              <div class="flex items-center justify-between">
-                <div>
+              <div class="flex items-center justify-between gap-2">
+                <div class="min-w-0">
                   <p class="setting-title">弹幕持续时间</p>
                   <p class="setting-desc">数值越小弹幕滚动越快，数值越大停留越久</p>
                 </div>
                 <span class="value-pill">{{ s.danmakuDurationSec ?? 8 }} 秒</span>
               </div>
-              <div class="flex items-center gap-1.5 pt-1">
+              <div class="flex flex-wrap items-center gap-1.5 pt-1">
                 <button
                   v-for="v in durationSteps"
                   :key="v"
@@ -848,7 +961,7 @@ onMounted(async () => {
                 <p class="setting-title">字体字重</p>
                 <span class="value-pill">{{ s.danmakuFontWeight ?? 600 }}</span>
               </div>
-              <div class="flex items-center gap-1.5 pt-1">
+              <div class="flex flex-wrap items-center gap-1.5 pt-1">
                 <button
                   v-for="v in fontWeightSteps"
                   :key="v"
@@ -880,8 +993,8 @@ onMounted(async () => {
           </div>
         </section>
 
-        <!-- 3. 快捷键说明 -->
-        <section id="sec-shortcuts" class="space-y-4">
+        <!-- 3. 快捷键说明（仅 PC 桌面端显示） -->
+        <section v-if="!isMobileApp" id="sec-shortcuts" class="space-y-4">
           <div class="pb-2 border-b border-surface-border">
             <h2 class="text-[16px] font-bold text-ink">快捷键说明</h2>
           </div>
@@ -910,8 +1023,8 @@ onMounted(async () => {
         </section>
 
         <!-- 4. 片源与过滤 -->
-        <section id="sec-sources" class="space-y-4">
-          <div class="pb-2 border-b border-surface-border">
+        <section v-if="showSection('sources')" id="sec-sources" class="space-y-4">
+          <div v-if="!isMobileApp" class="pb-2 border-b border-surface-border">
             <h2 class="text-[16px] font-bold text-ink">片源与过滤</h2>
           </div>
 
@@ -991,8 +1104,8 @@ onMounted(async () => {
         </section>
 
         <!-- 5. 外观与网络 -->
-        <section id="sec-appearance" class="space-y-4">
-          <div class="pb-2 border-b border-surface-border">
+        <section v-if="showSection('appearance')" id="sec-appearance" class="space-y-4">
+          <div v-if="!isMobileApp" class="pb-2 border-b border-surface-border">
             <h2 class="text-[16px] font-bold text-ink">外观与网络</h2>
           </div>
 
@@ -1091,9 +1204,17 @@ onMounted(async () => {
           </div>
         </section>
 
+        <!-- 5.5 同步设置（WebDAV 多设备同步） -->
+        <section v-if="showSection('sync')" id="sec-sync" class="space-y-4">
+          <div v-if="!isMobileApp" class="pb-2 border-b border-surface-border">
+            <h2 class="text-[16px] font-bold text-ink">同步设置</h2>
+          </div>
+          <WebDavSettings />
+        </section>
+
         <!-- 6. 存储与更新 -->
-        <section id="sec-storage" class="space-y-4">
-          <div class="pb-2 border-b border-surface-border">
+        <section v-if="showSection('storage')" id="sec-storage" class="space-y-4">
+          <div v-if="!isMobileApp" class="pb-2 border-b border-surface-border">
             <h2 class="text-[16px] font-bold text-ink">存储与更新</h2>
           </div>
 
@@ -1150,6 +1271,7 @@ onMounted(async () => {
                 <span>清空观看历史</span>
               </button>
               <button
+                v-if="!isMobileApp"
                 type="button"
                 class="action-card"
                 @click="openDataDir"
@@ -1162,33 +1284,39 @@ onMounted(async () => {
         </section>
 
         <!-- 7. 关于 -->
-        <section id="sec-about" class="space-y-3">
-          <div class="pb-2 border-b border-surface-border">
+        <section v-if="showSection('about')" id="sec-about" class="space-y-3">
+          <div v-if="!isMobileApp" class="pb-2 border-b border-surface-border">
             <h2 class="text-[16px] font-bold text-ink">关于 CineBox</h2>
           </div>
           <div class="rounded-xl bg-surface-panel p-4 space-y-2 text-xs text-ink-muted">
             <div class="flex items-center gap-2 text-ink font-semibold text-sm">
               <CheckCircle2 class="w-4 h-4 text-brand" />
-              <span>CineBox 桌面聚合影院 v{{ appStore.version }}</span>
-              <span class="px-2 py-0.5 rounded bg-brand-soft text-brand text-[10px]">
+              <span>CineBox {{ isMobileApp ? '移动聚合影院' : '桌面聚合影院' }} v{{ appStore.version }}</span>
+              <span v-if="!isMobileApp" class="px-2 py-0.5 rounded bg-brand-soft text-brand text-[10px]">
                 {{ appStore.isPortable ? '便携版' : '安装版' }}
               </span>
             </div>
-            <p class="flex items-center gap-1.5">
+            <p v-if="!isMobileApp" class="flex items-center gap-1.5">
               <Monitor class="w-3.5 h-3.5 shrink-0" />
               <span>本地数据目录：{{ appStore.dataDir || '-' }}</span>
             </p>
             <p class="flex items-center gap-1.5">
               <Globe class="w-3.5 h-3.5 shrink-0" />
-              <span>内置多通道并行弹幕竞速、流式秒播切源与 HLS 智能去广告代理</span>
+              <span>
+                {{
+                  isMobileApp
+                    ? '内置 Media3 原生硬件播放器、5 平台直连 60fps Canvas 弹幕、HLS 智能去广告与 WebDAV 多设备同步'
+                    : '内置多通道并行弹幕竞速、流式秒播切源与 HLS 智能去广告代理'
+                }}
+              </span>
             </p>
           </div>
         </section>
       </div>
     </div>
 
-    <!-- 右侧悬浮目录锚点（B站桌面端设置页同款） -->
-    <aside class="hidden md:flex w-44 shrink-0 flex-col pt-8 pr-6 pl-2 select-none">
+    <!-- 右侧悬浮目录锚点（仅 PC 桌面端显示） -->
+    <aside v-if="!isMobileApp" class="hidden md:flex w-44 shrink-0 flex-col pt-8 pr-6 pl-2 select-none">
       <nav class="sticky top-6 space-y-1">
         <button
           v-for="item in tocItems"
@@ -1242,7 +1370,7 @@ onMounted(async () => {
   @apply block w-4 h-4 rounded-full bg-white shadow transition-transform duration-200;
 }
 .step-chip {
-  @apply px-2.5 py-1 rounded-md text-xs font-mono transition cursor-pointer;
+  @apply px-2.5 py-1 rounded-md text-xs font-mono whitespace-nowrap shrink-0 transition cursor-pointer;
 }
 .step-chip-active {
   @apply bg-brand text-white font-semibold shadow-sm;

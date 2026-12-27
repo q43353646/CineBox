@@ -10,6 +10,7 @@ export const router = createRouter({
     { path: '/player', name: 'player', component: () => import('../views/PlayerView.vue') },
     { path: '/library', name: 'library', component: () => import('../views/LibraryView.vue') },
     { path: '/sources', name: 'sources', component: () => import('../views/SourcesView.vue') },
-    { path: '/settings', name: 'settings', component: () => import('../views/SettingsView.vue') }
+    { path: '/settings', name: 'settings', component: () => import('../views/SettingsView.vue') },
+    { path: '/me', name: 'me', component: () => import('../views/MobileMeView.vue') }
   ]
 })

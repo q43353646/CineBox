@@ -12,6 +12,8 @@ import {
 } from 'lucide-vue-next'
 import type { CatalogCategory, MediaSummary } from '@shared/types'
 import MediaCard from '../components/MediaCard.vue'
+import { isMobileApp } from '../bridge/env'
+import { launchMobileNativePlayback } from '../bridge/mobilePlayerLauncher'
 import { useAppStore } from '../stores/appStore'
 import { usePlayerStore } from '../stores/playerStore'
 
@@ -110,31 +112,43 @@ async function loadData(reset = true) {
 }
 
 function openDetail(item: MediaSummary) {
+  if (isMobileApp) {
+    launchMobileNativePlayback(item)
+    return
+  }
   playerStore.openDetail(item)
   router.push('/detail')
 }
 
 function quickPlay(item: MediaSummary) {
+  if (isMobileApp) {
+    launchMobileNativePlayback(item)
+    return
+  }
   playerStore.openFromMedia(item)
   router.push('/player')
 }
 
 function resumeHistory(h: (typeof appStore.history)[number]) {
-  playerStore.openFromMedia(
-    {
-      id: h.key,
-      title: h.title,
-      poster: h.poster,
-      year: h.year,
-      typeName: h.typeName,
-      doubanId: h.doubanId
-    },
-    {
-      initialSourceId: h.sourceId,
-      initialEpisodeIndex: h.episodeIndex,
-      initialPositionSec: h.positionSec
-    }
-  )
+  const media: MediaSummary = {
+    id: h.key,
+    title: h.title,
+    poster: h.poster,
+    year: h.year,
+    typeName: h.typeName,
+    doubanId: h.doubanId
+  }
+  const opts = {
+    initialSourceId: h.sourceId,
+    initialEpisodeIndex: h.episodeIndex,
+    initialEpisodeName: h.episodeName,
+    initialPositionSec: h.positionSec
+  }
+  if (isMobileApp) {
+    launchMobileNativePlayback(media, opts)
+    return
+  }
+  playerStore.openFromMedia(media, opts)
   router.push('/player')
 }
 
@@ -175,7 +189,7 @@ onMounted(() => {
 </script>
 
 <template>
-  <div class="relative h-full overflow-y-auto px-7 py-5 space-y-5 bg-surface-bg">
+  <div class="relative h-full overflow-y-auto px-3.5 md:px-7 py-3.5 md:py-5 space-y-4 md:space-y-5 bg-surface-bg">
     <!-- B站追番同款扁平多行标签筛选区（无厚重卡片边框与下拉框） -->
     <section v-if="browseMode === 'douban'" class="space-y-2.5 text-[13px]">
       <!-- 第 1 行：排序 + 右侧“更多筛选”折叠开关 -->
@@ -446,11 +460,13 @@ onMounted(() => {
       </button>
     </div>
 
-    <!-- B站同款右下角悬浮刷新按钮 -->
+    <!-- 右下角悬浮刷新按钮（移动端自动上移避开底部 4-Tab 导航栏） -->
     <button
       type="button"
       title="刷新列表"
-      class="fixed bottom-6 right-6 z-30 w-10 h-10 rounded-xl bg-surface-bg border border-surface-border shadow-elevated flex items-center justify-center text-ink-muted hover:text-brand hover:border-brand/50 transition cursor-pointer"
+      class="fixed z-30 w-10 h-10 rounded-xl bg-surface-bg border border-surface-border shadow-elevated flex items-center justify-center text-ink-muted hover:text-brand hover:border-brand/50 transition cursor-pointer"
+      :class="isMobileApp ? 'right-4 bottom-20' : 'right-6 bottom-6'"
+      :style="isMobileApp ? { bottom: 'calc(5rem + env(safe-area-inset-bottom))' } : undefined"
       @click="loadData(true)"
     >
       <RefreshCw class="w-4 h-4" :class="{ 'animate-spin text-brand': loading }" />

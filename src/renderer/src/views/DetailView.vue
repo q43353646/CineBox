@@ -23,6 +23,8 @@ import type {
   SourceLine
 } from '@shared/types'
 import MediaCard from '../components/MediaCard.vue'
+import { isMobileApp } from '../bridge/env'
+import { launchMobileNativePlayback } from '../bridge/mobilePlayerLauncher'
 import { useAppStore } from '../stores/appStore'
 import { usePlayerStore } from '../stores/playerStore'
 
@@ -287,25 +289,38 @@ function startWatch(lineIdx?: number, epIdx?: number) {
   const chosenPos =
     lineIdx === undefined && epIdx === undefined && hist ? hist.positionSec : 0
 
-  playerStore.openFromMedia(
-    {
-      id: mediaKey.value,
-      title: d?.title || target.value.title,
-      poster: d?.poster || target.value.poster,
-      year: d?.year || target.value.year,
-      area: d?.countries?.[0] || target.value.area,
-      rating: d?.rating ? String(d.rating) : target.value.rating,
-      typeName: d?.genres?.join(' / ') || target.value.typeName,
-      description: d?.intro || target.value.description,
-      doubanId: d?.doubanId || target.value.doubanId,
-      matchedLines: lines.value
-    },
-    {
-      initialLineIndex: chosenLineIdx,
-      initialEpisodeIndex: chosenEpIdx,
-      initialPositionSec: chosenPos
-    }
-  )
+  const chosenEpName =
+    epIdx !== undefined
+      ? lines.value[chosenLineIdx]?.episodes[epIdx]?.name
+      : lineIdx === undefined && hist
+        ? hist.episodeName
+        : lines.value[chosenLineIdx]?.episodes[chosenEpIdx]?.name
+
+  const media = {
+    id: mediaKey.value,
+    title: d?.title || target.value.title,
+    poster: d?.poster || target.value.poster,
+    year: d?.year || target.value.year,
+    area: d?.countries?.[0] || target.value.area,
+    rating: d?.rating ? String(d.rating) : target.value.rating,
+    typeName: d?.genres?.join(' / ') || target.value.typeName,
+    description: d?.intro || target.value.description,
+    doubanId: d?.doubanId || target.value.doubanId,
+    matchedLines: lines.value
+  }
+  const opts = {
+    initialLineIndex: chosenLineIdx,
+    initialEpisodeIndex: chosenEpIdx,
+    initialEpisodeName: chosenEpName,
+    initialPositionSec: chosenPos
+  }
+
+  if (isMobileApp) {
+    launchMobileNativePlayback(media, opts)
+    return
+  }
+
+  playerStore.openFromMedia(media, opts)
   router.push('/player')
 }
 
@@ -355,7 +370,10 @@ onMounted(() => {
       </div>
 
       <!-- 顶部返回与快捷栏 -->
-      <div class="relative z-10 max-w-5xl mx-auto px-6 pt-5 flex items-center justify-between">
+      <div
+        class="relative z-10 max-w-5xl mx-auto px-4 md:px-6 pt-4 md:pt-5 flex items-center justify-between"
+        style="padding-top: max(1rem, env(safe-area-inset-top))"
+      >
         <button
           class="w-9 h-9 rounded-full bg-surface-panel/70 backdrop-blur-md border border-surface-border/60 flex items-center justify-center text-ink hover:bg-surface-panel transition shadow-soft"
           title="返回"
@@ -385,12 +403,12 @@ onMounted(() => {
 
       <!-- Hero 主信息区：左海报+元数据 / 右评分透视柱状图 -->
       <div
-        class="relative z-10 max-w-5xl mx-auto px-6 pt-5 pb-8 flex flex-col md:flex-row md:items-end justify-between gap-8"
+        class="relative z-10 max-w-5xl mx-auto px-4 md:px-6 pt-4 md:pt-5 pb-6 md:pb-8 flex flex-col md:flex-row md:items-end justify-between gap-6 md:gap-8"
       >
-        <div class="flex items-start gap-6 min-w-0">
+        <div class="flex items-start gap-4 md:gap-6 min-w-0">
           <!-- 高清圆角海报 -->
           <div
-            class="w-36 sm:w-40 aspect-[2/3] rounded-2xl overflow-hidden bg-surface-subtle shadow-elevated border border-white/40 dark:border-white/10 shrink-0"
+            class="w-28 sm:w-36 md:w-40 aspect-[2/3] rounded-2xl overflow-hidden bg-surface-subtle shadow-elevated border border-white/40 dark:border-white/10 shrink-0"
           >
             <img
               v-if="detail?.poster || target.poster"
@@ -447,9 +465,9 @@ onMounted(() => {
             </p>
 
             <!-- 追剧收藏胶囊按钮（仿参考图深绿药丸） -->
-            <div class="pt-1 flex items-center gap-2.5">
+            <div class="pt-1 flex flex-wrap items-center gap-2.5">
               <button
-                class="inline-flex items-center gap-2 px-5 py-2 rounded-full text-xs font-semibold transition shadow-soft"
+                class="inline-flex items-center gap-2 px-5 py-2 rounded-full text-xs font-semibold whitespace-nowrap shrink-0 transition shadow-soft"
                 :class="
                   isFavorited
                     ? 'bg-brand-soft text-brand-softText'
@@ -457,8 +475,8 @@ onMounted(() => {
                 "
                 @click="toggleFav"
               >
-                <Heart class="w-3.5 h-3.5" :class="{ 'fill-current': isFavorited }" />
-                {{ isFavorited ? '已追剧' : '未追' }}
+                <Heart class="w-3.5 h-3.5 shrink-0" :class="{ 'fill-current': isFavorited }" />
+                <span>{{ isFavorited ? '已追剧' : '未追' }}</span>
               </button>
 
               <span class="text-xs text-ink-muted">
@@ -507,7 +525,7 @@ onMounted(() => {
 
     <!-- 居中极简 6 Tab 切换条 -->
     <div class="sticky top-0 z-20 bg-surface-bg/92 backdrop-blur-md border-b border-surface-border/70">
-      <div class="max-w-5xl mx-auto px-6 flex items-center justify-center gap-6 sm:gap-9 overflow-x-auto">
+      <div class="max-w-5xl mx-auto px-3 md:px-6 flex items-center md:justify-center gap-5 sm:gap-9 overflow-x-auto no-scrollbar">
         <button
           v-for="tab in [
             { id: 'overview', label: '概览' },
@@ -628,6 +646,12 @@ onMounted(() => {
                 <Globe v-if="line.kind === 'web'" class="w-3.5 h-3.5 opacity-85" />
                 <Zap v-else class="w-3.5 h-3.5 opacity-85" />
                 <span>{{ line.sourceName }}</span>
+                <span
+                  class="px-1.5 py-0.5 rounded text-[10px] font-mono"
+                  :class="idx === selectedLineIdx ? 'bg-white/25 text-white' : 'bg-brand-soft text-brand-softText'"
+                >
+                  {{ line.episodes.length }}集
+                </span>
                 <span
                   v-if="line.qualityLabel"
                   class="px-1.5 py-0.5 rounded text-[10px]"
@@ -898,8 +922,12 @@ onMounted(() => {
       </div>
     </div>
 
-    <!-- 右下角悬浮柔绿圆角「开始观看」主按钮（1:1 复刻参考图 FAB） -->
-    <div class="fixed bottom-7 right-8 z-30 flex items-center gap-2.5">
+    <!-- 右下角悬浮柔绿圆角「开始观看」主按钮（Android 手机与平板统一避开底部 4-Tab 栏） -->
+    <div
+      class="fixed z-30 flex items-center gap-2.5"
+      :class="isMobileApp ? 'right-4 bottom-20' : 'right-8 bottom-7'"
+      :style="isMobileApp ? { bottom: 'calc(5rem + env(safe-area-inset-bottom))' } : undefined"
+    >
       <button
         class="inline-flex items-center gap-2.5 px-6 py-3.5 rounded-2xl bg-brand-soft hover:brightness-95 active:scale-95 text-brand-softText font-semibold text-sm shadow-elevated border border-brand/15 transition"
         @click="startWatch()"
