@@ -18,6 +18,22 @@ const FAKE_MEDIA_RE = /(\/ad\/|\/ads\/|preview\.mp4|loading\.mp4|logo\.mp4)/i
  */
 export class StreamSniffer {
   private cache = new Map<string, { at: number; res: SniffResult }>()
+  private activeAbortFns = new Set<() => void>()
+
+  /**
+   * 立即销毁全部正在后台运行的隐藏嗅探窗口与超时定时器（用于应用退出或更新安装前清场）
+   */
+  destroyAll(): void {
+    const fns = Array.from(this.activeAbortFns)
+    this.activeAbortFns.clear()
+    for (const abort of fns) {
+      try {
+        abort()
+      } catch {
+        // ignore
+      }
+    }
+  }
 
   async sniff(
     pageUrl: string,
@@ -54,6 +70,7 @@ export class StreamSniffer {
       let timer: ReturnType<typeof setTimeout> | null = null
 
       const cleanup = () => {
+        this.activeAbortFns.delete(abortForQuit)
         if (timer) {
           clearTimeout(timer)
           timer = null
@@ -70,6 +87,18 @@ export class StreamSniffer {
         win = null
       }
 
+      const fail = (reason: string) => {
+        if (settled) return
+        settled = true
+        cleanup()
+        reject(new Error(reason))
+      }
+
+      const abortForQuit = () => {
+        fail('应用正在退出')
+      }
+      this.activeAbortFns.add(abortForQuit)
+
       const finish = (streamUrl: string, referer?: string) => {
         if (settled) return
         settled = true
@@ -81,13 +110,6 @@ export class StreamSniffer {
         this.cache.set(pageUrl, { at: Date.now(), res })
         cleanup()
         resolve(res)
-      }
-
-      const fail = (reason: string) => {
-        if (settled) return
-        settled = true
-        cleanup()
-        reject(new Error(reason))
       }
 
       ses.webRequest.onBeforeRequest({ urls: ['http://*/*', 'https://*/*'] }, (details, callback) => {

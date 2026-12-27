@@ -29,15 +29,18 @@ export class AppUpdaterManager {
   private getWindow: () => BrowserWindow | null
   private store: LocalStore
   private proxyResolver: SystemProxyResolver
+  private onBeforeQuitForInstall?: () => void
 
   constructor(
     store: LocalStore,
     proxyResolver: SystemProxyResolver,
-    getWindow: () => BrowserWindow | null
+    getWindow: () => BrowserWindow | null,
+    onBeforeQuitForInstall?: () => void
   ) {
     this.store = store
     this.proxyResolver = proxyResolver
     this.getWindow = getWindow
+    this.onBeforeQuitForInstall = onBeforeQuitForInstall
     this.isPortable = Boolean(process.env.PORTABLE_EXECUTABLE_DIR)
     this.state = {
       status: 'idle',
@@ -261,7 +264,23 @@ export class AppUpdaterManager {
   }
 
   quitAndInstall(): void {
+    try {
+      this.onBeforeQuitForInstall?.()
+    } catch {
+      // ignore pre-install cleanup errors
+    }
+    // 先由 electron-updater 同步拉起 NSIS 安装进程，再立即销毁窗口并兜底强退
     autoUpdater.quitAndInstall(false, true)
+    for (const win of BrowserWindow.getAllWindows()) {
+      try {
+        if (!win.isDestroyed()) win.destroy()
+      } catch {
+        // ignore
+      }
+    }
+    setTimeout(() => {
+      app.exit(0)
+    }, 500).unref()
   }
 
   ignoreVersion(version: string): void {

@@ -22,6 +22,11 @@ const macHttpsAgent = new https.Agent({
   maxFreeSockets: 8
 })
 
+export function destroySourceEngineAgents(): void {
+  macHttpAgent.destroy()
+  macHttpsAgent.destroy()
+}
+
 const xmlParser = new XMLParser({
   ignoreAttributes: false,
   attributeNamePrefix: '@_',

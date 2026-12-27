@@ -1,6 +1,6 @@
 import http from 'http'
 import https from 'https'
-import type { AddressInfo } from 'net'
+import type { AddressInfo, Socket } from 'net'
 import axios, { AxiosError } from 'axios'
 import { filterM3u8Playlist, type AdFilterStats } from '../../core/m3u8Filter'
 import {
@@ -34,6 +34,7 @@ const looseHttpsAgent = new https.Agent({
 export class LocalStreamProxy {
   private server: http.Server | null = null
   private port = 0
+  private activeSockets = new Set<Socket>()
   private lastAdStats = new Map<string, AdFilterStats>()
   private prefetchManager = new HlsPrefetchManager({
     maxBytes: 80 * 1024 * 1024,
@@ -54,6 +55,13 @@ export class LocalStreamProxy {
           })
         }
         res.end(`Proxy error: ${err?.message || 'unknown'}`)
+      })
+    })
+    this.server.keepAliveTimeout = 15000
+    this.server.on('connection', (socket: Socket) => {
+      this.activeSockets.add(socket)
+      socket.once('close', () => {
+        this.activeSockets.delete(socket)
       })
     })
 
@@ -95,14 +103,64 @@ export class LocalStreamProxy {
     this.prefetchManager.clear()
   }
 
-  async stop(): Promise<void> {
+  /**
+   * 同步强停本地流代理：立即强断全部 Keep-Alive 套接字并释放上游连接池，避免退出或覆盖安装时死等阻塞
+   */
+  forceStop(): void {
     this.prefetchManager.clear()
-    if (!this.server) return
-    await new Promise<void>((resolve) => {
-      this.server!.close(() => resolve())
-    })
+    keepAliveHttpAgent.destroy()
+    looseHttpsAgent.destroy()
+
+    const srv = this.server
     this.server = null
     this.port = 0
+
+    for (const sock of this.activeSockets) {
+      try {
+        sock.destroy()
+      } catch {
+        // ignore socket destroy error
+      }
+    }
+    this.activeSockets.clear()
+
+    if (!srv) return
+    try {
+      srv.closeIdleConnections?.()
+      srv.closeAllConnections?.()
+      srv.close()
+      srv.unref()
+    } catch {
+      // ignore server close error
+    }
+  }
+
+  async stop(): Promise<void> {
+    const srv = this.server
+    if (!srv) {
+      this.forceStop()
+      return
+    }
+    await new Promise<void>((resolve) => {
+      let done = false
+      const finish = () => {
+        if (done) return
+        done = true
+        resolve()
+      }
+      const guard = setTimeout(finish, 200)
+      guard.unref()
+      try {
+        srv.once('close', () => {
+          clearTimeout(guard)
+          finish()
+        })
+      } catch {
+        clearTimeout(guard)
+        finish()
+      }
+      this.forceStop()
+    })
   }
 
   private async fetchSegmentWithRetry(targetUrl: string, referer: string): Promise<CachedSegment> {

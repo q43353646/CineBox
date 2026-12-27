@@ -29,6 +29,11 @@ const looseAgent = new https.Agent({
   maxFreeSockets: 8
 })
 
+export function destroyWebRuleEngineAgents(): void {
+  keepAliveHttpAgent.destroy()
+  looseAgent.destroy()
+}
+
 export interface WebSearchHit {
   ruleId: string
   ruleName: string

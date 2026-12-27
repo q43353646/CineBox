@@ -7,9 +7,9 @@ import { LocalStreamProxy } from './proxy/streamProxy'
 import { CatalogService } from './services/catalogService'
 import { DetailService } from './services/detailService'
 import { SystemProxyResolver } from './services/proxyDetector'
-import { SourceEngine } from './services/sourceEngine'
+import { SourceEngine, destroySourceEngineAgents } from './services/sourceEngine'
 import { StreamSniffer } from './services/streamSniffer'
-import { WebRuleEngine } from './services/webRuleEngine'
+import { WebRuleEngine, destroyWebRuleEngineAgents } from './services/webRuleEngine'
 import { LocalStore } from './store/localStore'
 import { AppUpdaterManager } from './updater/autoUpdater'
 
@@ -20,7 +20,50 @@ if (!gotTheLock) {
 
 let mainWindow: BrowserWindow | null = null
 let tray: Tray | null = null
+let activeStreamSniffer: StreamSniffer | null = null
+let autoUpdateTimer: ReturnType<typeof setTimeout> | null = null
+let exitCleanedUp = false
 const proxy = new LocalStreamProxy()
+
+/**
+ * 幂等同步清场：释放托盘图标、隐藏嗅探窗口、本地流代理 Keep-Alive 套接字及上游长连接池，
+ * 确保应用关闭或 NSIS 覆盖安装时进程毫秒级退净，不再弹出「CineBox 无法关闭」。
+ */
+function cleanupBeforeExit(destroyWindows = false): void {
+  if (autoUpdateTimer) {
+    clearTimeout(autoUpdateTimer)
+    autoUpdateTimer = null
+  }
+  if (tray) {
+    try {
+      if (!tray.isDestroyed()) tray.destroy()
+    } catch {
+      // ignore tray destroy error
+    }
+    tray = null
+  }
+  try {
+    activeStreamSniffer?.destroyAll()
+  } catch {
+    // ignore
+  }
+  if (!exitCleanedUp) {
+    exitCleanedUp = true
+    proxy.forceStop()
+    destroySourceEngineAgents()
+    destroyWebRuleEngineAgents()
+  }
+  if (destroyWindows) {
+    for (const win of BrowserWindow.getAllWindows()) {
+      try {
+        if (!win.isDestroyed()) win.destroy()
+      } catch {
+        // ignore
+      }
+    }
+    mainWindow = null
+  }
+}
 
 function resolveIconPath(): string {
   const candidates = [
@@ -123,6 +166,7 @@ app.whenReady().then(async () => {
   const sourceEngine = new SourceEngine()
   const webRuleEngine = new WebRuleEngine()
   const streamSniffer = new StreamSniffer()
+  activeStreamSniffer = streamSniffer
   const catalogService = new CatalogService()
   const detailService = new DetailService()
   const danmakuManager = new DanmakuManager({
@@ -130,7 +174,10 @@ app.whenReady().then(async () => {
     getCustomToken: () => store.getSettings().customDanmakuToken,
     getEnabledSources: () => store.getSettings().danmakuSources
   })
-  const updater = new AppUpdaterManager(store, proxyResolver, () => mainWindow)
+  const updater = new AppUpdaterManager(store, proxyResolver, () => mainWindow, () => {
+    // 仅提前释放阻塞退出的后台资源（代理套接字/托盘/嗅探窗/连接池），窗口交由 quitAndInstall 拉起安装器后立即销毁
+    cleanupBeforeExit(false)
+  })
 
   registerIpcHandlers({
     getWindow: () => mainWindow,
@@ -147,11 +194,17 @@ app.whenReady().then(async () => {
   })
 
   mainWindow = createWindow(store)
+  mainWindow.on('closed', () => {
+    mainWindow = null
+    // 主窗口关闭（含 NSIS 覆盖安装发送 WM_CLOSE）时同步销毁隐藏嗅探窗口，确保立即触发退出
+    activeStreamSniffer?.destroyAll()
+  })
   setupTray(mainWindow)
 
   // 默认勾选：启动 4 秒后静默检查 GitHub Releases 更新
   if (store.getSettings().autoCheckUpdate) {
-    setTimeout(() => {
+    autoUpdateTimer = setTimeout(() => {
+      autoUpdateTimer = null
       updater.checkForUpdates(true).catch(() => {})
     }, 4000)
   }
@@ -163,13 +216,20 @@ app.whenReady().then(async () => {
   })
 })
 
-app.on('window-all-closed', async () => {
-  await proxy.stop()
+app.on('window-all-closed', () => {
+  cleanupBeforeExit(false)
   if (process.platform !== 'darwin') {
     app.quit()
+    setTimeout(() => {
+      app.exit(0)
+    }, 600).unref()
   }
 })
 
 app.on('before-quit', () => {
-  proxy.stop().catch(() => {})
+  cleanupBeforeExit(false)
+})
+
+app.on('will-quit', () => {
+  cleanupBeforeExit(true)
 })
