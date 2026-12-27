@@ -1,4 +1,5 @@
 import crypto from 'crypto'
+import http from 'http'
 import https from 'https'
 import { DOMParser } from '@xmldom/xmldom'
 import axios, { type AxiosRequestConfig } from 'axios'
@@ -20,7 +21,13 @@ import { isTitleRelevantToQuery, normalizeTitle } from './sourceEngine'
 const UA =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36'
 
-const looseAgent = new https.Agent({ rejectUnauthorized: false, keepAlive: true })
+const keepAliveHttpAgent = new http.Agent({ keepAlive: true, maxSockets: 24, maxFreeSockets: 8 })
+const looseAgent = new https.Agent({
+  rejectUnauthorized: false,
+  keepAlive: true,
+  maxSockets: 24,
+  maxFreeSockets: 8
+})
 
 export interface WebSearchHit {
   ruleId: string
@@ -370,6 +377,7 @@ export class WebRuleEngine {
       cfg.httpsAgent = agent
       cfg.httpAgent = agent
     } else {
+      cfg.httpAgent = keepAliveHttpAgent
       cfg.httpsAgent = looseAgent
     }
 
@@ -660,6 +668,7 @@ export class WebRuleEngine {
       data,
       timeout: 8500,
       proxy: false,
+      httpAgent: keepAliveHttpAgent,
       httpsAgent: looseAgent
     }
 

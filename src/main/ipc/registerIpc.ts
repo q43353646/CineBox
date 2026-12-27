@@ -88,10 +88,11 @@ export function registerIpcHandlers(ctx: IpcContext): void {
     else if (/720|高清/.test(q)) score += 15
     if (maxEpisodes > 0 && l.episodes.length >= Math.max(1, maxEpisodes - 1)) score += 15
     const ms = l.latencyMs || 3000
-    if (ms < 300) score += 18
-    else if (ms < 800) score += 12
-    else if (ms < 1800) score += 6
-    else if (ms > 4000) score -= 10
+    if (ms < 350) score += 20
+    else if (ms < 850) score += 12
+    else if (ms < 1600) score += 4
+    else if (ms > 3000) score -= 22
+    else if (ms > 2000) score -= 12
     return score
   }
 

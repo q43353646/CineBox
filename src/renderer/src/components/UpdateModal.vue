@@ -1,10 +1,12 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import { Download, ExternalLink, RefreshCw, Sparkles, X } from 'lucide-vue-next'
+import { renderSafeReleaseNotesHtml } from '@shared/releaseNotesFormat'
 import { useAppStore } from '../stores/appStore'
 
 const appStore = useAppStore()
 const st = computed(() => appStore.updateState)
+const formattedReleaseNotes = computed(() => renderSafeReleaseNotesHtml(st.value.releaseNotes))
 
 function formatBytes(n?: number): string {
   if (!n) return '0 B'
@@ -75,10 +77,9 @@ function openReleasePage() {
         <div class="space-y-1.5">
           <p class="text-xs font-medium text-ink">更新说明</p>
           <div
-            class="max-h-44 overflow-y-auto rounded-2xl bg-surface-subtle/60 border border-surface-border/70 p-3.5 text-xs text-ink/85 whitespace-pre-wrap leading-relaxed"
-          >
-            {{ st.releaseNotes || '包含界面升级、新增功能与稳定性修复。' }}
-          </div>
+            class="cb-release-notes max-h-52 overflow-y-auto rounded-2xl bg-surface-subtle/60 border border-surface-border/70 p-3.5 text-xs text-ink/85 leading-relaxed"
+            v-html="formattedReleaseNotes"
+          />
         </div>
 
         <div v-if="st.status === 'downloading'" class="space-y-1.5">

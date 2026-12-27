@@ -11,8 +11,12 @@ import java.net.Socket
 import java.net.URI
 import java.net.URLDecoder
 import java.net.URLEncoder
+import java.util.LinkedHashMap
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
@@ -22,19 +26,75 @@ data class AdFilterStats(
     val removedDurationSec: Int
 )
 
+private data class FilteredM3u8Result(
+    val content: String,
+    val stats: AdFilterStats,
+    val segmentUrls: List<String>
+)
+
+private data class CachedTsSegment(
+    val data: ByteArray,
+    val contentType: String,
+    val code: Int
+)
+
+private class InflightSegmentSlot {
+    val latch = CountDownLatch(1)
+    @Volatile
+    var result: CachedTsSegment? = null
+    @Volatile
+    var error: Throwable? = null
+
+    fun complete(seg: CachedTsSegment) {
+        result = seg
+        latch.countDown()
+    }
+
+    fun fail(err: Throwable) {
+        error = err
+        latch.countDown()
+    }
+
+    fun awaitResult(): CachedTsSegment? {
+        latch.await(26, TimeUnit.SECONDS)
+        return result
+    }
+}
+
 /**
- * 轻量本地 127.0.0.1 HTTP 代理服务：
+ * 轻量本地 127.0.0.1 HTTP 代理服务（纯直连零代理）：
  * - /proxy/image : 豆瓣防盗链图片透传
- * - /proxy/m3u8  : HLS 索引抓取 + #EXT-X-DISCONTINUITY 插播广告智能剥离 + URI 重写
- * - /proxy/ts & /proxy/key : 切片与密钥透传（支持 Range 拖拽）
+ * - /proxy/m3u8  : HLS 索引抓取 + #EXT-X-DISCONTINUITY 插播广告智能剥离 + URI 重写 + 切片序列登记
+ * - /proxy/ts    : 智能 3 路并发预取（后 4 片）+ 32MB LRU 内存缓存 + 在途合流 + 429/503 自动降级 1 路 + 弱网重试
+ * - /proxy/key   : 密钥透传
  */
 object LocalStreamProxyServer {
     private const val DEFAULT_UA =
         "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
 
+    private const val MAX_CACHE_BYTES = 32L * 1024L * 1024L
+    private const val MAX_SINGLE_SEGMENT_BYTES = 16L * 1024L * 1024L
+    private const val PREFETCH_AHEAD = 4
+    private const val DEFAULT_MAX_CONCURRENCY = 3
+    private const val THROTTLE_COOLDOWN_MS = 120_000L
+
     private val executor = Executors.newCachedThreadPool()
+    private val prefetchPool = Executors.newFixedThreadPool(DEFAULT_MAX_CONCURRENCY)
     private val adStatsMap = ConcurrentHashMap<String, AdFilterStats>()
     private val adUrlRegex = Regex("""(/ad/|/ads/|/advert|/commercial|/promo/|guanggao|ad_ts|_ad\.ts)""", RegexOption.IGNORE_CASE)
+
+    // LRU 内存缓存与预取状态（全部 API 23 安全）
+    private val cacheLock = Any()
+    private val tsCache = object : LinkedHashMap<String, CachedTsSegment>(32, 0.75f, true) {}
+    private var cacheTotalBytes = 0L
+    private val inflightSlots = ConcurrentHashMap<String, InflightSegmentSlot>()
+    private val playlistSessionId = AtomicInteger(0)
+    @Volatile
+    private var activePlaylistSegments: List<String> = emptyList()
+    private val urlToSegmentIndex = ConcurrentHashMap<String, Int>()
+    private val hostBackoffUntil = ConcurrentHashMap<String, Long>()
+    private val hostConsecutiveErrors = ConcurrentHashMap<String, AtomicInteger>()
+    private val activePrefetchCount = AtomicInteger(0)
 
     @Volatile
     private var serverSocket: ServerSocket? = null
@@ -46,6 +106,16 @@ object LocalStreamProxyServer {
     fun getBaseUrl(): String = if (port > 0) "http://127.0.0.1:$port" else ""
 
     fun getAdStats(url: String): AdFilterStats? = adStatsMap[url]
+
+    fun clearPrefetchCache() {
+        playlistSessionId.incrementAndGet()
+        activePlaylistSegments = emptyList()
+        urlToSegmentIndex.clear()
+        synchronized(cacheLock) {
+            tsCache.clear()
+            cacheTotalBytes = 0L
+        }
+    }
 
     @Synchronized
     fun start(): Int {
@@ -73,9 +143,189 @@ object LocalStreamProxyServer {
         return port
     }
 
+    private fun extractHost(url: String): String = try {
+        URI(url).host?.lowercase().orEmpty()
+    } catch (_: Exception) {
+        ""
+    }
+
+    private fun effectiveConcurrencyFor(url: String): Int {
+        val host = extractHost(url)
+        if (host.isEmpty()) return DEFAULT_MAX_CONCURRENCY
+        val until = hostBackoffUntil[host] ?: 0L
+        return if (System.currentTimeMillis() < until) 1 else DEFAULT_MAX_CONCURRENCY
+    }
+
+    private fun recordHostOutcome(url: String, ok: Boolean, httpCode: Int = 0) {
+        val host = extractHost(url)
+        if (host.isEmpty()) return
+        if (ok) {
+            hostConsecutiveErrors[host]?.set(0)
+            return
+        }
+        if (httpCode == 429 || httpCode == 503) {
+            hostBackoffUntil[host] = System.currentTimeMillis() + THROTTLE_COOLDOWN_MS
+            return
+        }
+        val counter = hostConsecutiveErrors.getOrPut(host) { AtomicInteger(0) }
+        if (counter.incrementAndGet() >= 3) {
+            hostBackoffUntil[host] = System.currentTimeMillis() + THROTTLE_COOLDOWN_MS
+            counter.set(0)
+        }
+    }
+
+    private fun registerPlaylist(segmentUrls: List<String>) {
+        if (segmentUrls.isEmpty()) return
+        val prev = activePlaylistSegments
+        if (prev.size == segmentUrls.size && prev.firstOrNull() == segmentUrls.firstOrNull() && prev.lastOrNull() == segmentUrls.lastOrNull()) {
+            return
+        }
+        playlistSessionId.incrementAndGet()
+        activePlaylistSegments = segmentUrls
+        urlToSegmentIndex.clear()
+        segmentUrls.forEachIndexed { idx, u -> urlToSegmentIndex[u] = idx }
+    }
+
+    private fun getCachedSegment(url: String): CachedTsSegment? = synchronized(cacheLock) {
+        tsCache[url]
+    }
+
+    private fun putCachedSegment(url: String, seg: CachedTsSegment) {
+        val sz = seg.data.size.toLong()
+        if (sz <= 0L || sz > MAX_SINGLE_SEGMENT_BYTES) return
+        synchronized(cacheLock) {
+            tsCache.remove(url)?.let { old -> cacheTotalBytes -= old.data.size.toLong() }
+            tsCache[url] = seg
+            cacheTotalBytes += sz
+            val it = tsCache.entries.iterator()
+            while (cacheTotalBytes > MAX_CACHE_BYTES && tsCache.size > 1 && it.hasNext()) {
+                val oldest = it.next()
+                cacheTotalBytes -= oldest.value.data.size.toLong()
+                it.remove()
+            }
+        }
+    }
+
+    private fun fetchSegmentWithRetry(targetUrl: String, referer: String): CachedTsSegment {
+        var lastError: Throwable? = null
+        for (attempt in 0 until 3) {
+            try {
+                val reqBuilder = Request.Builder()
+                    .url(targetUrl)
+                    .header("User-Agent", DEFAULT_UA)
+                    .header("Accept", "*/*")
+                if (referer.isNotBlank() && attempt != 1) {
+                    reqBuilder.header("Referer", referer)
+                }
+                SharedOkHttp.client.newCall(reqBuilder.build()).execute().use { resp ->
+                    val code = resp.code
+                    if (code == 429 || code == 503) {
+                        recordHostOutcome(targetUrl, ok = false, httpCode = code)
+                        if (attempt < 2) {
+                            Thread.sleep(350L * (attempt + 1))
+                            return@use
+                        }
+                        throw RuntimeException("HTTP $code throttled")
+                    }
+                    if (!resp.isSuccessful) {
+                        recordHostOutcome(targetUrl, ok = false, httpCode = code)
+                        throw RuntimeException("HTTP $code")
+                    }
+                    val bytes = resp.body?.bytes() ?: ByteArray(0)
+                    val contentType = resp.header("Content-Type") ?: "video/mp2t"
+                    recordHostOutcome(targetUrl, ok = true, httpCode = code)
+                    return CachedTsSegment(bytes, contentType, code)
+                }
+            } catch (e: Throwable) {
+                lastError = e
+                recordHostOutcome(targetUrl, ok = false)
+                if (attempt < 2) {
+                    try {
+                        Thread.sleep(180L * (attempt + 1))
+                    } catch (_: InterruptedException) {
+                        break
+                    }
+                }
+            }
+        }
+        throw lastError ?: RuntimeException("Segment fetch failed")
+    }
+
+    private fun getOrFetchCachedSegment(targetUrl: String, referer: String): Pair<CachedTsSegment, Boolean> {
+        getCachedSegment(targetUrl)?.let { hit ->
+            schedulePrefetchAfter(targetUrl, referer)
+            return hit to true
+        }
+
+        val mySession = playlistSessionId.get()
+        val newSlot = InflightSegmentSlot()
+        val existing = inflightSlots.putIfAbsent(targetUrl, newSlot)
+        if (existing != null) {
+            schedulePrefetchAfter(targetUrl, referer)
+            val waited = existing.awaitResult()
+            if (waited != null) return waited to true
+            throw existing.error ?: RuntimeException("In-flight segment failed")
+        }
+
+        schedulePrefetchAfter(targetUrl, referer)
+        return try {
+            val seg = fetchSegmentWithRetry(targetUrl, referer)
+            if (mySession == playlistSessionId.get()) {
+                putCachedSegment(targetUrl, seg)
+            }
+            newSlot.complete(seg)
+            seg to false
+        } catch (e: Throwable) {
+            newSlot.fail(e)
+            throw e
+        } finally {
+            inflightSlots.remove(targetUrl, newSlot)
+        }
+    }
+
+    private fun schedulePrefetchAfter(currentUrl: String, referer: String) {
+        val idx = urlToSegmentIndex[currentUrl] ?: return
+        val segments = activePlaylistSegments
+        if (segments.isEmpty()) return
+
+        val limit = effectiveConcurrencyFor(currentUrl)
+        val ahead = if (limit <= 1) 2 else PREFETCH_AHEAD
+        val mySession = playlistSessionId.get()
+
+        for (step in 1..ahead) {
+            val nextUrl = segments.getOrNull(idx + step) ?: break
+            if (getCachedSegment(nextUrl) != null) continue
+            if (inflightSlots.containsKey(nextUrl)) continue
+            if (activePrefetchCount.get() >= limit) break
+
+            val slot = InflightSegmentSlot()
+            if (inflightSlots.putIfAbsent(nextUrl, slot) != null) continue
+
+            activePrefetchCount.incrementAndGet()
+            prefetchPool.execute {
+                try {
+                    if (mySession != playlistSessionId.get()) {
+                        slot.fail(RuntimeException("Cancelled stale prefetch"))
+                        return@execute
+                    }
+                    val seg = fetchSegmentWithRetry(nextUrl, referer)
+                    if (mySession == playlistSessionId.get()) {
+                        putCachedSegment(nextUrl, seg)
+                    }
+                    slot.complete(seg)
+                } catch (e: Throwable) {
+                    slot.fail(e)
+                } finally {
+                    inflightSlots.remove(nextUrl, slot)
+                    activePrefetchCount.decrementAndGet()
+                }
+            }
+        }
+    }
+
     private fun handleClient(socket: Socket) {
         socket.use { sock ->
-            sock.soTimeout = 20000
+            sock.soTimeout = 25000
             val input = BufferedInputStream(sock.getInputStream())
             val output = sock.getOutputStream()
             val reader = BufferedReader(InputStreamReader(input, Charsets.UTF_8))
@@ -117,10 +367,18 @@ object LocalStreamProxyServer {
                 when (path) {
                     "/proxy/m3u8", "/proxy/index.m3u8" -> handleM3u8(output, targetUrl, adFilter, referer)
                     "/proxy/image" -> handleBinary(output, targetUrl, referer.ifBlank { "https://movie.douban.com/" }, reqHeaders["range"])
-                    "/proxy/ts", "/proxy/key" -> handleBinary(output, targetUrl, referer, reqHeaders["range"])
+                    "/proxy/ts" -> {
+                        val range = reqHeaders["range"]
+                        if (range.isNullOrBlank()) {
+                            handleCachedTs(output, targetUrl, referer)
+                        } else {
+                            handleBinary(output, targetUrl, referer, range)
+                        }
+                    }
+                    "/proxy/key" -> handleBinary(output, targetUrl, referer, reqHeaders["range"])
                     else -> writeText(output, 404, "Not Found", "Unknown proxy endpoint")
                 }
-            } catch (e: java.io.IOException) {
+            } catch (_: java.io.IOException) {
                 // Client closed socket (e.g. ExoPlayer stopped/seeked) - exit silently
             } catch (e: Exception) {
                 writeText(output, 502, "Bad Gateway", "Proxy error: ${e.message}")
@@ -141,13 +399,30 @@ object LocalStreamProxyServer {
                 return
             }
             val finalUrl = resp.request.url.toString()
-            val (filtered, stats) = filterM3u8(raw, finalUrl, adFilter, referer)
-            adStatsMap[targetUrl] = stats
-            val bytes = filtered.toByteArray(Charsets.UTF_8)
+            val result = filterM3u8(raw, finalUrl, adFilter, referer)
+            adStatsMap[targetUrl] = result.stats
+            if (result.segmentUrls.isNotEmpty()) {
+                registerPlaylist(result.segmentUrls)
+            }
+            val bytes = result.content.toByteArray(Charsets.UTF_8)
             writeHeaders(output, 200, "OK", "application/vnd.apple.mpegurl; charset=utf-8", bytes.size.toLong())
             output.write(bytes)
             output.flush()
         }
+    }
+
+    private fun handleCachedTs(output: OutputStream, targetUrl: String, referer: String) {
+        val (seg, fromCache) = getOrFetchCachedSegment(targetUrl, referer)
+        val sb = StringBuilder()
+        sb.append("HTTP/1.1 ${seg.code} OK\r\n")
+        sb.append("Content-Type: ${seg.contentType}\r\n")
+        sb.append("Access-Control-Allow-Origin: *\r\n")
+        sb.append("X-CineBox-Prefetch: ${if (fromCache) "HIT" else "MISS"}\r\n")
+        sb.append("Content-Length: ${seg.data.size}\r\n")
+        sb.append("Connection: close\r\n\r\n")
+        output.write(sb.toString().toByteArray(Charsets.UTF_8))
+        output.write(seg.data)
+        output.flush()
     }
 
     private fun handleBinary(output: OutputStream, targetUrl: String, referer: String, rangeHeader: String?) {
@@ -208,7 +483,7 @@ object LocalStreamProxyServer {
         baseUrl: String,
         adFilter: Boolean,
         referer: String
-    ): Pair<String, AdFilterStats> {
+    ): FilteredM3u8Result {
         val lines = content.replace("\r\n", "\n").split("\n")
         val isMaster = lines.any { it.startsWith("#EXT-X-STREAM-INF") }
 
@@ -241,7 +516,7 @@ object LocalStreamProxyServer {
                     out.add(wrap(resolve(line), "m3u8"))
                 }
             }
-            return (out.joinToString("\n") + "\n") to AdFilterStats(0, 0, 0)
+            return FilteredM3u8Result(out.joinToString("\n") + "\n", AdFilterStats(0, 0, 0), emptyList())
         }
 
         val preamble = mutableListOf<String>()
@@ -353,6 +628,7 @@ object LocalStreamProxyServer {
         }
 
         val out = mutableListOf<String>()
+        val keptSegUrls = mutableListOf<String>()
         out.addAll(preamble)
         kept.forEachIndexed { bIdx, b ->
             b.segs.forEachIndexed { sIdx, s ->
@@ -360,11 +636,16 @@ object LocalStreamProxyServer {
                     if (bIdx == 0 && sIdx == 0 && h.startsWith("#EXT-X-DISCONTINUITY")) continue
                     out.add(h)
                 }
+                keptSegUrls.add(s.absUrl)
                 out.add(wrap(s.absUrl, "ts"))
             }
         }
         out.addAll(trailer)
-        return (out.joinToString("\n") + "\n") to AdFilterStats(removedSegs, segments.size, removedDur.roundToInt())
+        return FilteredM3u8Result(
+            out.joinToString("\n") + "\n",
+            AdFilterStats(removedSegs, segments.size, removedDur.roundToInt()),
+            keptSegUrls
+        )
     }
 
     private fun parseQuery(qs: String): Map<String, String> {

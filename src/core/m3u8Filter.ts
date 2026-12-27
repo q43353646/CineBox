@@ -21,7 +21,7 @@ export function filterM3u8Playlist(
   content: string,
   baseUrl: string,
   options: { adFilter: boolean; proxyBaseUrl?: string; referer?: string }
-): { content: string; stats: AdFilterStats; isMaster: boolean } {
+): { content: string; stats: AdFilterStats; isMaster: boolean; segmentUrls: string[] } {
   const lines = content.replace(/\r\n/g, '\n').split('\n')
   const isMaster = lines.some((l) => l.startsWith('#EXT-X-STREAM-INF'))
 
@@ -63,7 +63,8 @@ export function filterM3u8Playlist(
     return {
       content: out.join('\n') + '\n',
       stats: { removedSegments: 0, totalSegments: 0, removedDurationSec: 0 },
-      isMaster: true
+      isMaster: true,
+      segmentUrls: []
     }
   }
 
@@ -248,12 +249,14 @@ export function filterM3u8Playlist(
   }
 
   const outLines: string[] = [...preamble]
+  const segmentUrls: string[] = []
   keptBlocks.forEach((b, bIdx) => {
     b.segments.forEach((seg, sIdx) => {
       for (const h of seg.headerLines) {
         if (bIdx === 0 && sIdx === 0 && h.startsWith('#EXT-X-DISCONTINUITY')) continue
         outLines.push(h)
       }
+      segmentUrls.push(seg.absUrl)
       const segUrl = options.proxyBaseUrl ? wrapProxy(seg.absUrl, 'ts') : seg.absUrl
       outLines.push(segUrl)
     })
@@ -267,6 +270,7 @@ export function filterM3u8Playlist(
       totalSegments: segments.length,
       removedDurationSec: Math.round(removedDurationSec)
     },
-    isMaster: false
+    isMaster: false,
+    segmentUrls
   }
 }

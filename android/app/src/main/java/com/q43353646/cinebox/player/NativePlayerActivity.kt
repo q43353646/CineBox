@@ -1,10 +1,15 @@
 package com.q43353646.cinebox.player
 
 import android.app.PictureInPictureParams
+import android.content.Context
 import android.content.Intent
 import android.content.pm.ActivityInfo
 import android.content.res.Configuration
+import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.Paint
+import android.graphics.Path
+import android.graphics.RectF
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.media.AudioManager
@@ -46,6 +51,7 @@ import androidx.media3.common.TrackSelectionOverride
 import androidx.media3.common.Tracks
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.okhttp.OkHttpDataSource
+import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
@@ -78,6 +84,98 @@ private data class NativeReview(
     val voteCount: Int,
     val isLocal: Boolean
 )
+
+private class PlayPauseIconView(
+    context: Context,
+    private val isCenterBadge: Boolean
+) : View(context) {
+
+    private var playingState = false
+
+    private val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.FILL
+        color = Color.argb(190, 16, 18, 22)
+    }
+
+    private val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        color = Color.argb(78, 255, 255, 255)
+    }
+
+    private val iconPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.FILL
+        color = Color.WHITE
+    }
+
+    private val triPath = Path()
+    private val barRect = RectF()
+
+    fun setPlayingState(playing: Boolean) {
+        if (playingState != playing) {
+            playingState = playing
+            invalidate()
+        }
+        contentDescription = if (playing) "暂停" else "播放"
+    }
+
+    override fun onDraw(canvas: Canvas) {
+        super.onDraw(canvas)
+        val w = width.toFloat()
+        val h = height.toFloat()
+        if (w <= 0f || h <= 0f) return
+        val density = resources.displayMetrics.density
+
+        if (isCenterBadge) {
+            val radius = (min(w, h) / 2f) - density * 1.5f
+            val cx = w / 2f
+            val cy = h / 2f
+            canvas.drawCircle(cx, cy, radius, bgPaint)
+            strokePaint.strokeWidth = density * 1.4f
+            canvas.drawCircle(cx, cy, radius, strokePaint)
+
+            // 居中播放三角（视觉重心略向右移 6%）
+            val triH = radius * 0.88f
+            val triW = triH * 0.86f
+            val left = cx - triW * 0.42f
+            val top = cy - triH / 2f
+            triPath.reset()
+            triPath.moveTo(left, top)
+            triPath.lineTo(left + triW, cy)
+            triPath.lineTo(left, top + triH)
+            triPath.close()
+            canvas.drawPath(triPath, iconPaint)
+            return
+        }
+
+        // 底部控制栏矢量图标（播放三角 / 暂停双竖条）
+        val cx = w / 2f
+        val cy = h / 2f
+        if (playingState) {
+            val barH = h * 0.48f
+            val barW = (density * 3.1f).coerceAtMost(w * 0.14f)
+            val gap = (density * 4.2f).coerceAtMost(w * 0.18f)
+            val rx = density * 1.2f
+            val top = cy - barH / 2f
+            val left1 = cx - gap / 2f - barW
+            barRect.set(left1, top, left1 + barW, top + barH)
+            canvas.drawRoundRect(barRect, rx, rx, iconPaint)
+            val left2 = cx + gap / 2f
+            barRect.set(left2, top, left2 + barW, top + barH)
+            canvas.drawRoundRect(barRect, rx, rx, iconPaint)
+        } else {
+            val triH = h * 0.50f
+            val triW = triH * 0.86f
+            val left = cx - triW * 0.40f
+            val top = cy - triH / 2f
+            triPath.reset()
+            triPath.moveTo(left, top)
+            triPath.lineTo(left + triW, cy)
+            triPath.lineTo(left, top + triH)
+            triPath.close()
+            canvas.drawPath(triPath, iconPaint)
+        }
+    }
+}
 
 @OptIn(UnstableApi::class)
 class NativePlayerActivity : AppCompatActivity() {
@@ -167,7 +265,8 @@ class NativePlayerActivity : AppCompatActivity() {
     private lateinit var pipBtn: TextView
     private lateinit var epDrawerBtn: TextView
     private lateinit var lockBtn: TextView
-    private lateinit var playPauseBtn: TextView
+    private lateinit var playPauseBtn: PlayPauseIconView
+    private lateinit var centerPlayBtn: PlayPauseIconView
     private lateinit var rewindBtn: TextView
     private lateinit var forwardBtn: TextView
     private lateinit var nextEpBtn: TextView
@@ -180,6 +279,7 @@ class NativePlayerActivity : AppCompatActivity() {
     private lateinit var fullscreenBtn: TextView
     private lateinit var centerHud: TextView
     private lateinit var boostBanner: TextView
+    private lateinit var slowBufferBanner: TextView
     private lateinit var loadingView: LinearLayout
     private lateinit var loadingLabel: TextView
 
@@ -275,6 +375,9 @@ class NativePlayerActivity : AppCompatActivity() {
 
     private val hideControlsRunnable = Runnable { setControlsVisible(false) }
     private val hideHudRunnable = Runnable { centerHud.visibility = View.GONE }
+    private var slowBufferTargetLineIdx = -1
+    private var slowBufferTargetEpIdx = -1
+    private val slowBufferStallRunnable = Runnable { showSlowBufferSuggestionIfAvailable() }
 
     private val progressTicker = object : Runnable {
         override fun run() {
@@ -479,6 +582,28 @@ class NativePlayerActivity : AppCompatActivity() {
         }
         videoStageContainer.addView(boostBanner)
 
+        slowBufferBanner = TextView(this).apply {
+            setTextColor(Color.WHITE)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+            typeface = Typeface.DEFAULT_BOLD
+            background = pillBg(Color.argb(230, 180, 83, 9), 18, Color.argb(110, 255, 255, 255))
+            setPadding(dp(12), dp(6), dp(12), dp(6))
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+            visibility = View.GONE
+            layoutParams = FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                Gravity.TOP or Gravity.CENTER_HORIZONTAL
+            ).apply {
+                topMargin = dp(48)
+                marginStart = dp(20)
+                marginEnd = dp(20)
+            }
+            setOnClickListener { acceptSlowBufferSwitch() }
+        }
+        videoStageContainer.addView(slowBufferBanner)
+
         loadingView = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER
@@ -504,6 +629,27 @@ class NativePlayerActivity : AppCompatActivity() {
 
         buildControlsOverlay()
         videoStageContainer.addView(controlsOverlay)
+
+        centerPlayBtn = PlayPauseIconView(this, isCenterBadge = true).apply {
+            visibility = View.GONE
+            contentDescription = "继续播放"
+            layoutParams = FrameLayout.LayoutParams(
+                dp(64),
+                dp(64),
+                Gravity.CENTER
+            )
+            setOnClickListener {
+                val p = exoPlayer ?: return@setOnClickListener
+                if (p.playbackState == Player.STATE_ENDED) {
+                    p.seekTo(0L)
+                }
+                p.play()
+                updatePlayButton()
+                scheduleAutoHide()
+            }
+        }
+        videoStageContainer.addView(centerPlayBtn)
+
         mainColumn.addView(videoStageContainer)
 
         // ========== 下半屏：腾讯视频风紧凑详情/线路/选集/吐槽区 ==========
@@ -600,6 +746,7 @@ class NativePlayerActivity : AppCompatActivity() {
             lockBtn.text = if (screenLocked) "解锁" else "锁屏"
             topBar.visibility = if (screenLocked) View.GONE else View.VISIBLE
             bottomBar.visibility = if (screenLocked) View.GONE else View.VISIBLE
+            updateCenterPlayIndicator()
             showHud(if (screenLocked) "已锁定屏幕，点击左侧解锁" else "已解锁屏幕")
             scheduleAutoHide()
         }.apply {
@@ -690,11 +837,23 @@ class NativePlayerActivity : AppCompatActivity() {
             gravity = Gravity.CENTER_VERTICAL
         }
 
-        playPauseBtn = makeVideoChip("暂停") {
-            val p = exoPlayer ?: return@makeVideoChip
-            if (p.isPlaying) p.pause() else p.play()
-            updatePlayButton()
-            scheduleAutoHide()
+        playPauseBtn = PlayPauseIconView(this, isCenterBadge = false).apply {
+            background = pillBg(Color.argb(150, 24, 28, 32), 14, Color.argb(70, 255, 255, 255))
+            layoutParams = LinearLayout.LayoutParams(dp(40), dp(28)).apply { marginEnd = dp(6) }
+            setPlayingState(false)
+            setOnClickListener {
+                val p = exoPlayer ?: return@setOnClickListener
+                if (p.isPlaying) {
+                    p.pause()
+                } else {
+                    if (p.playbackState == Player.STATE_ENDED) {
+                        p.seekTo(0L)
+                    }
+                    p.play()
+                }
+                updatePlayButton()
+                scheduleAutoHide()
+            }
         }
         rewindBtn = makeVideoChip("-${seekStepSec}s") { seekBySeconds(-seekStepSec) }
         forwardBtn = makeVideoChip("+${seekStepSec}s") { seekBySeconds(seekStepSec) }
@@ -1137,6 +1296,7 @@ class NativePlayerActivity : AppCompatActivity() {
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT
             )
+            updateCenterPlayIndicator()
             return
         }
 
@@ -1173,6 +1333,7 @@ class NativePlayerActivity : AppCompatActivity() {
             mainHandler.postDelayed({ rebuildPortraitLinesAndEpisodes() }, 100)
         }
         closeSheet()
+        updateCenterPlayIndicator()
     }
 
     private fun toggleFullscreen() {
@@ -1894,8 +2055,19 @@ class NativePlayerActivity : AppCompatActivity() {
             .setContentType(C.AUDIO_CONTENT_TYPE_MOVIE)
             .build()
 
+        val loadControl = DefaultLoadControl.Builder()
+            .setBufferDurationsMs(
+                25_000,
+                90_000,
+                1_500,
+                3_500
+            )
+            .setPrioritizeTimeOverSizeThresholds(true)
+            .build()
+
         exoPlayer = ExoPlayer.Builder(this)
             .setTrackSelector(trackSelector)
+            .setLoadControl(loadControl)
             .setMediaSourceFactory(DefaultMediaSourceFactory(dataSourceFactory))
             .setAudioAttributes(audioAttributes, true)
             .setHandleAudioBecomingNoisy(true)
@@ -1905,9 +2077,13 @@ class NativePlayerActivity : AppCompatActivity() {
                 player.addListener(object : Player.Listener {
                     override fun onPlaybackStateChanged(state: Int) {
                         when (state) {
-                            Player.STATE_BUFFERING -> showLoading("正在缓冲视频流...")
+                            Player.STATE_BUFFERING -> {
+                                showLoading("正在缓冲视频流...")
+                                scheduleStallWatcher()
+                            }
                             Player.STATE_READY -> {
                                 hideLoading()
+                                clearStallWatcher()
                                 if (pendingSeekSec > 3.0) {
                                     player.seekTo((pendingSeekSec * 1000).toLong())
                                     danmakuView.seekTo(pendingSeekSec)
@@ -1925,6 +2101,7 @@ class NativePlayerActivity : AppCompatActivity() {
                             }
                             Player.STATE_ENDED -> {
                                 hideLoading()
+                                clearStallWatcher()
                                 if (autoNextEpisode) {
                                     val curLine = lines.getOrNull(activeLineIdx)
                                     if (curLine != null && activeEpIdx + 1 < curLine.episodes.size) {
@@ -1940,7 +2117,12 @@ class NativePlayerActivity : AppCompatActivity() {
 
                     override fun onIsPlayingChanged(isPlaying: Boolean) {
                         danmakuView.isPlaying = isPlaying
-                        if (isPlaying) danmakuView.postInvalidateOnAnimation()
+                        if (isPlaying) {
+                            danmakuView.postInvalidateOnAnimation()
+                            clearStallWatcher()
+                        } else if (player.playWhenReady == false) {
+                            clearStallWatcher()
+                        }
                         updatePlayButton()
                     }
 
@@ -1950,6 +2132,7 @@ class NativePlayerActivity : AppCompatActivity() {
 
                     override fun onPlayerError(error: PlaybackException) {
                         hideLoading()
+                        clearStallWatcher()
                         if (!canAutoStartPlayback()) return
                         failedLineIndices.add(activeLineIdx)
                         if (!autoSwitchOnError) {
@@ -2015,6 +2198,8 @@ class NativePlayerActivity : AppCompatActivity() {
         val safeEpIdx = epIdx.coerceIn(0, max(0, line.episodes.size - 1))
         val ep = line.episodes.getOrNull(safeEpIdx) ?: return
 
+        clearStallWatcher()
+        LocalStreamProxyServer.clearPrefetchCache()
         activeLineIdx = lineIdx
         activeEpIdx = safeEpIdx
         pendingSeekSec = seekSec
@@ -2108,6 +2293,7 @@ class NativePlayerActivity : AppCompatActivity() {
     }
 
     private fun pauseAndSilence() {
+        clearStallWatcher()
         exoPlayer?.let { p ->
             p.playWhenReady = false
             p.pause()
@@ -2119,6 +2305,8 @@ class NativePlayerActivity : AppCompatActivity() {
     private fun forceStopAndFinish() {
         isInForeground = false
         enteredPipByUser = false
+        clearStallWatcher()
+        LocalStreamProxyServer.clearPrefetchCache()
         exoPlayer?.let { p ->
             p.playWhenReady = false
             p.pause()
@@ -2192,7 +2380,92 @@ class NativePlayerActivity : AppCompatActivity() {
     }
 
     private fun updatePlayButton() {
-        playPauseBtn.text = if (exoPlayer?.isPlaying == true) "暂停" else "播放"
+        val playing = exoPlayer?.isPlaying == true
+        playPauseBtn.setPlayingState(playing)
+        updateCenterPlayIndicator()
+    }
+
+    private fun updateCenterPlayIndicator() {
+        if (!::centerPlayBtn.isInitialized) return
+        val p = exoPlayer
+        val inPip = Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && isInPictureInPictureMode
+        val isPausedOrEnded = p != null &&
+            !p.isPlaying &&
+            ((p.playbackState == Player.STATE_READY && !p.playWhenReady) || p.playbackState == Player.STATE_ENDED)
+        val shouldShow = isPausedOrEnded &&
+            loadingView.visibility != View.VISIBLE &&
+            !screenLocked &&
+            !inPip
+        centerPlayBtn.visibility = if (shouldShow) View.VISIBLE else View.GONE
+    }
+
+    private fun scheduleStallWatcher() {
+        clearStallWatcher()
+        val p = exoPlayer ?: return
+        if (!canAutoStartPlayback() || !p.playWhenReady) return
+        mainHandler.postDelayed(slowBufferStallRunnable, 10_000L)
+    }
+
+    private fun clearStallWatcher() {
+        mainHandler.removeCallbacks(slowBufferStallRunnable)
+        slowBufferTargetLineIdx = -1
+        slowBufferTargetEpIdx = -1
+        if (::slowBufferBanner.isInitialized) {
+            slowBufferBanner.visibility = View.GONE
+        }
+    }
+
+    private fun findFasterCompatibleLine(): Pair<Int, Int>? {
+        val curLine = lines.getOrNull(activeLineIdx) ?: return null
+        val curEpName = curLine.episodes.getOrNull(activeEpIdx)?.name
+        val curLatency = if (curLine.latencyMs > 0) curLine.latencyMs else Int.MAX_VALUE
+
+        var bestLineIdx = -1
+        var bestEpIdx = -1
+        var bestLatency = Int.MAX_VALUE
+
+        for (i in lines.indices) {
+            if (i == activeLineIdx || failedLineIndices.contains(i)) continue
+            val candidate = lines[i]
+            val matchedEp = NativeEpisodeMatcher.matchEpisodeIndex(candidate, curEpName, curLine.episodes.size)
+            if (matchedEp < 0) continue
+            val lat = if (candidate.latencyMs > 0) candidate.latencyMs else 2500
+            if (lat < bestLatency) {
+                bestLatency = lat
+                bestLineIdx = i
+                bestEpIdx = matchedEp
+            }
+        }
+        if (bestLineIdx < 0) return null
+        // 若候选线路比当前更快，或当前源本身延迟偏高 / 未知，则建议切换
+        if (bestLatency < curLatency || curLatency > 1200) {
+            return Pair(bestLineIdx, bestEpIdx)
+        }
+        return Pair(bestLineIdx, bestEpIdx)
+    }
+
+    private fun showSlowBufferSuggestionIfAvailable() {
+        val p = exoPlayer ?: return
+        if (!canAutoStartPlayback() || !p.playWhenReady || p.playbackState != Player.STATE_BUFFERING) {
+            return
+        }
+        val candidate = findFasterCompatibleLine() ?: return
+        val targetLine = lines.getOrNull(candidate.first) ?: return
+        slowBufferTargetLineIdx = candidate.first
+        slowBufferTargetEpIdx = candidate.second
+        val latHint = if (targetLine.latencyMs > 0) " · ${targetLine.latencyMs}ms" else ""
+        slowBufferBanner.text = "当前源缓冲较慢 · 点此切至「${targetLine.sourceName}$latHint」"
+        slowBufferBanner.visibility = View.VISIBLE
+    }
+
+    private fun acceptSlowBufferSwitch() {
+        val tLine = slowBufferTargetLineIdx
+        val tEp = slowBufferTargetEpIdx
+        clearStallWatcher()
+        if (tLine < 0 || tEp < 0) return
+        val targetLine = lines.getOrNull(tLine) ?: return
+        showHud("正在无缝切至低延迟同集源「${targetLine.sourceName}」...")
+        playEpisode(tLine, tEp, lastKnownPositionSec, notifyDanmaku = false)
     }
 
     private fun setControlsVisible(show: Boolean) {
@@ -2223,10 +2496,12 @@ class NativePlayerActivity : AppCompatActivity() {
     private fun showLoading(msg: String) {
         loadingLabel.text = msg
         loadingView.visibility = View.VISIBLE
+        updateCenterPlayIndicator()
     }
 
     private fun hideLoading() {
         loadingView.visibility = View.GONE
+        updateCenterPlayIndicator()
     }
 
     // ========== 统一 Sheet 抽屉（竖屏底部 Sheet / 横屏右侧 Drawer） ==========
@@ -2796,6 +3071,8 @@ class NativePlayerActivity : AppCompatActivity() {
 
     override fun onDestroy() {
         isInForeground = false
+        clearStallWatcher()
+        LocalStreamProxyServer.clearPrefetchCache()
         mainHandler.removeCallbacksAndMessages(null)
         exoPlayer?.let { p ->
             p.playWhenReady = false

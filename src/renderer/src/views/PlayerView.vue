@@ -73,10 +73,17 @@ const detectedResolution = ref('检测中')
 const hlsLevels = ref<Array<{ index: number; label: string; height: number }>>([])
 const activeHlsLevel = ref(-1) // -1 表示自动
 
-// 快捷操控 OSD 提示（点按 ±15s / 长按右方向键 2.0x 临时加速）
+// 快捷操控 OSD 提示（点按 ±15s / 长按右方向键 2.0x 临时加速）& 持续卡顿建议切源浮条
 const osdText = ref('')
 const isLongPressBoosting = ref(false)
+const slowBufferSuggestion = ref<{
+  lineIndex: number
+  episodeIndex: number
+  sourceName: string
+  latencyMs?: number
+} | null>(null)
 let osdTimer: ReturnType<typeof setTimeout> | null = null
+let stallWatchTimer: ReturnType<typeof setTimeout> | null = null
 let rightKeyDownAt = 0
 let rightHoldTimer: ReturnType<typeof setTimeout> | null = null
 let speedBeforeBoost = 1
@@ -551,7 +558,84 @@ function syncArtControlLabels() {
   }
 }
 
+function clearStallWatcher() {
+  if (stallWatchTimer) {
+    clearTimeout(stallWatchTimer)
+    stallWatchTimer = null
+  }
+  slowBufferSuggestion.value = null
+}
+
+function findFasterCompatibleLine(): {
+  lineIndex: number
+  episodeIndex: number
+  sourceName: string
+  latencyMs?: number
+} | null {
+  const curLine = currentLine.value
+  const curEp = currentEpisode.value
+  if (!curLine || !curEp) return null
+  const curLatency = curLine.latencyMs || 3000
+
+  let best: {
+    lineIndex: number
+    episodeIndex: number
+    sourceName: string
+    latencyMs: number
+  } | null = null
+
+  lines.value.forEach((line, idx) => {
+    if (idx === activeLineIdx.value || failedLineIndices.has(idx)) return
+    const matchedEpIdx = matchEpisodeIndexInLine(line, curEp, episodes.value.length)
+    if (matchedEpIdx < 0) return
+    const lat = line.latencyMs || 3000
+    if (!best || lat < best.latencyMs) {
+      best = {
+        lineIndex: idx,
+        episodeIndex: matchedEpIdx,
+        sourceName: line.sourceName,
+        latencyMs: lat
+      }
+    }
+  })
+
+  if (!best) return null
+  const chosen = best as {
+    lineIndex: number
+    episodeIndex: number
+    sourceName: string
+    latencyMs: number
+  }
+  // 只要存在延迟更低或可用的同集备源即可推荐
+  if (chosen.latencyMs <= curLatency || chosen.latencyMs < 1500) {
+    return chosen
+  }
+  return chosen
+}
+
+function scheduleStallWatcher() {
+  if (stallWatchTimer) return
+  stallWatchTimer = setTimeout(() => {
+    stallWatchTimer = null
+    if (!art || art.video?.paused) return
+    const faster = findFasterCompatibleLine()
+    if (faster) {
+      slowBufferSuggestion.value = faster
+    }
+  }, 10000)
+}
+
+function acceptSlowBufferSwitch() {
+  const target = slowBufferSuggestion.value
+  if (!target) return
+  clearStallWatcher()
+  const keepSec = art ? Math.floor(art.currentTime || 0) : 0
+  appStore.showToast(`正在无缝切换至「${target.sourceName}」...`)
+  switchLine(target.lineIndex, keepSec, false, target.episodeIndex)
+}
+
 function destroyPlayer() {
+  clearStallWatcher()
   if (historyTimer) {
     clearInterval(historyTimer)
     historyTimer = null
@@ -773,6 +857,10 @@ async function initPlayerForCurrentEpisode(seekSec = 0) {
     hotkey: false,
     theme: '#16a34a',
     lang: 'zh-cn',
+    icons: {
+      state:
+        '<svg xmlns="http://www.w3.org/2000/svg" width="68" height="68" viewBox="0 0 68 68"><circle cx="34" cy="34" r="32" fill="rgba(16,18,22,0.72)" stroke="rgba(255,255,255,0.42)" stroke-width="2"/><polygon points="27,21 27,47 49,34" fill="#ffffff"/></svg>'
+    },
     plugins: [pluginInstance],
     controls: [
       {
@@ -823,10 +911,16 @@ async function initPlayerForCurrentEpisode(seekSec = 0) {
           hls = new Hls({
             enableWorker: true,
             lowLatencyMode: false,
-            maxBufferLength: 45,
-            maxMaxBufferLength: 120,
-            fragLoadingTimeOut: 15000,
-            manifestLoadingTimeOut: 15000
+            startFragPrefetch: true,
+            maxBufferLength: 90,
+            maxMaxBufferLength: 180,
+            backBufferLength: 30,
+            fragLoadingTimeOut: 20000,
+            fragLoadingMaxRetry: 6,
+            fragLoadingRetryDelay: 800,
+            manifestLoadingTimeOut: 16000,
+            manifestLoadingMaxRetry: 4,
+            highBufferWatchdogPeriod: 3
           })
           hls.loadSource(url)
           hls.attachMedia(video)
@@ -931,7 +1025,20 @@ async function initPlayerForCurrentEpisode(seekSec = 0) {
     }
   })
 
+  art.on('video:waiting', () => {
+    scheduleStallWatcher()
+  })
+
+  art.on('video:playing', () => {
+    clearStallWatcher()
+  })
+
+  art.on('video:pause', () => {
+    clearStallWatcher()
+  })
+
   art.on('error', () => {
+    clearStallWatcher()
     handleFatalPlaybackError('视频解码或网络异常')
   })
 
@@ -1505,6 +1612,41 @@ onBeforeUnmount(async () => {
             class="pointer-events-none absolute top-5 left-1/2 -translate-x-1/2 z-30 px-4 py-1.5 rounded-full bg-black/80 backdrop-blur-md border border-white/15 text-xs font-semibold text-white shadow-xl"
           >
             {{ osdText }}
+          </div>
+        </transition>
+
+        <!-- 连续缓冲超 10 秒：轻提示一键无缝切源（不擅自切走高画质源） -->
+        <transition
+          enter-active-class="transition duration-150"
+          enter-from-class="opacity-0 -translate-y-2"
+          enter-to-class="opacity-100 translate-y-0"
+          leave-active-class="transition duration-150"
+          leave-from-class="opacity-100"
+          leave-to-class="opacity-0"
+        >
+          <div
+            v-if="slowBufferSuggestion && !resolvingLines && !sniffingStream"
+            class="absolute top-14 left-1/2 -translate-x-1/2 z-30 flex items-center gap-2 px-3.5 py-1.5 rounded-full bg-black/82 backdrop-blur-md border border-emerald-400/40 text-xs text-white shadow-xl"
+          >
+            <span>当前源缓冲较慢</span>
+            <button
+              class="px-2.5 py-0.5 rounded-full bg-brand hover:bg-brand-hover text-[11px] font-semibold text-white transition"
+              @click="acceptSlowBufferSwitch"
+            >
+              切至 {{ slowBufferSuggestion.sourceName
+              }}{{
+                slowBufferSuggestion.latencyMs && slowBufferSuggestion.latencyMs < 9000
+                  ? ` (${slowBufferSuggestion.latencyMs}ms)`
+                  : ''
+              }}
+            </button>
+            <button
+              class="px-1 text-white/60 hover:text-white text-xs"
+              title="关闭提示"
+              @click="slowBufferSuggestion = null"
+            >
+              ×
+            </button>
           </div>
         </transition>
 

@@ -1,3 +1,5 @@
+import http from 'http'
+import https from 'https'
 import axios from 'axios'
 import { XMLParser } from 'fast-xml-parser'
 import type {
@@ -11,6 +13,14 @@ import type {
 
 const DEFAULT_UA =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36'
+
+const macHttpAgent = new http.Agent({ keepAlive: true, maxSockets: 24, maxFreeSockets: 8 })
+const macHttpsAgent = new https.Agent({
+  rejectUnauthorized: false,
+  keepAlive: true,
+  maxSockets: 24,
+  maxFreeSockets: 8
+})
 
 const xmlParser = new XMLParser({
   ignoreAttributes: false,
@@ -387,6 +397,9 @@ export class SourceEngine {
     const t0 = Date.now()
     const res = await axios.get<string>(url, {
       timeout,
+      httpAgent: macHttpAgent,
+      httpsAgent: macHttpsAgent,
+      proxy: false,
       responseType: 'text',
       transformResponse: [(d) => d],
       headers: {

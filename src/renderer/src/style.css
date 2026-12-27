@@ -121,6 +121,101 @@ html.no-anim *::after {
   overflow-y: auto;
 }
 
+/* 桌面端暂停态正中央醒目播放三角标记（复用 ArtPlayer .art-mask 原生 Flex 居中，缓冲转圈时自动隐藏防重影） */
+.artplayer-app .art-video-player {
+  --art-state-size: 68px;
+  --art-state-opacity: 0.96;
+}
+
+.artplayer-app .art-video-player .art-mask .art-state {
+  filter: drop-shadow(0 6px 18px rgba(0, 0, 0, 0.45));
+  transition: transform 0.16s ease, opacity 0.16s ease;
+}
+
+.artplayer-app .art-video-player.art-mask-show .art-state {
+  cursor: pointer;
+}
+
+.artplayer-app .art-video-player.art-mask-show .art-state:hover {
+  transform: scale(1.08);
+}
+
+.artplayer-app .art-video-player.art-loading-show .art-state {
+  display: none !important;
+}
+
+/* 更新弹窗安全富文本日志排版 */
+.cb-release-notes h1,
+.cb-release-notes h2 {
+  font-size: 13px;
+  font-weight: 700;
+  color: rgb(var(--cb-text));
+  margin: 0 0 6px;
+}
+
+.cb-release-notes h3,
+.cb-release-notes h4 {
+  font-size: 12px;
+  font-weight: 600;
+  color: rgb(var(--cb-accent));
+  margin: 10px 0 4px;
+}
+
+.cb-release-notes p {
+  margin: 0 0 6px;
+  line-height: 1.65;
+}
+
+.cb-release-notes ul,
+.cb-release-notes ol {
+  margin: 4px 0 8px;
+  padding-left: 16px;
+}
+
+.cb-release-notes ul {
+  list-style-type: disc;
+}
+
+.cb-release-notes ol {
+  list-style-type: decimal;
+}
+
+.cb-release-notes li {
+  margin-bottom: 4px;
+  line-height: 1.6;
+}
+
+.cb-release-notes li.cb-rn-sub {
+  margin-left: 12px;
+  list-style-type: circle;
+  color: rgb(var(--cb-text-muted));
+}
+
+.cb-release-notes strong {
+  font-weight: 600;
+  color: rgb(var(--cb-text));
+}
+
+.cb-release-notes code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 11px;
+  padding: 1px 5px;
+  border-radius: 6px;
+  background-color: rgb(var(--cb-panel));
+  border: 1px solid rgb(var(--cb-border));
+}
+
+.cb-release-notes a {
+  color: rgb(var(--cb-accent));
+  text-decoration: underline;
+}
+
+.cb-release-notes hr {
+  border: none;
+  border-top: 1px solid rgb(var(--cb-border));
+  margin: 8px 0;
+}
+
 .no-scrollbar::-webkit-scrollbar {
   display: none;
 }

@@ -107,7 +107,7 @@ const CineSniffer = registerPlugin<CineSnifferPlugin>('CineSniffer')
 const CineUpdater = registerPlugin<CineUpdaterPlugin>('CineUpdater')
 const CinePlayer = registerPlugin<CinePlayerPlugin>('CinePlayer')
 
-const APP_VERSION = '1.3.0'
+const APP_VERSION = '1.3.1'
 const REPO_OWNER = 'q43353646'
 const REPO_NAME = 'CineBox'
 const RELEASES_API = `https://api.github.com/repos/${REPO_OWNER}/${REPO_NAME}/releases/latest`
@@ -428,8 +428,11 @@ export function createAndroidCineBoxApi(): Window['cinebox'] {
       else if (/720|高清/.test(q)) s += 15
       if (maxEp > 0 && l.episodes.length >= Math.max(1, maxEp - 1)) s += 15
       const ms = l.latencyMs || 3000
-      if (ms < 400) s += 16
-      else if (ms < 1200) s += 8
+      if (ms < 350) s += 20
+      else if (ms < 850) s += 12
+      else if (ms < 1600) s += 4
+      else if (ms > 3000) s -= 22
+      else if (ms > 2000) s -= 12
       return s
     }
     return [...list].sort((a, b) => score(b) - score(a))
