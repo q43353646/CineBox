@@ -35,6 +35,7 @@ import androidx.appcompat.app.AppCompatActivity
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
+import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MimeTypes
@@ -112,6 +113,16 @@ class NativePlayerActivity : AppCompatActivity() {
                 act.applyIncomingDetailJson(detailJson)
             }
         }
+
+        @JvmStatic
+        fun stopAndFinishIfRunning() {
+            val act = currentInstance?.get() ?: return
+            act.runOnUiThread {
+                if (!act.isFinishing && !act.isDestroyed) {
+                    act.forceStopAndFinish()
+                }
+            }
+        }
     }
 
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -131,9 +142,14 @@ class NativePlayerActivity : AppCompatActivity() {
     private val colorBrandSoft get() = if (isDarkMode) Color.parseColor("#143524") else Color.parseColor("#ECFDF5")
     private val colorBrandSoftText get() = if (isDarkMode) Color.parseColor("#86EFAC") else Color.parseColor("#15803D")
 
-    // Layout mode
+    // Layout & Lifecycle state
     private var portraitDetailEnabled = true
     private var isFullscreen = false
+    @Volatile
+    private var isInForeground = true
+    private var wasPausedByBackground = false
+    private var enteredPipByUser = false
+    private var resultFinished = false
 
     // Root & Player views
     private lateinit var rootLayout: FrameLayout
@@ -300,7 +316,16 @@ class NativePlayerActivity : AppCompatActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // 若存在残留旧播放实例，先彻底停播销毁，防止双实例叠音
+        val prev = currentInstance?.get()
+        if (prev != null && prev !== this && !prev.isFinishing && !prev.isDestroyed) {
+            prev.forceStopAndFinish()
+        }
         currentInstance = WeakReference(this)
+        isInForeground = true
+        wasPausedByBackground = false
+        enteredPipByUser = false
+        resultFinished = false
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         audioManager = getSystemService(AUDIO_SERVICE) as AudioManager
 
@@ -1446,7 +1471,7 @@ class NativePlayerActivity : AppCompatActivity() {
         val currentLen = lines.getOrNull(activeLineIdx)?.episodes?.size ?: 0
         lines = incoming
 
-        // 1. 尚未起播：第一批源到达立即秒播（优先匹配历史期望集数）
+        // 1. 尚未起播：第一批源到达立即秒播（若已退到后台则仅准备不自动出声）
         if (!playbackStarted) {
             playbackStarted = true
             var chosenLine = 0
@@ -1485,8 +1510,8 @@ class NativePlayerActivity : AppCompatActivity() {
             activeLineIdx = activeLineIdx.coerceIn(0, max(0, lines.size - 1))
         }
 
-        // 3. 全量排序完成：按规则 A 仅在「包含当前集」的源里顺延优选自动切换（绝不把第 8 集切到第 7 集）
-        if (done && !userManuallySwitchedLine) {
+        // 3. 全量排序完成：按规则 A 仅在「包含当前集」的源里顺延优选自动切换（退到后台时不触发后台偷播）
+        if (done && !userManuallySwitchedLine && canAutoStartPlayback()) {
             val targetEp = desiredEpisodeName.ifBlank { currentEpName }
             val currentHasTarget = targetEp.isBlank() ||
                 NativeEpisodeMatcher.matchEpisodeIndex(lines.getOrNull(activeLineIdx), targetEp, currentLen) >= 0
@@ -1864,9 +1889,16 @@ class NativePlayerActivity : AppCompatActivity() {
         val dataSourceFactory = OkHttpDataSource.Factory(SharedOkHttp.client)
             .setUserAgent("Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36")
 
+        val audioAttributes = AudioAttributes.Builder()
+            .setUsage(C.USAGE_MEDIA)
+            .setContentType(C.AUDIO_CONTENT_TYPE_MOVIE)
+            .build()
+
         exoPlayer = ExoPlayer.Builder(this)
             .setTrackSelector(trackSelector)
             .setMediaSourceFactory(DefaultMediaSourceFactory(dataSourceFactory))
+            .setAudioAttributes(audioAttributes, true)
+            .setHandleAudioBecomingNoisy(true)
             .build().also { player ->
                 playerView.player = player
                 danmakuView.currentPositionProvider = { (player.currentPosition.coerceAtLeast(0L)) / 1000.0 }
@@ -1918,6 +1950,7 @@ class NativePlayerActivity : AppCompatActivity() {
 
                     override fun onPlayerError(error: PlaybackException) {
                         hideLoading()
+                        if (!canAutoStartPlayback()) return
                         failedLineIndices.add(activeLineIdx)
                         if (!autoSwitchOnError) {
                             showHud("播放失败（${error.errorCodeName}），请切换其他线路")
@@ -2009,6 +2042,7 @@ class NativePlayerActivity : AppCompatActivity() {
                     startMediaUrl(wrapViaLocalProxy(streamUrl, finalRef), finalRef, seekSec)
                 } else {
                     hideLoading()
+                    if (!canAutoStartPlayback()) return@sniff
                     failedLineIndices.add(activeLineIdx)
                     val fallback = if (autoSwitchOnError) {
                         NativeEpisodeMatcher.pickFallbackLineForError(
@@ -2055,10 +2089,45 @@ class NativePlayerActivity : AppCompatActivity() {
         if (isHls) {
             builder.setMimeType(MimeTypes.APPLICATION_M3U8)
         }
+        val shouldPlay = canAutoStartPlayback() && !wasPausedByBackground
         p.setMediaItem(builder.build())
         p.prepare()
-        p.playWhenReady = true
+        p.playWhenReady = shouldPlay
+        if (!shouldPlay) {
+            p.pause()
+            danmakuView.isPlaying = false
+            updatePlayButton()
+        }
         danmakuView.seekTo(seekSec)
+    }
+
+    private fun canAutoStartPlayback(): Boolean {
+        if (isFinishing || isDestroyed) return false
+        val inPip = Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && isInPictureInPictureMode
+        return isInForeground || inPip
+    }
+
+    private fun pauseAndSilence() {
+        exoPlayer?.let { p ->
+            p.playWhenReady = false
+            p.pause()
+        }
+        danmakuView.isPlaying = false
+        updatePlayButton()
+    }
+
+    private fun forceStopAndFinish() {
+        isInForeground = false
+        enteredPipByUser = false
+        exoPlayer?.let { p ->
+            p.playWhenReady = false
+            p.pause()
+            p.stop()
+            p.release()
+        }
+        exoPlayer = null
+        danmakuView.isPlaying = false
+        finishWithResult()
     }
 
     private fun seekBySeconds(deltaSec: Int) {
@@ -2073,18 +2142,20 @@ class NativePlayerActivity : AppCompatActivity() {
 
     private fun enterPipMode() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            enteredPipByUser = true
             setControlsVisible(false)
             closeSheet()
             val aspect = Rational(16, 9)
             val params = PictureInPictureParams.Builder().setAspectRatio(aspect).build()
-            enterPictureInPictureMode(params)
-        }
-    }
-
-    override fun onUserLeaveHint() {
-        super.onUserLeaveHint()
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && exoPlayer?.isPlaying == true) {
-            enterPipMode()
+            val entered = try {
+                enterPictureInPictureMode(params)
+            } catch (_: Exception) {
+                false
+            }
+            if (!entered) {
+                enteredPipByUser = false
+                setControlsVisible(true)
+            }
         }
     }
 
@@ -2092,7 +2163,13 @@ class NativePlayerActivity : AppCompatActivity() {
         super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
         applyLayoutMode()
         if (!isInPictureInPictureMode) {
-            setControlsVisible(true)
+            // 如果是因为关闭小窗离开 PiP（Activity 未处于 RESUMED / STARTED 前台态），立刻强制静音停播
+            if (!lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.STARTED)) {
+                pauseAndSilence()
+            } else {
+                enteredPipByUser = false
+                setControlsVisible(true)
+            }
         }
     }
 
@@ -2638,6 +2715,9 @@ class NativePlayerActivity : AppCompatActivity() {
     }
 
     private fun finishWithResult() {
+        if (resultFinished) return
+        resultFinished = true
+        pauseAndSilence()
         val curLine = lines.getOrNull(activeLineIdx)
         val curEp = curLine?.episodes?.getOrNull(activeEpIdx)
         val resObj = JSONObject().apply {
@@ -2674,17 +2754,55 @@ class NativePlayerActivity : AppCompatActivity() {
         handleBackAction()
     }
 
+    override fun onResume() {
+        super.onResume()
+        isInForeground = true
+        val inPip = Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && isInPictureInPictureMode
+        if (!inPip) {
+            enteredPipByUser = false
+        }
+        if (wasPausedByBackground) {
+            // 切后台自动暂停后再切回播放页：保持暂停静音，显出控制栏让用户手动点「播放」继续
+            wasPausedByBackground = false
+            pauseAndSilence()
+            setControlsVisible(true)
+        }
+    }
+
     override fun onPause() {
         super.onPause()
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && isInPictureInPictureMode) {
+        val inPip = Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && isInPictureInPictureMode
+        if (inPip && enteredPipByUser) {
             return
         }
-        exoPlayer?.pause()
+        isInForeground = false
+        wasPausedByBackground = true
+        pauseAndSilence()
+    }
+
+    override fun onStop() {
+        super.onStop()
+        isInForeground = false
+        wasPausedByBackground = true
+        // 无论普通切后台还是用户关闭画中画小窗（点 × / 拖走），onStop 一律无条件强制停播静音
+        pauseAndSilence()
+        val inPip = Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && isInPictureInPictureMode
+        if (enteredPipByUser && !inPip && !isChangingConfigurations) {
+            // 画中画小窗已被关闭，彻底释放播放器并保存进度，绝不留幽灵后台实例
+            enteredPipByUser = false
+            forceStopAndFinish()
+        }
     }
 
     override fun onDestroy() {
+        isInForeground = false
         mainHandler.removeCallbacksAndMessages(null)
-        exoPlayer?.release()
+        exoPlayer?.let { p ->
+            p.playWhenReady = false
+            p.pause()
+            p.stop()
+            p.release()
+        }
         exoPlayer = null
         if (currentInstance?.get() === this) {
             currentInstance = null
