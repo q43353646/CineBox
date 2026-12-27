@@ -1,0 +1,79 @@
+[
+  {
+    "id": "hhzy",
+    "name": "豪华资源",
+    "api": "https://hhzyapi.com/api.php/provide/vod/",
+    "format": "auto",
+    "enabled": true
+  },
+  {
+    "id": "gszy",
+    "name": "光速资源",
+    "api": "https://api.guangsuapi.com/api.php/provide/vod/",
+    "format": "auto",
+    "enabled": true
+  },
+  {
+    "id": "modu",
+    "name": "魔都资源",
+    "api": "https://www.mdzyapi.com/api.php/provide/vod/",
+    "format": "auto",
+    "enabled": true
+  },
+  {
+    "id": "jinying",
+    "name": "金鹰资源",
+    "api": "https://jyzyapi.com/provide/vod/from/jinyingm3u8/",
+    "format": "auto",
+    "enabled": true
+  },
+  {
+    "id": "ffzy",
+    "name": "非凡影视",
+    "api": "https://api.ffzyapi.com/api.php/provide/vod/",
+    "format": "auto",
+    "enabled": true
+  },
+  {
+    "id": "uku",
+    "name": "U酷资源",
+    "api": "https://api.ukuapi88.com/api.php/provide/vod/",
+    "format": "auto",
+    "enabled": true
+  },
+  {
+    "id": "hnzy",
+    "name": "红牛资源",
+    "api": "https://www.hongniuzy2.com/api.php/provide/vod/",
+    "format": "auto",
+    "enabled": true
+  },
+  {
+    "id": "wjzy",
+    "name": "无尽影视",
+    "api": "https://api.wujinapi.com/api.php/provide/vod/",
+    "format": "auto",
+    "enabled": true
+  },
+  {
+    "id": "iqiyizy",
+    "name": "爱奇艺源",
+    "api": "https://iqiyizyapi.com/api.php/provide/vod/",
+    "format": "auto",
+    "enabled": true
+  },
+  {
+    "id": "huya",
+    "name": "虎牙资源",
+    "api": "https://www.huyaapi.com/api.php/provide/vod/",
+    "format": "auto",
+    "enabled": true
+  },
+  {
+    "id": "zuid",
+    "name": "最大资源",
+    "api": "https://api.zuidapi.com/api.php/provide/vod/",
+    "format": "auto",
+    "enabled": true
+  }
+]

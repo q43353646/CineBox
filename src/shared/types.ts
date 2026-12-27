@@ -1,0 +1,417 @@
+export type ThemeMode = 'light' | 'dark'
+export type ProxyMode = 'auto' | 'manual' | 'off'
+export type WebRuleCategory = 'cinema' | 'featured' | 'anime' | 'proxy'
+
+export interface VideoSource {
+  id: string
+  name: string
+  api: string
+  format?: 'json' | 'xml' | 'auto'
+  enabled: boolean
+  isAdult?: boolean
+  latencyMs?: number
+  status?: 'unknown' | 'ok' | 'error'
+  lastCheckedAt?: number
+  headers?: Record<string, string>
+}
+
+export interface KazumiApiRequestConfig {
+  method?: string
+  url: string
+  headers?: Record<string, string>
+  query?: Record<string, unknown>
+  bodyType?: string
+  body?: unknown
+}
+
+export interface KazumiSearchApiConfig {
+  request: KazumiApiRequestConfig
+  listPath: string
+  namePath: string
+  sourcePath: string
+}
+
+export interface KazumiChapterApiConfig {
+  request: KazumiApiRequestConfig
+  format?: string
+  roadsPath: string
+  roadNamePath?: string
+  episodesPath: string
+  episodeNamePath: string
+  episodeUrlPath: string
+  episodePage?: {
+    url: string
+    query?: Record<string, unknown>
+  }
+}
+
+export interface WebSiteRule {
+  id: string
+  name: string
+  category?: WebRuleCategory
+  requiresProxy?: boolean
+  baseUrl: string
+  enabled: boolean
+  ruleFormat?: 'css' | 'kazumi'
+  searchMode?: 'css' | 'xpath' | 'api'
+  chapterMode?: 'css' | 'xpath' | 'api'
+  usePost?: boolean
+  referer?: string
+  userAgent?: string
+  searchUrl: string // 支持 {keyword} 或 @keyword 占位符
+  searchItemSelector: string
+  searchTitleSelector: string
+  searchLinkSelector: string
+  searchPosterSelector?: string
+  searchRemarksSelector?: string
+  episodeGroupSelector?: string
+  episodeGroupNameSelector?: string
+  episodeItemSelector: string
+  searchApiConfig?: KazumiSearchApiConfig
+  chapterApiConfig?: KazumiChapterApiConfig
+  needsSniff: boolean
+  qualityHint?: string
+  headers?: Record<string, string>
+  latencyMs?: number
+  status?: 'unknown' | 'ok' | 'error'
+  lastCheckedAt?: number
+}
+
+export interface WebRuleProbeResult {
+  name: string
+  inputUrl: string
+  finalUrl?: string
+  ok: boolean
+  status: 'ok' | 'captcha' | 'cloudflare' | 'unreachable' | 'no_match' | 'no_episodes' | 'duplicate'
+  reason: string
+  latencyMs: number
+  hitCount?: number
+  episodeCount?: number
+  rule?: WebSiteRule
+}
+
+export interface EpisodeItem {
+  name: string
+  url: string
+  index: number
+  needsSniff?: boolean
+  referer?: string
+}
+
+export interface SourceLine {
+  sourceId: string
+  sourceName: string
+  vodId: string
+  playFrom: string
+  episodes: EpisodeItem[]
+  latencyMs?: number
+  remarks?: string
+  kind?: 'maccms' | 'web'
+  category?: WebRuleCategory
+  qualityLabel?: string
+  needsSniff?: boolean
+  requiresProxy?: boolean
+  referer?: string
+}
+
+export interface MediaSummary {
+  id: string
+  title: string
+  poster: string
+  rating?: string
+  year?: string
+  area?: string
+  typeName?: string
+  remarks?: string
+  actors?: string
+  director?: string
+  description?: string
+  doubanId?: string
+  doubanUrl?: string
+  sourceId?: string
+  sourceName?: string
+  sourceCount?: number
+  matchedLines?: SourceLine[]
+}
+
+export interface MediaReviewItem {
+  id: string
+  author: string
+  avatar: string
+  rating: number // 0..5
+  createdAt: string
+  comment: string
+  voteCount: number
+  isLocal?: boolean
+}
+
+export interface MediaCreditItem {
+  id: string
+  name: string
+  latinName?: string
+  avatar: string
+  role: string
+  category: 'director' | 'actor' | 'writer' | 'staff'
+}
+
+export interface MediaDetail {
+  id: string
+  doubanId?: string
+  doubanUrl?: string
+  mediaKind: 'tv' | 'movie'
+  title: string
+  originalTitle?: string
+  aka?: string[]
+  poster: string
+  backdrop?: string
+  pubdate?: string
+  year?: string
+  rating: number
+  ratingCount: number
+  ratingStats: number[] // 5 items: 1-star to 5-star ratios (0..1)
+  doingCount?: number
+  doneCount?: number
+  honorText?: string
+  countries: string[]
+  languages: string[]
+  genres: string[]
+  tags: Array<{ name: string; count?: number }>
+  episodesCount?: number
+  durations: string[]
+  intro: string
+  reviews: MediaReviewItem[]
+  reviewsTotal: number
+  credits: MediaCreditItem[]
+  recommendations: MediaSummary[]
+}
+
+export interface CatalogCategory {
+  id: string
+  name: string
+}
+
+export interface CatalogQuery {
+  mode: 'douban' | 'source'
+  mediaType?: 'tv' | 'movie' | 'show' | 'anime'
+  tag?: string
+  genre?: string
+  region?: string
+  year?: string
+  sort?: 'U' | 'T' | 'S' | 'R'
+  sourceId?: string
+  typeId?: string
+  page: number
+  pageSize?: number
+}
+
+export interface CatalogResponse {
+  items: MediaSummary[]
+  hasMore: boolean
+  categories?: CatalogCategory[]
+  warning?: string
+}
+
+export interface AggregatedSearchResult {
+  key: string
+  title: string
+  poster: string
+  year?: string
+  area?: string
+  typeName?: string
+  remarks?: string
+  actors?: string
+  director?: string
+  description?: string
+  lines: SourceLine[]
+}
+
+export interface SearchProgressEvent {
+  query: string
+  doneSources: number
+  totalSources: number
+}
+
+export interface SearchChunkEvent {
+  query: string
+  results: AggregatedSearchResult[]
+  done: boolean
+}
+
+export interface LinesChunkEvent {
+  requestId: string
+  lines: SourceLine[]
+  meta?: Partial<AggregatedSearchResult>
+  done: boolean
+  fromCache?: boolean
+  bestLineKey?: string
+}
+
+export interface DanmakuItem {
+  time: number
+  text: string
+  mode: 0 | 1 | 2
+  color: string
+  source?: string
+}
+
+export type DanmakuProviderId =
+  | 'bilibili'
+  | 'qq'
+  | 'iqiyi'
+  | 'youku'
+  | 'mgtv'
+  | 'renren'
+  | 'sohu'
+  | 'migu'
+  | 'leshi'
+  | 'xigua'
+  | 'maiduidui'
+  | 'hanjutv'
+  | 'dongmanguo'
+  | 'jcy'
+  | 'bahamut'
+  | 'custom'
+
+export interface DanmakuCandidate {
+  id: string
+  provider: DanmakuProviderId
+  providerName: string
+  title: string
+  year?: string
+  episodeCount?: number
+  count?: number
+  extra: Record<string, string>
+}
+
+export interface DanmakuChannelBrief {
+  candidate: DanmakuCandidate
+  count: number
+  episodeNumber: number
+}
+
+export interface DanmakuResult {
+  items: DanmakuItem[]
+  provider: string
+  providerName: string
+  matchedTitle: string
+  episodeNumber: number
+  candidates: DanmakuCandidate[]
+  channels?: DanmakuChannelBrief[]
+}
+
+export interface DanmakuStreamEvent {
+  requestId: string
+  done: boolean
+  activeResult?: DanmakuResult
+  channels: DanmakuChannelBrief[]
+  upgraded?: boolean
+}
+
+export interface WatchHistoryItem {
+  key: string
+  title: string
+  poster: string
+  year?: string
+  typeName?: string
+  sourceId: string
+  sourceName: string
+  vodId: string
+  episodeIndex: number
+  episodeName: string
+  positionSec: number
+  durationSec: number
+  updatedAt: number
+  doubanId?: string
+}
+
+export interface FavoriteItem {
+  key: string
+  title: string
+  poster: string
+  year?: string
+  rating?: string
+  typeName?: string
+  remarks?: string
+  sourceId?: string
+  vodId?: string
+  doubanId?: string
+  addedAt: number
+}
+
+export interface SkipConfig {
+  introSec: number
+  outroSec: number
+}
+
+export interface AppSettings {
+  themeMode: ThemeMode
+  showProxySources: boolean
+  proxyMode: ProxyMode
+  manualProxyUrl: string
+  pureFilter: boolean
+  blockedKeywords: string[]
+  adFilterEnabled: boolean
+  autoResume: boolean
+  autoNextEpisode: boolean
+  autoSwitchOnError: boolean
+  incognitoMode: boolean
+  disableAnimations: boolean
+  defaultSpeed: number
+  longPressSpeed: number
+  seekStepSec: number
+  defaultSkipIntroSec: number
+  controlHideSec: number
+  defaultAspectRatio: 'default' | '16:9' | '4:3' | 'fill'
+  danmakuEnabled: boolean
+  danmakuSources: Record<DanmakuProviderId, boolean>
+  danmakuOpacity: number
+  danmakuFontSize: number
+  danmakuFontWeight: number
+  danmakuSpeed: number
+  danmakuDurationSec: number
+  danmakuAreaPercent: number
+  danmakuLineHeight: number
+  danmakuMarginBottom: string
+  danmakuAntiOverlap: boolean
+  danmakuMassiveMode: boolean
+  danmakuFollowSpeed: boolean
+  danmakuShowTop: boolean
+  danmakuShowBottom: boolean
+  danmakuShowScroll: boolean
+  danmakuDedup: boolean
+  danmakuStroke: boolean
+  danmakuStrokeWidth: number
+  danmakuColorEnabled: boolean
+  danmakuConvertMode: 'none' | 't2s' | 's2t'
+  danmakuBlockWords: string[]
+  customDanmakuApi: string
+  customDanmakuToken: string
+  subscriptionUrl: string
+  externalPlayerPath: string
+  githubProxyPrefix: string
+  autoCheckUpdate: boolean
+  ignoredUpdateVersion: string
+  alwaysOnTop: boolean
+}
+
+export interface UpdateState {
+  status:
+    | 'idle'
+    | 'checking'
+    | 'available'
+    | 'not-available'
+    | 'downloading'
+    | 'downloaded'
+    | 'error'
+  currentVersion: string
+  latestVersion?: string
+  releaseNotes?: string
+  releaseUrl?: string
+  downloadUrl?: string
+  percent?: number
+  bytesPerSecond?: number
+  transferred?: number
+  total?: number
+  error?: string
+  isPortable?: boolean
+}

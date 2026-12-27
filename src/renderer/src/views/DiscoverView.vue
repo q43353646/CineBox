@@ -1,0 +1,459 @@
+<script setup lang="ts">
+import { computed, onMounted, ref, watch } from 'vue'
+import { useRouter } from 'vue-router'
+import {
+  AlertCircle,
+  ChevronDown,
+  ChevronRight,
+  ChevronUp,
+  Clock,
+  Loader2,
+  RefreshCw
+} from 'lucide-vue-next'
+import type { CatalogCategory, MediaSummary } from '@shared/types'
+import MediaCard from '../components/MediaCard.vue'
+import { useAppStore } from '../stores/appStore'
+import { usePlayerStore } from '../stores/playerStore'
+
+const router = useRouter()
+const appStore = useAppStore()
+const playerStore = usePlayerStore()
+
+const browseMode = computed<'douban' | 'source'>(() =>
+  appStore.discoverTab === 'source' ? 'source' : 'douban'
+)
+const mediaType = computed<'tv' | 'movie' | 'show' | 'anime'>(() =>
+  appStore.discoverTab === 'source' ? 'tv' : appStore.discoverTab
+)
+
+const selectedTag = ref('热门')
+const selectedGenre = ref('全部')
+const selectedRegion = ref('全部')
+const selectedYear = ref('全部')
+const selectedSort = ref<'U' | 'T' | 'S' | 'R'>('U')
+
+const selectedSourceId = ref('')
+const selectedTypeId = ref('all')
+const sourceCategories = ref<CatalogCategory[]>([])
+
+const items = ref<MediaSummary[]>([])
+const page = ref(1)
+const hasMore = ref(true)
+const loading = ref(false)
+const loadingMore = ref(false)
+const warning = ref('')
+const showMoreFilters = ref(false)
+
+const quickTagsMap: Record<string, string[]> = {
+  tv: ['热门', '国产剧', '美剧', '韩剧', '日剧', '港剧', '英剧', '豆瓣高分'],
+  movie: ['热门', '最新', '豆瓣高分', '华语', '欧美', '韩国', '日本', '动作', '科幻', '悬疑'],
+  anime: ['热门', '全部', '日本动画', '国产动画'],
+  show: ['热门', '全部', '真人秀', '脱口秀']
+}
+
+const genres = ['全部', '剧情', '喜剧', '动作', '爱情', '科幻', '悬疑', '犯罪', '惊悚', '古装', '奇幻', '战争', '家庭']
+const regions = ['全部', '中国大陆', '中国香港', '中国台湾', '美国', '韩国', '日本', '英国', '泰国']
+const years = ['全部', '2026', '2025', '2024', '2023', '2022', '2021', '2020', '2010,2019']
+const sorts = [
+  { id: 'U', label: '综合排序' },
+  { id: 'R', label: '最新上线' },
+  { id: 'S', label: '最高评分' }
+] as const
+
+const currentQuickTags = computed(() => quickTagsMap[mediaType.value] || ['热门'])
+const enabledSources = computed(() => appStore.sources.filter((s) => s.enabled))
+const latestHistory = computed(() => appStore.history.slice(0, 4))
+
+async function loadData(reset = true) {
+  if (reset) {
+    page.value = 1
+    loading.value = true
+    warning.value = ''
+  } else {
+    if (!hasMore.value || loadingMore.value) return
+    page.value += 1
+    loadingMore.value = true
+  }
+
+  try {
+    const res = await window.cinebox.getCatalog({
+      mode: browseMode.value,
+      mediaType: mediaType.value,
+      tag: selectedTag.value,
+      genre: selectedGenre.value === '全部' ? undefined : selectedGenre.value,
+      region: selectedRegion.value === '全部' ? undefined : selectedRegion.value,
+      year: selectedYear.value === '全部' ? undefined : selectedYear.value,
+      sort: selectedSort.value,
+      sourceId: selectedSourceId.value || enabledSources.value[0]?.id,
+      typeId: selectedTypeId.value,
+      page: page.value,
+      pageSize: 24
+    })
+
+    if (reset) {
+      items.value = res.items
+    } else {
+      const seen = new Set(items.value.map((i) => i.id))
+      items.value.push(...res.items.filter((i) => !seen.has(i.id)))
+    }
+    hasMore.value = res.hasMore
+    warning.value = res.warning || ''
+    if (res.categories && res.categories.length > 0) {
+      sourceCategories.value = res.categories
+    }
+  } catch (err) {
+    warning.value = (err as Error).message || '数据加载失败'
+  } finally {
+    loading.value = false
+    loadingMore.value = false
+  }
+}
+
+function openDetail(item: MediaSummary) {
+  playerStore.openDetail(item)
+  router.push('/detail')
+}
+
+function quickPlay(item: MediaSummary) {
+  playerStore.openFromMedia(item)
+  router.push('/player')
+}
+
+function resumeHistory(h: (typeof appStore.history)[number]) {
+  playerStore.openFromMedia(
+    {
+      id: h.key,
+      title: h.title,
+      poster: h.poster,
+      year: h.year,
+      typeName: h.typeName,
+      doubanId: h.doubanId
+    },
+    {
+      initialSourceId: h.sourceId,
+      initialEpisodeIndex: h.episodeIndex,
+      initialPositionSec: h.positionSec
+    }
+  )
+  router.push('/player')
+}
+
+watch(
+  () => appStore.discoverTab,
+  (tab) => {
+    if (tab === 'source') {
+      if (!selectedSourceId.value && enabledSources.value.length > 0) {
+        selectedSourceId.value = enabledSources.value[0].id
+      }
+      selectedTypeId.value = 'all'
+      sourceCategories.value = []
+    } else {
+      selectedTag.value = quickTagsMap[tab]?.[0] || '热门'
+      selectedGenre.value = '全部'
+      selectedRegion.value = '全部'
+      selectedYear.value = '全部'
+    }
+    loadData(true)
+  }
+)
+
+watch(
+  () => appStore.sources.length,
+  () => {
+    if (!selectedSourceId.value && enabledSources.value.length > 0) {
+      selectedSourceId.value = enabledSources.value[0].id
+    }
+  }
+)
+
+onMounted(() => {
+  if (enabledSources.value.length > 0) {
+    selectedSourceId.value = enabledSources.value[0].id
+  }
+  loadData(true)
+})
+</script>
+
+<template>
+  <div class="relative h-full overflow-y-auto px-7 py-5 space-y-5 bg-surface-bg">
+    <!-- B站追番同款扁平多行标签筛选区（无厚重卡片边框与下拉框） -->
+    <section v-if="browseMode === 'douban'" class="space-y-2.5 text-[13px]">
+      <!-- 第 1 行：排序 + 右侧“更多筛选”折叠开关 -->
+      <div class="flex items-center justify-between gap-4">
+        <div class="flex flex-wrap items-center gap-1.5">
+          <button
+            v-for="s in sorts"
+            :key="s.id"
+            type="button"
+            class="px-3 py-1 rounded-md transition cursor-pointer"
+            :class="
+              selectedSort === s.id
+                ? 'bg-brand-soft text-brand font-medium'
+                : 'text-ink-muted hover:text-ink'
+            "
+            @click="
+              selectedSort = s.id;
+              loadData(true)
+            "
+          >
+            {{ s.label }}
+          </button>
+        </div>
+
+        <button
+          type="button"
+          class="inline-flex items-center gap-1 px-3 py-1 rounded-md border border-surface-border text-xs text-ink-muted hover:text-ink hover:border-brand/40 transition shrink-0 cursor-pointer"
+          @click="showMoreFilters = !showMoreFilters"
+        >
+          <span>更多筛选</span>
+          <ChevronUp v-if="showMoreFilters" class="w-3.5 h-3.5" />
+          <ChevronDown v-else class="w-3.5 h-3.5" />
+        </button>
+      </div>
+
+      <!-- 第 2 行：快捷频道榜单 -->
+      <div class="flex flex-wrap items-center gap-1.5">
+        <button
+          v-for="tag in currentQuickTags"
+          :key="tag"
+          type="button"
+          class="px-3 py-1 rounded-md transition cursor-pointer"
+          :class="
+            selectedTag === tag
+              ? 'bg-brand-soft text-brand font-medium'
+              : 'text-ink-muted hover:text-ink'
+          "
+          @click="
+            selectedTag = tag;
+            loadData(true)
+          "
+        >
+          {{ tag }}
+        </button>
+      </div>
+
+      <!-- 第 3 行：地区 -->
+      <div class="flex flex-wrap items-center gap-1.5">
+        <button
+          v-for="r in regions"
+          :key="r"
+          type="button"
+          class="px-3 py-1 rounded-md transition cursor-pointer"
+          :class="
+            selectedRegion === r
+              ? 'bg-brand-soft text-brand font-medium'
+              : 'text-ink-muted hover:text-ink'
+          "
+          @click="
+            selectedRegion = r;
+            loadData(true)
+          "
+        >
+          {{ r === '全部' ? '全部地区' : r }}
+        </button>
+      </div>
+
+      <!-- 折叠展开：风格与年份 -->
+      <template v-if="showMoreFilters">
+        <div class="flex flex-wrap items-center gap-1.5">
+          <button
+            v-for="g in genres"
+            :key="g"
+            type="button"
+            class="px-3 py-1 rounded-md transition cursor-pointer"
+            :class="
+              selectedGenre === g
+                ? 'bg-brand-soft text-brand font-medium'
+                : 'text-ink-muted hover:text-ink'
+            "
+            @click="
+              selectedGenre = g;
+              loadData(true)
+            "
+          >
+            {{ g === '全部' ? '全部风格' : g }}
+          </button>
+        </div>
+
+        <div class="flex flex-wrap items-center gap-1.5">
+          <button
+            v-for="y in years"
+            :key="y"
+            type="button"
+            class="px-3 py-1 rounded-md transition cursor-pointer"
+            :class="
+              selectedYear === y
+                ? 'bg-brand-soft text-brand font-medium'
+                : 'text-ink-muted hover:text-ink'
+            "
+            @click="
+              selectedYear = y;
+              loadData(true)
+            "
+          >
+            {{ y === '全部' ? '全部年份' : y === '2010,2019' ? '2010-2019' : y }}
+          </button>
+        </div>
+      </template>
+    </section>
+
+    <!-- 源站直览扁平筛选区 -->
+    <section v-else class="space-y-2.5 text-[13px]">
+      <div class="flex flex-wrap items-center gap-1.5">
+        <span class="text-xs text-ink-faint mr-1">采集源</span>
+        <button
+          v-for="src in enabledSources"
+          :key="src.id"
+          type="button"
+          class="px-3 py-1 rounded-md transition cursor-pointer"
+          :class="
+            selectedSourceId === src.id
+              ? 'bg-brand-soft text-brand font-medium'
+              : 'text-ink-muted hover:text-ink'
+          "
+          @click="
+            selectedSourceId = src.id;
+            selectedTypeId = 'all';
+            sourceCategories = [];
+            loadData(true)
+          "
+        >
+          {{ src.name }}
+        </button>
+      </div>
+
+      <div v-if="sourceCategories.length > 0" class="flex flex-wrap items-center gap-1.5">
+        <button
+          type="button"
+          class="px-3 py-1 rounded-md transition cursor-pointer"
+          :class="
+            selectedTypeId === 'all'
+              ? 'bg-brand-soft text-brand font-medium'
+              : 'text-ink-muted hover:text-ink'
+          "
+          @click="
+            selectedTypeId = 'all';
+            loadData(true)
+          "
+        >
+          全部分类
+        </button>
+        <button
+          v-for="cat in sourceCategories"
+          :key="cat.id"
+          type="button"
+          class="px-3 py-1 rounded-md transition cursor-pointer"
+          :class="
+            selectedTypeId === cat.id
+              ? 'bg-brand-soft text-brand font-medium'
+              : 'text-ink-muted hover:text-ink'
+          "
+          @click="
+            selectedTypeId = cat.id;
+            loadData(true)
+          "
+        >
+          {{ cat.name }}
+        </button>
+      </div>
+    </section>
+
+    <!-- 轻量化单行“继续观看”条 -->
+    <div
+      v-if="latestHistory.length > 0"
+      class="flex items-center gap-2.5 overflow-x-auto pb-1 border-t border-surface-border/70 pt-3"
+    >
+      <span class="inline-flex items-center gap-1.5 text-xs font-semibold text-ink-muted shrink-0">
+        <Clock class="w-3.5 h-3.5 text-brand" />
+        继续观看
+      </span>
+      <button
+        v-for="h in latestHistory"
+        :key="h.key"
+        type="button"
+        class="flex items-center gap-2 px-3 py-1.5 rounded-lg bg-surface-panel hover:bg-surface-subtle transition shrink-0 max-w-[240px] cursor-pointer"
+        @click="resumeHistory(h)"
+      >
+        <span class="text-xs font-medium text-ink truncate">{{ h.title }}</span>
+        <span class="text-[11px] text-ink-faint shrink-0">
+          {{ h.episodeName }} · {{ Math.floor(h.positionSec / 60) }}:{{ String(Math.floor(h.positionSec % 60)).padStart(2, '0') }}
+        </span>
+        <ChevronRight class="w-3 h-3 text-ink-faint shrink-0" />
+      </button>
+    </div>
+
+    <!-- 异常提示 -->
+    <div
+      v-if="warning"
+      class="flex items-center justify-between gap-3 rounded-xl bg-amber-500/10 border border-amber-500/25 px-4 py-2.5 text-xs text-amber-800 dark:text-amber-200"
+    >
+      <div class="flex items-center gap-2">
+        <AlertCircle class="w-4 h-4 shrink-0 text-amber-500" />
+        <span>{{ warning }}</span>
+      </div>
+      <button
+        v-if="browseMode === 'douban'"
+        type="button"
+        class="px-3 py-1 rounded-md bg-amber-500/20 hover:bg-amber-500/30 shrink-0 transition"
+        @click="appStore.setDiscoverTab('source')"
+      >
+        切到源站直览
+      </button>
+    </div>
+
+    <!-- 骨架屏 -->
+    <div
+      v-if="loading"
+      class="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-x-4 gap-y-6"
+    >
+      <div v-for="n in 12" :key="n" class="animate-pulse">
+        <div class="aspect-[3/4] rounded-xl bg-surface-subtle" />
+        <div class="pt-2.5 space-y-1.5">
+          <div class="h-3.5 bg-surface-subtle rounded w-4/5" />
+          <div class="h-2.5 bg-surface-subtle/70 rounded w-1/2" />
+        </div>
+      </div>
+    </div>
+
+    <!-- 高密度海报网格 -->
+    <div
+      v-else-if="items.length > 0"
+      class="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-x-4 gap-y-6"
+    >
+      <MediaCard
+        v-for="it in items"
+        :key="it.id"
+        :item="it"
+        @select="openDetail"
+        @play="quickPlay"
+      />
+    </div>
+
+    <div v-else class="py-20 text-center text-sm text-ink-muted">
+      暂无匹配影片，可切换筛选条件或使用右上角搜索框全网搜片
+    </div>
+
+    <!-- 加载更多 -->
+    <div v-if="!loading && items.length > 0 && hasMore" class="flex justify-center pt-2 pb-8">
+      <button
+        type="button"
+        :disabled="loadingMore"
+        class="inline-flex items-center gap-2 px-6 py-2 rounded-lg bg-surface-panel hover:bg-surface-subtle border border-surface-border text-xs font-medium text-ink transition disabled:opacity-50 cursor-pointer"
+        @click="loadData(false)"
+      >
+        <Loader2 v-if="loadingMore" class="w-3.5 h-3.5 animate-spin text-brand" />
+        <span>{{ loadingMore ? '正在加载更多...' : '加载更多影片' }}</span>
+      </button>
+    </div>
+
+    <!-- B站同款右下角悬浮刷新按钮 -->
+    <button
+      type="button"
+      title="刷新列表"
+      class="fixed bottom-6 right-6 z-30 w-10 h-10 rounded-xl bg-surface-bg border border-surface-border shadow-elevated flex items-center justify-center text-ink-muted hover:text-brand hover:border-brand/50 transition cursor-pointer"
+      @click="loadData(true)"
+    >
+      <RefreshCw class="w-4 h-4" :class="{ 'animate-spin text-brand': loading }" />
+    </button>
+  </div>
+</template>

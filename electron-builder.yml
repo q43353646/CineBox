@@ -1,0 +1,60 @@
+appId: com.q43353646.cinebox
+productName: CineBox
+copyright: Copyright © 2026 q43353646
+directories:
+  buildResources: resources
+  output: dist
+files:
+  - '!**/.vscode/*'
+  - '!src/*'
+  - '!electron.vite.config.{js,ts,mjs,cjs}'
+  - '!{.eslintignore,.eslintrc.cjs,.prettierignore,.prettierrc.yaml,dev-app-update.yml,CHANGELOG.md,README.md}'
+  - '!{tsconfig.json,tsconfig.node.json,tsconfig.web.json,vitest.config.ts}'
+  - '!tests/*'
+  - '!scripts/*'
+  - 'out/**'
+  - 'resources/default-sources.json'
+  - 'resources/default-web-rules.json'
+  - 'resources/icon.png'
+  - 'resources/icon.ico'
+asarUnpack:
+  - resources/**
+extraResources:
+  - from: resources/default-sources.json
+    to: default-sources.json
+  - from: resources/default-web-rules.json
+    to: default-web-rules.json
+  - from: resources/icon.png
+    to: icon.png
+afterPack: scripts/after-pack.cjs
+win:
+  executableName: CineBox
+  icon: resources/icon.ico
+  target:
+    - target: nsis
+      arch:
+        - x64
+    - target: portable
+      arch:
+        - x64
+nsis:
+  artifactName: ${productName}-Setup-${version}.${ext}
+  shortcutName: ${productName}
+  uninstallDisplayName: ${productName}
+  installerIcon: resources/icon.ico
+  uninstallerIcon: resources/icon.ico
+  installerHeaderIcon: resources/icon.ico
+  oneClick: false
+  allowToChangeInstallationDirectory: true
+  createDesktopShortcut: always
+  createStartMenuShortcut: true
+  deleteAppDataOnUninstall: false
+portable:
+  artifactName: ${productName}-Portable-${version}.${ext}
+publish:
+  provider: github
+  owner: q43353646
+  repo: CineBox
+  releaseType: release
+electronDownload:
+  mirror: https://npmmirror.com/mirrors/electron/

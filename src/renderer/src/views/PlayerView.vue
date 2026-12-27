@@ -1,0 +1,1744 @@
+<script setup lang="ts">
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { useRouter } from 'vue-router'
+import Artplayer from 'artplayer'
+import artplayerPluginDanmuku, {
+  type Danmu,
+  type Result as DanmukuPluginResult
+} from 'artplayer-plugin-danmuku'
+import Hls from 'hls.js'
+import {
+  ArrowLeft,
+  Bookmark,
+  BookmarkCheck,
+  ExternalLink,
+  FastForward,
+  FileUp,
+  Gauge,
+  Globe,
+  Info,
+  Link2,
+  ListVideo,
+  Loader2,
+  MessageSquare,
+  MonitorPlay,
+  RefreshCw,
+  Search,
+  Send,
+  ShieldCheck,
+  Sparkles,
+  Zap
+} from 'lucide-vue-next'
+import type {
+  DanmakuCandidate,
+  DanmakuChannelBrief,
+  DanmakuItem,
+  SkipConfig,
+  SourceLine
+} from '@shared/types'
+import { useAppStore } from '../stores/appStore'
+import { usePlayerStore } from '../stores/playerStore'
+import { convertChinese } from '@shared/zhConvert'
+
+const router = useRouter()
+const appStore = useAppStore()
+const playerStore = usePlayerStore()
+
+const playerContainer = ref<HTMLDivElement | null>(null)
+const rightTab = ref<'episodes' | 'danmaku' | 'info'>('episodes')
+
+// 线路与选集状态
+const resolvingLines = ref(false)
+const backgroundResolving = ref(false)
+const autoSwitchingText = ref('')
+const sniffingStream = ref(false)
+const activeLineIdx = ref(0)
+const activeEpIdx = ref(0)
+const adFilterOn = ref(true)
+const adStats = ref<{ removedSegments: number; removedDurationSec: number } | null>(null)
+const playError = ref('')
+const skipConfig = ref<SkipConfig>({ introSec: 0, outroSec: 0 })
+
+// 倍速与双层智能清晰度状态
+const speedOptions = [0.5, 0.75, 1, 1.25, 1.5, 2, 3]
+const currentSpeed = ref(1)
+const detectedResolution = ref('检测中')
+const hlsLevels = ref<Array<{ index: number; label: string; height: number }>>([])
+const activeHlsLevel = ref(-1) // -1 表示自动
+
+// 快捷操控 OSD 提示（点按 ±15s / 长按右方向键 2.0x 临时加速）
+const osdText = ref('')
+const isLongPressBoosting = ref(false)
+let osdTimer: ReturnType<typeof setTimeout> | null = null
+let rightKeyDownAt = 0
+let rightHoldTimer: ReturnType<typeof setTimeout> | null = null
+let speedBeforeBoost = 1
+
+// 弹幕状态
+const danmakuLoading = ref(false)
+const danmakuVisible = ref(true)
+const danmakuProviderLabel = ref('待加载')
+const danmakuMatchedTitle = ref('')
+const activeDanmakuCandidateId = ref('')
+const rawDanmaku = ref<DanmakuItem[]>([])
+const localDanmaku = ref<DanmakuItem[]>([])
+const danmakuChannels = ref<DanmakuChannelBrief[]>([])
+const danmakuCandidates = ref<DanmakuCandidate[]>([])
+const danmakuOffsetSec = ref(0)
+const danmakuOpacity = ref(0.85)
+const danmakuFontSize = ref(22)
+const danmakuSearchInput = ref('')
+const officialUrlInput = ref('')
+const sendText = ref('')
+const sendColor = ref('#ffffff')
+const sendMode = ref<0 | 1 | 2>(0)
+
+let art: Artplayer | null = null
+let hls: Hls | null = null
+let danmukuPlugin: DanmukuPluginResult | null = null
+let historyTimer: ReturnType<typeof setInterval> | null = null
+let pendingSeekSec = 0
+let skipIntroAppliedForCurrentEp = false
+let skipOutroTriggered = false
+let failedLineIndices = new Set<number>()
+let currentResolvedRawUrl = ''
+let userManuallySwitchedLine = false
+let activeStreamRequestId = ''
+let activeDanmakuRequestId = ''
+let unsubscribeLinesChunk: (() => void) | null = null
+let unsubscribeDanmakuStream: (() => void) | null = null
+
+const session = computed(() => playerStore.session)
+const lines = computed<SourceLine[]>(() => session.value?.lines || [])
+const currentLine = computed<SourceLine | null>(() => lines.value[activeLineIdx.value] || null)
+const episodes = computed(() => currentLine.value?.episodes || [])
+const currentEpisode = computed(() => episodes.value[activeEpIdx.value] || null)
+const isFavorited = computed(() => (session.value ? appStore.isFavorited(session.value.key) : false))
+const totalDanmakuCount = computed(() => rawDanmaku.value.length + localDanmaku.value.length)
+
+function formatResolutionLabel(height: number): string {
+  if (height >= 2000) return '4K 超清'
+  if (height >= 1400) return '2K 高清'
+  if (height >= 1000) return '1080P 蓝光'
+  if (height >= 680) return '720P 高清'
+  if (height >= 440) return '480P 标清'
+  return height > 0 ? `${height}P` : '原画'
+}
+
+function showOsd(text: string, ms = 1200) {
+  osdText.value = text
+  if (osdTimer) clearTimeout(osdTimer)
+  osdTimer = setTimeout(() => {
+    if (!isLongPressBoosting.value) {
+      osdText.value = ''
+    }
+  }, ms)
+}
+
+function currentEpisodeStorageKey(): string {
+  if (!session.value) return ''
+  return `${session.value.key}::ep${activeEpIdx.value + 1}`
+}
+
+function applyDanmakuCssVars() {
+  const s = appStore.settings
+  const root = document.documentElement
+  const weight = s?.danmakuFontWeight ?? 600
+  const lineHeight = s?.danmakuLineHeight ?? 1.4
+  const strokeOn = s?.danmakuStroke ?? true
+  const w = s?.danmakuStrokeWidth ?? 1.5
+  root.style.setProperty('--cb-dm-weight', String(weight))
+  root.style.setProperty('--cb-dm-line-height', String(lineHeight))
+  root.style.setProperty(
+    '--cb-dm-stroke',
+    strokeOn
+      ? `0 ${w}px ${w * 1.6}px rgba(0,0,0,0.92), 0 0 ${w}px rgba(0,0,0,0.92)`
+      : 'none'
+  )
+}
+
+function buildFilteredArtDanmu(): Danmu[] {
+  const s = appStore.settings
+  const blockWords = (s?.danmakuBlockWords || []).map((w) => w.toLowerCase())
+  const showScroll = s?.danmakuShowScroll ?? true
+  const showTop = s?.danmakuShowTop ?? true
+  const showBottom = s?.danmakuShowBottom ?? true
+  const colorOn = s?.danmakuColorEnabled ?? true
+  const convertMode = s?.danmakuConvertMode || 'none'
+  const dedup = s?.danmakuDedup ?? true
+  const combined = [...rawDanmaku.value, ...localDanmaku.value]
+  const offset = danmakuOffsetSec.value
+
+  const lastSeenAt = new Map<string, number>()
+  const out: Danmu[] = []
+  for (const d of combined) {
+    if (d.source !== 'local') {
+      if (d.mode === 0 && !showScroll) continue
+      if (d.mode === 1 && !showTop) continue
+      if (d.mode === 2 && !showBottom) continue
+    }
+    const text = convertChinese(d.text, convertMode)
+    if (blockWords.length > 0) {
+      const lower = text.toLowerCase()
+      if (blockWords.some((bw) => bw && lower.includes(bw))) continue
+    }
+    const shifted = Math.max(0, d.time + offset)
+    if (dedup && d.source !== 'local') {
+      const key = text.trim().toLowerCase()
+      const prevTime = lastSeenAt.get(key)
+      if (prevTime !== undefined && Math.abs(shifted - prevTime) < 6) continue
+      lastSeenAt.set(key, shifted)
+    }
+    out.push({
+      text,
+      time: shifted,
+      mode: d.mode,
+      color: colorOn ? d.color || '#ffffff' : '#ffffff',
+      border: d.source === 'local'
+    })
+  }
+  return out
+}
+
+async function applyDanmakuToPlayer() {
+  applyDanmakuCssVars()
+  if (!danmukuPlugin) return
+  const s = appStore.settings
+  const areaPct = Math.max(25, Math.min(100, s?.danmakuAreaPercent ?? 80))
+  const marginBottom = `${100 - areaPct}%` as `${number}%`
+  const list = buildFilteredArtDanmu()
+  danmukuPlugin.config({
+    danmuku: list,
+    opacity: danmakuOpacity.value,
+    fontSize: danmakuFontSize.value,
+    speed: s?.danmakuDurationSec || s?.danmakuSpeed || 8,
+    margin: [10, marginBottom],
+    antiOverlap: !(s?.danmakuMassiveMode ?? false),
+    synchronousPlayback: s?.danmakuFollowSpeed ?? true,
+    visible: danmakuVisible.value,
+    heatmap: true,
+    emitter: false
+  })
+  await danmukuPlugin.load(list)
+  if (danmakuVisible.value) danmukuPlugin.show()
+  else danmukuPlugin.hide()
+}
+
+function toggleDanmakuVisible() {
+  danmakuVisible.value = !danmakuVisible.value
+  if (danmukuPlugin) {
+    if (danmakuVisible.value) danmukuPlugin.show()
+    else danmukuPlugin.hide()
+  }
+  appStore.updateSettings({ danmakuEnabled: danmakuVisible.value })
+}
+
+function adjustDanmakuOffset(delta: number) {
+  danmakuOffsetSec.value = Math.max(-60, Math.min(60, Math.round((danmakuOffsetSec.value + delta) * 10) / 10))
+  applyDanmakuToPlayer()
+}
+
+function resetDanmakuOffset() {
+  danmakuOffsetSec.value = 0
+  applyDanmakuToPlayer()
+}
+
+async function loadDanmakuForCurrentEpisode() {
+  if (!session.value || !currentEpisode.value) return
+  if (unsubscribeDanmakuStream) {
+    unsubscribeDanmakuStream()
+    unsubscribeDanmakuStream = null
+  }
+
+  danmakuLoading.value = true
+  danmakuProviderLabel.value = '全通道并行匹配中...'
+  danmakuChannels.value = []
+  activeDanmakuCandidateId.value = ''
+
+  const reqId = `dm_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`
+  activeDanmakuRequestId = reqId
+
+  try {
+    localDanmaku.value = await window.cinebox.getLocalDanmaku(currentEpisodeStorageKey())
+  } catch {
+    localDanmaku.value = []
+  }
+
+  unsubscribeDanmakuStream = window.cinebox.onDanmakuStreamUpdate(async (ev) => {
+    if (ev.requestId !== activeDanmakuRequestId) return
+    if (ev.channels && ev.channels.length > 0) {
+      danmakuChannels.value = ev.channels
+    }
+    if (ev.activeResult) {
+      rawDanmaku.value = ev.activeResult.items
+      danmakuProviderLabel.value = ev.activeResult.providerName
+      danmakuMatchedTitle.value = `${ev.activeResult.matchedTitle} · 第${ev.activeResult.episodeNumber}集`
+      if (ev.activeResult.candidates.length > 0) {
+        danmakuCandidates.value = ev.activeResult.candidates
+      }
+      const matchedBrief = ev.channels.find(
+        (c) =>
+          c.candidate.provider === ev.activeResult?.provider &&
+          c.candidate.title === ev.activeResult?.matchedTitle
+      )
+      if (matchedBrief) {
+        activeDanmakuCandidateId.value = matchedBrief.candidate.id
+      }
+      await applyDanmakuToPlayer()
+      if (ev.upgraded) {
+        appStore.showToast(
+          `已自动切换至弹幕最多的通道：${ev.activeResult.providerName}（${ev.activeResult.items.length} 条）`,
+          'success'
+        )
+      }
+    }
+    if (ev.done) {
+      danmakuLoading.value = false
+    }
+  })
+
+  window.cinebox
+    .fetchDanmakuStream({
+      requestId: reqId,
+      title: session.value.title,
+      episode: activeEpIdx.value,
+      episodeName: currentEpisode.value.name
+    })
+    .catch(() => {
+      if (activeDanmakuRequestId === reqId) {
+        danmakuProviderLabel.value = '弹幕加载失败'
+        danmakuLoading.value = false
+      }
+    })
+}
+
+async function manualSearchDanmaku() {
+  const kw = danmakuSearchInput.value.trim()
+  if (!kw) return
+  danmakuLoading.value = true
+  try {
+    danmakuCandidates.value = await window.cinebox.searchDanmakuCandidates(kw)
+    if (danmakuCandidates.value.length === 0) {
+      appStore.showToast('未搜到匹配弹幕剧目，可尝试粘贴官网链接', 'error')
+    } else {
+      appStore.showToast(`找到 ${danmakuCandidates.value.length} 个候选弹幕源，点击即可加载`, 'success')
+    }
+  } finally {
+    danmakuLoading.value = false
+  }
+}
+
+async function selectDanmakuCandidate(cand: DanmakuCandidate) {
+  danmakuLoading.value = true
+  try {
+    const res = await window.cinebox.fetchDanmakuByCandidate({
+      candidate: cand,
+      episode: activeEpIdx.value + 1
+    })
+    rawDanmaku.value = res.items
+    danmakuProviderLabel.value = res.providerName
+    danmakuMatchedTitle.value = `${res.matchedTitle} · 第${res.episodeNumber}集`
+    activeDanmakuCandidateId.value = cand.id
+    await applyDanmakuToPlayer()
+    appStore.showToast(`已切换弹幕源：${cand.providerName}（${res.items.length} 条）`, 'success')
+  } finally {
+    danmakuLoading.value = false
+  }
+}
+
+async function loadDanmakuFromOfficialUrl() {
+  const u = officialUrlInput.value.trim()
+  if (!/^https?:\/\//i.test(u)) {
+    appStore.showToast('请粘贴腾讯、爱奇艺或 B站 的剧集播放页完整链接', 'error')
+    return
+  }
+  danmakuLoading.value = true
+  try {
+    const res = await window.cinebox.fetchDanmakuByUrl(u)
+    if (res.items.length > 0) {
+      rawDanmaku.value = res.items
+      danmakuProviderLabel.value = res.providerName
+      danmakuMatchedTitle.value = res.matchedTitle
+      await applyDanmakuToPlayer()
+      appStore.showToast(`通过官网链接抓取到 ${res.items.length} 条弹幕`, 'success')
+    } else {
+      appStore.showToast('未能从该链接提取到弹幕，请确认链接包含单集 ID', 'error')
+    }
+  } finally {
+    danmakuLoading.value = false
+  }
+}
+
+async function importLocalXmlDanmaku() {
+  const res = await window.cinebox.importDanmakuXmlFile()
+  if (!res) return
+  rawDanmaku.value = res.items
+  danmakuProviderLabel.value = `本地 XML (${res.fileName})`
+  danmakuMatchedTitle.value = res.fileName
+  await applyDanmakuToPlayer()
+  appStore.showToast(`已导入 ${res.items.length} 条本地 XML 弹幕`, 'success')
+}
+
+async function emitLocalDanmaku() {
+  const txt = sendText.value.trim()
+  if (!txt || !art) return
+  const curTime = Math.max(0, Math.round(art.currentTime * 10) / 10)
+  const item: DanmakuItem = {
+    time: curTime,
+    text: txt,
+    mode: sendMode.value,
+    color: sendColor.value,
+    source: 'local'
+  }
+  if (danmukuPlugin) {
+    danmukuPlugin.emit({
+      text: txt,
+      color: sendColor.value,
+      mode: sendMode.value,
+      border: true
+    })
+  }
+  localDanmaku.value = await window.cinebox.addLocalDanmaku({
+    episodeKey: currentEpisodeStorageKey(),
+    item
+  })
+  sendText.value = ''
+}
+
+// ---- 倍速控制 ----
+function setPlaybackSpeed(rate: number, persist = true) {
+  currentSpeed.value = rate
+  if (art) {
+    art.playbackRate = rate
+  }
+  syncArtControlLabels()
+  showOsd(`倍速 ${rate}x`)
+  if (persist) {
+    appStore.updateSettings({ defaultSpeed: rate })
+  }
+}
+
+// ---- 双层智能清晰度控制 ----
+function selectHlsLevel(levelIndex: number) {
+  activeHlsLevel.value = levelIndex
+  if (hls) {
+    hls.currentLevel = levelIndex
+    const found = hlsLevels.value.find((l) => l.index === levelIndex)
+    detectedResolution.value = levelIndex === -1 ? '自动画质' : found?.label || '原画'
+    syncArtControlLabels()
+    showOsd(`清晰度：${detectedResolution.value}`)
+  }
+}
+
+function buildQualitySelector() {
+  const items: Array<{ html: string; default?: boolean; kind: 'hls' | 'line'; value: number }> = []
+  if (hlsLevels.value.length > 1) {
+    items.push({
+      html: '自动适应画质',
+      default: activeHlsLevel.value === -1,
+      kind: 'hls',
+      value: -1
+    })
+    for (const lvl of hlsLevels.value) {
+      items.push({
+        html: `${lvl.label}（流内切换）`,
+        default: activeHlsLevel.value === lvl.index,
+        kind: 'hls',
+        value: lvl.index
+      })
+    }
+  }
+  lines.value.forEach((line, idx) => {
+    const q = idx === activeLineIdx.value ? detectedResolution.value : line.qualityLabel || '高清'
+    items.push({
+      html: `${line.sourceName} · ${q}`,
+      default: hlsLevels.value.length <= 1 && idx === activeLineIdx.value,
+      kind: 'line',
+      value: idx
+    })
+  })
+  return items
+}
+
+function buildSpeedSelector() {
+  return [...speedOptions].reverse().map((rate) => ({
+    html: rate === 1 ? '1.0x 正常' : `${rate}x`,
+    default: currentSpeed.value === rate,
+    rate
+  }))
+}
+
+function syncArtControlLabels() {
+  if (!art) return
+  try {
+    art.controls.update({
+      name: 'cinebox-quality',
+      position: 'right',
+      index: 12,
+      html: detectedResolution.value || '清晰度',
+      tooltip: '切换清晰度 / 高清线路',
+      style: {
+        padding: '0 9px',
+        fontSize: '12px',
+        fontWeight: '600',
+        cursor: 'pointer'
+      },
+      selector: buildQualitySelector(),
+      onSelect: (item: { kind?: 'hls' | 'line'; value?: number }) => {
+        if (item.kind === 'hls' && item.value !== undefined) {
+          selectHlsLevel(item.value)
+        } else if (item.kind === 'line' && item.value !== undefined) {
+          if (item.value !== activeLineIdx.value) {
+            switchLine(item.value)
+          }
+        }
+        return detectedResolution.value || '清晰度'
+      }
+    })
+    art.controls.update({
+      name: 'cinebox-speed',
+      position: 'right',
+      index: 13,
+      html: currentSpeed.value === 1 ? '倍速' : `${currentSpeed.value}x`,
+      tooltip: '倍速播放',
+      style: {
+        padding: '0 9px',
+        fontSize: '12px',
+        fontWeight: '600',
+        cursor: 'pointer'
+      },
+      selector: buildSpeedSelector(),
+      onSelect: (item: { rate?: number }) => {
+        if (item.rate) setPlaybackSpeed(item.rate)
+        return currentSpeed.value === 1 ? '倍速' : `${currentSpeed.value}x`
+      }
+    })
+  } catch {
+    // ignore if player is destroying
+  }
+}
+
+function destroyPlayer() {
+  if (historyTimer) {
+    clearInterval(historyTimer)
+    historyTimer = null
+  }
+  if (hls) {
+    hls.destroy()
+    hls = null
+  }
+  if (art) {
+    art.destroy(false)
+    art = null
+  }
+  danmukuPlugin = null
+}
+
+async function saveCurrentProgress() {
+  if (!session.value || !currentLine.value || !currentEpisode.value || !art) return
+  const pos = art.currentTime || 0
+  const dur = art.duration || 0
+  if (pos < 2 && dur <= 0) return
+
+  await appStore.upsertHistory({
+    key: session.value.key,
+    title: session.value.title,
+    poster: session.value.poster,
+    year: session.value.year,
+    typeName: session.value.typeName,
+    sourceId: currentLine.value.sourceId,
+    sourceName: currentLine.value.sourceName,
+    vodId: currentLine.value.vodId,
+    episodeIndex: activeEpIdx.value,
+    episodeName: currentEpisode.value.name,
+    positionSec: Math.floor(pos),
+    durationSec: Math.floor(dur),
+    updatedAt: Date.now(),
+    doubanId: session.value.doubanId
+  })
+}
+
+async function initPlayerForCurrentEpisode(seekSec = 0) {
+  if (!currentEpisode.value || !currentLine.value || !playerContainer.value) return
+  playError.value = ''
+  adStats.value = null
+  hlsLevels.value = []
+  activeHlsLevel.value = -1
+  detectedResolution.value = currentLine.value.qualityLabel || '原画'
+  pendingSeekSec = seekSec
+  skipIntroAppliedForCurrentEp = false
+  skipOutroTriggered = false
+
+  destroyPlayer()
+  await nextTick()
+
+  const ep = currentEpisode.value
+  const line = currentLine.value
+  const needsSniff = Boolean(ep.needsSniff || line.needsSniff)
+  let playableUrl = ''
+  let isHls = false
+
+  try {
+    if (needsSniff) sniffingStream.value = true
+    const resolved = await window.cinebox.getPlayableUrl({
+      url: ep.url,
+      adFilter: adFilterOn.value,
+      referer: ep.referer || line.referer,
+      needsSniff,
+      requiresProxy: Boolean(line.requiresProxy)
+    })
+    playableUrl = resolved.playableUrl
+    currentResolvedRawUrl = resolved.resolvedRawUrl
+    isHls = resolved.isHls
+  } catch (err) {
+    sniffingStream.value = false
+    handleFatalPlaybackError((err as Error).message || '网页流嗅探失败')
+    return
+  } finally {
+    sniffingStream.value = false
+  }
+
+  applyDanmakuCssVars()
+  const areaPct = Math.max(25, Math.min(100, appStore.settings?.danmakuAreaPercent ?? 80))
+  const pluginInstance = artplayerPluginDanmuku({
+    danmuku: buildFilteredArtDanmu(),
+    speed: appStore.settings?.danmakuDurationSec || appStore.settings?.danmakuSpeed || 8,
+    opacity: danmakuOpacity.value,
+    fontSize: danmakuFontSize.value,
+    margin: [10, `${100 - areaPct}%` as `${number}%`],
+    antiOverlap: !(appStore.settings?.danmakuMassiveMode ?? false),
+    synchronousPlayback: appStore.settings?.danmakuFollowSpeed ?? true,
+    visible: danmakuVisible.value,
+    heatmap: true,
+    emitter: false
+  })
+
+  art = new Artplayer({
+    container: playerContainer.value,
+    url: playableUrl,
+    type: isHls ? 'm3u8' : '',
+    volume: 0.85,
+    autoplay: true,
+    pip: true,
+    autoSize: false,
+    autoMini: false,
+    screenshot: true,
+    setting: true,
+    playbackRate: true,
+    aspectRatio: true,
+    fullscreen: true,
+    fullscreenWeb: true,
+    miniProgressBar: true,
+    mutex: true,
+    backdrop: true,
+    playsInline: true,
+    hotkey: false,
+    theme: '#16a34a',
+    lang: 'zh-cn',
+    plugins: [pluginInstance],
+    controls: [
+      {
+        name: 'cinebox-quality',
+        position: 'right',
+        index: 12,
+        html: detectedResolution.value || '清晰度',
+        tooltip: '切换清晰度 / 高清线路',
+        style: {
+          padding: '0 9px',
+          fontSize: '12px',
+          fontWeight: '600',
+          cursor: 'pointer'
+        },
+        selector: buildQualitySelector(),
+        onSelect: (item: { kind?: 'hls' | 'line'; value?: number }) => {
+          if (item.kind === 'hls' && item.value !== undefined) {
+            selectHlsLevel(item.value)
+          } else if (item.kind === 'line' && item.value !== undefined) {
+            if (item.value !== activeLineIdx.value) {
+              switchLine(item.value)
+            }
+          }
+          return detectedResolution.value || '清晰度'
+        }
+      },
+      {
+        name: 'cinebox-speed',
+        position: 'right',
+        index: 13,
+        html: currentSpeed.value === 1 ? '倍速' : `${currentSpeed.value}x`,
+        tooltip: '倍速播放',
+        style: {
+          padding: '0 9px',
+          fontSize: '12px',
+          fontWeight: '600',
+          cursor: 'pointer'
+        },
+        selector: buildSpeedSelector(),
+        onSelect: (item: { rate?: number }) => {
+          if (item.rate) setPlaybackSpeed(item.rate)
+          return currentSpeed.value === 1 ? '倍速' : `${currentSpeed.value}x`
+        }
+      }
+    ],
+    customType: {
+      m3u8: (video: HTMLMediaElement, url: string) => {
+        if (Hls.isSupported()) {
+          if (hls) hls.destroy()
+          hls = new Hls({
+            enableWorker: true,
+            lowLatencyMode: false,
+            maxBufferLength: 45,
+            maxMaxBufferLength: 120,
+            fragLoadingTimeOut: 15000,
+            manifestLoadingTimeOut: 15000
+          })
+          hls.loadSource(url)
+          hls.attachMedia(video)
+          hls.on(Hls.Events.MANIFEST_PARSED, async (_ev, data) => {
+            if (data.levels && data.levels.length > 1) {
+              hlsLevels.value = data.levels
+                .map((lvl, idx) => ({
+                  index: idx,
+                  height: lvl.height || 0,
+                  label: lvl.height
+                    ? formatResolutionLabel(lvl.height)
+                    : `${Math.round((lvl.bitrate || 0) / 1000)}k`
+                }))
+                .sort((a, b) => b.height - a.height)
+            }
+            video.play().catch(() => {})
+            const st = await window.cinebox.getAdStats(currentResolvedRawUrl)
+            if (st && st.removedSegments > 0) {
+              adStats.value = {
+                removedSegments: st.removedSegments,
+                removedDurationSec: st.removedDurationSec
+              }
+            }
+          })
+          hls.on(Hls.Events.LEVEL_SWITCHED, (_ev, data) => {
+            const lvl = hls?.levels[data.level]
+            if (lvl?.height) {
+              detectedResolution.value = formatResolutionLabel(lvl.height)
+              syncArtControlLabels()
+            }
+          })
+          hls.on(Hls.Events.ERROR, (_ev, data) => {
+            if (data.fatal) {
+              handleFatalPlaybackError(`流加载失败（${data.details}）`)
+            }
+          })
+        } else if (video.canPlayType('application/vnd.apple.mpegurl')) {
+          video.src = url
+        }
+      }
+    }
+  })
+
+  danmukuPlugin = art.plugins.artplayerPluginDanmuku as unknown as DanmukuPluginResult
+
+  art.on('video:loadedmetadata', () => {
+    if (!art) return
+    const vh = art.video?.videoHeight || 0
+    if (vh > 0) {
+      detectedResolution.value = formatResolutionLabel(vh)
+      syncArtControlLabels()
+    }
+    const effectiveIntro = skipConfig.value.introSec || appStore.settings?.defaultSkipIntroSec || 0
+    if (pendingSeekSec > 3 && art.duration > pendingSeekSec + 5) {
+      art.currentTime = pendingSeekSec
+      showOsd(`已续播至 ${Math.floor(pendingSeekSec / 60)}:${String(Math.floor(pendingSeekSec % 60)).padStart(2, '0')}`)
+      pendingSeekSec = 0
+      skipIntroAppliedForCurrentEp = true
+    } else if (
+      !skipIntroAppliedForCurrentEp &&
+      effectiveIntro > 0 &&
+      art.duration > effectiveIntro + 10
+    ) {
+      art.currentTime = effectiveIntro
+      showOsd(`已跳过片头 ${effectiveIntro}s`)
+      skipIntroAppliedForCurrentEp = true
+    }
+    if (currentSpeed.value !== 1) {
+      art.playbackRate = currentSpeed.value
+    }
+    const ratio = appStore.settings?.defaultAspectRatio
+    if (ratio && ratio !== 'default') {
+      art.aspectRatio = ratio
+    }
+  })
+
+  art.on('video:ratechange', () => {
+    if (!art || isLongPressBoosting.value) return
+    currentSpeed.value = art.playbackRate || 1
+    syncArtControlLabels()
+  })
+
+  art.on('video:timeupdate', () => {
+    if (!art || skipOutroTriggered) return
+    const outro = skipConfig.value.outroSec
+    if (
+      outro > 0 &&
+      art.duration > outro + 30 &&
+      art.duration - art.currentTime <= outro &&
+      appStore.settings?.autoNextEpisode &&
+      activeEpIdx.value < episodes.value.length - 1
+    ) {
+      skipOutroTriggered = true
+      appStore.showToast('触发跳过片尾，自动进入下一集')
+      switchEpisode(activeEpIdx.value + 1)
+    }
+  })
+
+  art.on('video:ended', () => {
+    if (appStore.settings?.autoNextEpisode && activeEpIdx.value < episodes.value.length - 1) {
+      switchEpisode(activeEpIdx.value + 1)
+    }
+  })
+
+  art.on('error', () => {
+    handleFatalPlaybackError('视频解码或网络异常')
+  })
+
+  historyTimer = setInterval(() => {
+    saveCurrentProgress()
+  }, 6000)
+}
+
+function handleFatalPlaybackError(reason: string) {
+  playError.value = reason
+  failedLineIndices.add(activeLineIdx.value)
+  if (!appStore.settings?.autoSwitchOnError) return
+
+  const nextIdx = lines.value.findIndex((_, idx) => !failedLineIndices.has(idx))
+  if (nextIdx >= 0) {
+    const keepSec = art ? Math.floor(art.currentTime || pendingSeekSec) : pendingSeekSec
+    appStore.showToast(`当前线路异常，自动无缝切换至「${lines.value[nextIdx].sourceName}」`)
+    switchLine(nextIdx, keepSec, true)
+  }
+}
+
+async function switchLine(lineIndex: number, keepPositionSec?: number, isAuto = false) {
+  if (lineIndex < 0 || lineIndex >= lines.value.length) return
+  if (!isAuto) {
+    userManuallySwitchedLine = true
+  }
+  const preserveSec =
+    keepPositionSec !== undefined ? keepPositionSec : art ? Math.floor(art.currentTime || 0) : 0
+  const prevEpName = currentEpisode.value?.name || ''
+
+  activeLineIdx.value = lineIndex
+  const nextEps = lines.value[lineIndex].episodes
+  const sameNameIdx = nextEps.findIndex((e) => e.name === prevEpName)
+  if (sameNameIdx >= 0) {
+    activeEpIdx.value = sameNameIdx
+  } else {
+    activeEpIdx.value = Math.min(activeEpIdx.value, Math.max(0, nextEps.length - 1))
+  }
+
+  await initPlayerForCurrentEpisode(preserveSec)
+}
+
+async function switchEpisode(epIndex: number, seekSec = 0) {
+  if (epIndex < 0 || epIndex >= episodes.value.length) return
+  await saveCurrentProgress()
+  activeEpIdx.value = epIndex
+  await initPlayerForCurrentEpisode(seekSec)
+  loadDanmakuForCurrentEpisode()
+}
+
+async function toggleAdFilterAndReload() {
+  adFilterOn.value = !adFilterOn.value
+  const keepSec = art ? Math.floor(art.currentTime || 0) : 0
+  appStore.showToast(adFilterOn.value ? '已开启智能去广告切片，正在重连...' : '已关闭去广告切片，正在重连...')
+  await initPlayerForCurrentEpisode(keepSec)
+}
+
+async function saveSkipSettings() {
+  if (!session.value) return
+  skipConfig.value = await window.cinebox.saveSkipConfig({
+    mediaKey: session.value.key,
+    config: { ...skipConfig.value }
+  })
+  appStore.showToast(
+    `已保存跳过片头 ${skipConfig.value.introSec}s / 片尾 ${skipConfig.value.outroSec}s`,
+    'success'
+  )
+}
+
+function setCurrentTimeAsIntro() {
+  if (!art) return
+  skipConfig.value.introSec = Math.floor(art.currentTime || 0)
+  saveSkipSettings()
+}
+
+async function openInExternalPlayer() {
+  const targetUrl = currentResolvedRawUrl || currentEpisode.value?.url
+  if (!targetUrl) return
+  const res = await window.cinebox.launchExternalPlayer({
+    url: targetUrl,
+    title: `${session.value?.title} - ${currentEpisode.value?.name || ''}`
+  })
+  if (!res.ok) {
+    appStore.showToast(res.error || '拉起外部播放器失败', 'error')
+  } else {
+    appStore.showToast('已在外部播放器中打开当前视频流', 'success')
+  }
+}
+
+async function toggleFavorite() {
+  if (!session.value) return
+  await appStore.toggleFavorite({
+    key: session.value.key,
+    title: session.value.title,
+    poster: session.value.poster,
+    year: session.value.year,
+    rating: session.value.rating,
+    typeName: session.value.typeName,
+    doubanId: session.value.doubanId
+  })
+}
+
+function backToDetail() {
+  if (!session.value) {
+    router.back()
+    return
+  }
+  playerStore.openDetail({
+    id: session.value.key,
+    title: session.value.title,
+    poster: session.value.poster,
+    year: session.value.year,
+    area: session.value.area,
+    rating: session.value.rating,
+    typeName: session.value.typeName,
+    actors: session.value.actors,
+    director: session.value.director,
+    description: session.value.description,
+    doubanId: session.value.doubanId,
+    matchedLines: session.value.lines
+  })
+  router.push('/detail')
+}
+
+async function bootstrapSession() {
+  const s = session.value
+  if (!s) return
+
+  if (unsubscribeLinesChunk) {
+    unsubscribeLinesChunk()
+    unsubscribeLinesChunk = null
+  }
+
+  failedLineIndices = new Set()
+  userManuallySwitchedLine = false
+  autoSwitchingText.value = ''
+  backgroundResolving.value = false
+  adFilterOn.value = appStore.settings?.adFilterEnabled ?? true
+  currentSpeed.value = appStore.settings?.defaultSpeed || 1
+  danmakuVisible.value = appStore.settings?.danmakuEnabled ?? true
+  danmakuOpacity.value = appStore.settings?.danmakuOpacity ?? 0.85
+  danmakuFontSize.value = appStore.settings?.danmakuFontSize ?? 22
+  danmakuSearchInput.value = s.title
+  danmakuOffsetSec.value = 0
+
+  skipConfig.value = await window.cinebox.getSkipConfig(s.key)
+  const hist = appStore.history.find((h) => h.key === s.key)
+
+  const startPlaybackWithCurrentLines = async () => {
+    if (lines.value.length === 0) return
+    if (s.initialLineIndex !== undefined && s.initialLineIndex >= 0 && s.initialLineIndex < lines.value.length) {
+      activeLineIdx.value = s.initialLineIndex
+    } else {
+      const wantSourceId = s.initialSourceId || hist?.sourceId
+      const foundLineIdx = wantSourceId
+        ? lines.value.findIndex((l) => l.sourceId === wantSourceId)
+        : -1
+      activeLineIdx.value = foundLineIdx >= 0 ? foundLineIdx : 0
+    }
+
+    const wantEpIdx =
+      s.initialEpisodeIndex !== undefined && s.initialEpisodeIndex > 0
+        ? s.initialEpisodeIndex
+        : s.initialLineIndex !== undefined
+          ? s.initialEpisodeIndex ?? 0
+          : hist?.episodeIndex ?? 0
+    activeEpIdx.value = Math.min(wantEpIdx, Math.max(0, episodes.value.length - 1))
+
+    const canAutoResume = appStore.settings?.autoResume ?? true
+    const startSec =
+      s.initialPositionSec && s.initialPositionSec > 0
+        ? s.initialPositionSec
+        : canAutoResume && s.initialLineIndex === undefined && hist && hist.episodeIndex === activeEpIdx.value
+          ? hist.positionSec
+          : 0
+
+    await initPlayerForCurrentEpisode(startSec)
+    loadDanmakuForCurrentEpisode()
+  }
+
+  if (s.lines.length > 0) {
+    await startPlaybackWithCurrentLines()
+    return
+  }
+
+  // 流式竞速秒播：首个可用源到达立刻起播，后台继续聚合，全量完毕自动切换最优源并提示
+  resolvingLines.value = true
+  backgroundResolving.value = true
+  const reqId = `${Date.now()}_${Math.random().toString(36).slice(2, 7)}`
+  activeStreamRequestId = reqId
+  let playbackStarted = false
+  const lineKeyOf = (l: SourceLine) => `${l.sourceId}:${l.vodId}:${l.playFrom}`
+
+  unsubscribeLinesChunk = window.cinebox.onLinesChunk(async (ev) => {
+    if (ev.requestId !== activeStreamRequestId) return
+    if (!session.value) return
+
+    if (!ev.done) {
+      if (ev.lines.length > 0) {
+        const existing = session.value.lines
+        const seen = new Set(existing.map(lineKeyOf))
+        const fresh = ev.lines.filter((l) => !seen.has(lineKeyOf(l)))
+        if (fresh.length > 0) {
+          playerStore.setLines([...existing, ...fresh], ev.meta)
+        }
+        if (!playbackStarted && lines.value.length > 0) {
+          playbackStarted = true
+          resolvingLines.value = false
+          await startPlaybackWithCurrentLines()
+        } else if (art) {
+          syncArtControlLabels()
+        }
+      }
+      return
+    }
+
+    // 全量源加载解析完毕
+    resolvingLines.value = false
+    backgroundResolving.value = false
+    if (ev.lines.length === 0 && lines.value.length === 0) {
+      playError.value = '暂未匹配到可播放线路，可返回搜索页手动筛选'
+      return
+    }
+
+    const currentPlayingKey = currentLine.value ? lineKeyOf(currentLine.value) : ''
+    playerStore.setLines(ev.lines, ev.meta)
+
+    if (!playbackStarted) {
+      playbackStarted = true
+      await startPlaybackWithCurrentLines()
+      return
+    }
+
+    // 同步当前播放线路在重排后列表中的最新索引
+    const newCurrentIdx = lines.value.findIndex((l) => lineKeyOf(l) === currentPlayingKey)
+    if (newCurrentIdx >= 0) {
+      activeLineIdx.value = newCurrentIdx
+    }
+    syncArtControlLabels()
+
+    // 若用户未手动切源，且发现更优的排名第一线路（且集数覆盖当前集），自动继承秒数切换并提示
+    if (!userManuallySwitchedLine && ev.bestLineKey && ev.bestLineKey !== currentPlayingKey) {
+      const bestIdx = lines.value.findIndex((l) => lineKeyOf(l) === ev.bestLineKey)
+      const bestLine = bestIdx >= 0 ? lines.value[bestIdx] : null
+      if (bestLine && bestLine.episodes.length > activeEpIdx.value && !failedLineIndices.has(bestIdx)) {
+        autoSwitchingText.value = `已发现更优源「${bestLine.sourceName}」，正在切源中...`
+        showOsd(`已发现更优源「${bestLine.sourceName}」，正在切源中...`, 2800)
+        const keepSec = art ? Math.floor(art.currentTime || 0) : 0
+        await switchLine(bestIdx, keepSec, true)
+        setTimeout(() => {
+          autoSwitchingText.value = ''
+        }, 1800)
+      }
+    }
+  })
+
+  window.cinebox
+    .resolveLinesStream({
+      requestId: reqId,
+      title: s.title,
+      year: s.year,
+      typeName: s.typeName,
+      area: s.area
+    })
+    .catch(() => {
+      if (activeStreamRequestId === reqId) {
+        resolvingLines.value = false
+        backgroundResolving.value = false
+        if (!playbackStarted) {
+          playError.value = '线路解析失败，请稍后重试或返回搜索页手动筛选'
+        }
+      }
+    })
+}
+
+// ---- 键盘精准控制：自定义方向键跳转秒数 & 长按右方向键临时加速 ----
+function handleKeydown(e: KeyboardEvent) {
+  const tag = (e.target as HTMLElement)?.tagName
+  if (tag === 'INPUT' || tag === 'TEXTAREA' || !art) return
+  const stepSec = appStore.settings?.seekStepSec || 10
+  const boostRate = appStore.settings?.longPressSpeed || 2.0
+
+  if (e.code === 'Space') {
+    e.preventDefault()
+    art.toggle()
+    showOsd(art.playing ? '继续播放' : '已暂停')
+  } else if (e.code === 'ArrowLeft') {
+    e.preventDefault()
+    art.currentTime = Math.max(0, art.currentTime - stepSec)
+    showOsd(`后退 ${stepSec} 秒`)
+  } else if (e.code === 'ArrowRight') {
+    e.preventDefault()
+    if (e.repeat) return
+    rightKeyDownAt = Date.now()
+    if (rightHoldTimer) clearTimeout(rightHoldTimer)
+    rightHoldTimer = setTimeout(() => {
+      if (!art) return
+      speedBeforeBoost = currentSpeed.value
+      isLongPressBoosting.value = true
+      art.playbackRate = boostRate
+      osdText.value = `${boostRate.toFixed(1)}x 倍速播放中 >>`
+    }, 280)
+  } else if (e.code === 'ArrowUp') {
+    e.preventDefault()
+    art.volume = Math.min(1, Math.round((art.volume + 0.08) * 100) / 100)
+    showOsd(`音量 ${Math.round(art.volume * 100)}%`)
+  } else if (e.code === 'ArrowDown') {
+    e.preventDefault()
+    art.volume = Math.max(0, Math.round((art.volume - 0.08) * 100) / 100)
+    showOsd(`音量 ${Math.round(art.volume * 100)}%`)
+  } else if (e.key === 'f' || e.key === 'F') {
+    art.fullscreen = !art.fullscreen
+  }
+}
+
+function handleKeyup(e: KeyboardEvent) {
+  if (e.code !== 'ArrowRight' || !art) return
+  const stepSec = appStore.settings?.seekStepSec || 10
+  if (rightHoldTimer) {
+    clearTimeout(rightHoldTimer)
+    rightHoldTimer = null
+  }
+  if (isLongPressBoosting.value) {
+    isLongPressBoosting.value = false
+    art.playbackRate = speedBeforeBoost
+    osdText.value = ''
+  } else if (rightKeyDownAt > 0 && Date.now() - rightKeyDownAt < 280) {
+    art.currentTime = Math.min(art.duration || art.currentTime + stepSec, art.currentTime + stepSec)
+    showOsd(`快进 ${stepSec} 秒`)
+  }
+  rightKeyDownAt = 0
+}
+
+watch(
+  () => playerStore.session,
+  () => {
+    bootstrapSession()
+  }
+)
+
+onMounted(() => {
+  window.addEventListener('keydown', handleKeydown)
+  window.addEventListener('keyup', handleKeyup)
+  bootstrapSession()
+})
+
+onBeforeUnmount(async () => {
+  window.removeEventListener('keydown', handleKeydown)
+  window.removeEventListener('keyup', handleKeyup)
+  if (unsubscribeLinesChunk) {
+    unsubscribeLinesChunk()
+    unsubscribeLinesChunk = null
+  }
+  if (unsubscribeDanmakuStream) {
+    unsubscribeDanmakuStream()
+    unsubscribeDanmakuStream = null
+  }
+  if (rightHoldTimer) clearTimeout(rightHoldTimer)
+  if (osdTimer) clearTimeout(osdTimer)
+  await saveCurrentProgress()
+  destroyPlayer()
+})
+</script>
+
+<template>
+  <div v-if="!session" class="h-full flex flex-col items-center justify-center gap-3 text-ink-muted">
+    <p class="text-sm">当前没有正在播放的影片</p>
+    <button
+      class="px-5 py-2 rounded-full bg-brand hover:bg-brand-hover text-xs font-medium text-white transition"
+      @click="router.push('/')"
+    >
+      去发现页挑部好片
+    </button>
+  </div>
+
+  <div v-else class="h-full flex overflow-hidden">
+    <!-- 左侧：视频播放画布 + 底部弹幕发射/快捷倍速清晰度控制条 -->
+    <div class="flex-1 min-w-0 flex flex-col bg-black overflow-hidden">
+      <!-- 顶部影片信息条 -->
+      <div
+        class="h-11 shrink-0 px-4 flex items-center justify-between gap-3 bg-surface-panel border-b border-surface-border"
+      >
+        <div class="flex items-center gap-2.5 min-w-0">
+          <button
+            title="返回影片详情页"
+            class="p-1.5 rounded-lg text-ink-muted hover:text-ink hover:bg-surface-subtle transition"
+            @click="backToDetail"
+          >
+            <ArrowLeft class="w-4 h-4" />
+          </button>
+          <h2 class="text-sm font-bold text-ink truncate cursor-pointer hover:text-brand" @click="backToDetail">
+            {{ session.title }}
+          </h2>
+          <span
+            v-if="currentEpisode"
+            class="px-2.5 py-0.5 rounded-full bg-brand-soft text-brand-softText text-[11px] font-medium shrink-0"
+          >
+            {{ currentEpisode.name }}
+          </span>
+          <span
+            v-if="autoSwitchingText"
+            class="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-brand text-white text-[11px] font-medium shrink-0 animate-pulse"
+          >
+            <Loader2 class="w-3 h-3 animate-spin" />
+            {{ autoSwitchingText }}
+          </span>
+          <span
+            v-else-if="backgroundResolving && !resolvingLines"
+            class="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-brand-soft/80 text-brand-softText text-[11px] shrink-0"
+          >
+            <Loader2 class="w-3 h-3 animate-spin" />
+            后台优选线路中...
+          </span>
+          <span
+            v-else-if="adStats && adStats.removedSegments > 0"
+            class="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-emerald-500/15 border border-emerald-500/30 text-emerald-700 dark:text-emerald-300 text-[11px] shrink-0"
+          >
+            <ShieldCheck class="w-3 h-3" />
+            已剔除 {{ adStats.removedDurationSec }}s 广告切片
+          </span>
+        </div>
+
+        <div class="flex items-center gap-1.5 shrink-0">
+          <button
+            class="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-surface-subtle hover:bg-surface-hover text-[11px] text-ink transition"
+            @click="backToDetail"
+          >
+            <Info class="w-3.5 h-3.5" />
+            详情/吐槽
+          </button>
+
+          <button
+            class="px-2.5 py-1 rounded-full border text-[11px] transition"
+            :class="
+              adFilterOn
+                ? 'bg-brand-soft/80 border-brand/30 text-brand-softText font-medium'
+                : 'bg-surface-subtle border-surface-border text-ink-muted'
+            "
+            @click="toggleAdFilterAndReload"
+          >
+            去广告：{{ adFilterOn ? '开' : '关' }}
+          </button>
+
+          <button
+            class="inline-flex items-center gap-1 px-2.5 py-1 rounded-full border text-[11px] transition"
+            :class="
+              isFavorited
+                ? 'bg-brand text-white border-brand'
+                : 'bg-surface-subtle border-surface-border text-ink hover:border-brand'
+            "
+            @click="toggleFavorite"
+          >
+            <BookmarkCheck v-if="isFavorited" class="w-3.5 h-3.5" />
+            <Bookmark v-else class="w-3.5 h-3.5" />
+            {{ isFavorited ? '已追剧' : '收藏追剧' }}
+          </button>
+
+          <button
+            title="调用本地 PotPlayer/MPV/VLC 播放"
+            class="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-surface-subtle border border-surface-border hover:border-brand text-[11px] text-ink transition"
+            @click="openInExternalPlayer"
+          >
+            <ExternalLink class="w-3.5 h-3.5" />
+            外部播放
+          </button>
+        </div>
+      </div>
+
+      <!-- 视频画布容器（恒定深黑沉浸感，清晰度与倍速统一由 ArtPlayer 控制栏原生弹出，窗口/全屏一致） -->
+      <div class="relative flex-1 min-h-0 bg-black">
+        <div ref="playerContainer" class="w-full h-full" />
+
+        <!-- 中央顶部快捷键 / 倍速 / 自动切源 OSD 浮层 -->
+        <transition
+          enter-active-class="transition duration-150"
+          enter-from-class="opacity-0 -translate-y-2"
+          enter-to-class="opacity-100 translate-y-0"
+          leave-active-class="transition duration-150"
+          leave-from-class="opacity-100"
+          leave-to-class="opacity-0"
+        >
+          <div
+            v-if="osdText"
+            class="pointer-events-none absolute top-5 left-1/2 -translate-x-1/2 z-30 px-4 py-1.5 rounded-full bg-black/80 backdrop-blur-md border border-white/15 text-xs font-semibold text-white shadow-xl"
+          >
+            {{ osdText }}
+          </div>
+        </transition>
+
+        <!-- 聚合或嗅探加载蒙层 -->
+        <div
+          v-if="resolvingLines || sniffingStream"
+          class="absolute inset-0 z-20 flex flex-col items-center justify-center gap-3 bg-black/85 backdrop-blur-sm"
+        >
+          <Loader2 class="w-8 h-8 animate-spin text-emerald-400" />
+          <p class="text-sm text-white">
+            {{ sniffingStream ? '正在通过隐藏窗口智能嗅探网页高清视频流...' : '正在并发聚合全网高速播放线路...' }}
+          </p>
+          <p class="text-xs text-slate-400">自动接入去广告代理与多通道原生弹幕</p>
+        </div>
+
+        <!-- 无源报错提示 -->
+        <div
+          v-else-if="playError && lines.length === 0"
+          class="absolute inset-0 z-20 flex flex-col items-center justify-center gap-3 bg-black/90 p-6 text-center"
+        >
+          <p class="text-sm text-rose-300">{{ playError }}</p>
+          <button
+            class="px-4 py-2 rounded-full bg-brand hover:bg-brand-hover text-xs text-white"
+            @click="router.push({ path: '/search', query: { q: session.title } })"
+          >
+            去聚合搜索页手动筛选
+          </button>
+        </div>
+      </div>
+
+      <!-- 底部弹幕发射条 + 清晰度/倍速快捷按钮 -->
+      <div
+        class="shrink-0 bg-surface-panel border-t border-surface-border px-4 py-2.5 flex flex-wrap items-center justify-between gap-2.5"
+      >
+        <div class="flex items-center gap-2 flex-1 min-w-[260px]">
+          <button
+            class="px-3 py-1.5 rounded-full text-xs font-medium border transition shrink-0"
+            :class="
+              danmakuVisible
+                ? 'bg-brand-soft border-brand/30 text-brand-softText'
+                : 'bg-surface-subtle border-surface-border text-ink-muted'
+            "
+            @click="toggleDanmakuVisible"
+          >
+            弹幕 {{ danmakuVisible ? '开' : '关' }} ({{ totalDanmakuCount }})
+          </button>
+
+          <form class="flex items-center gap-1.5 flex-1" @submit.prevent="emitLocalDanmaku">
+            <select
+              v-model="sendMode"
+              class="h-8 px-2 rounded-xl bg-surface-subtle border border-surface-border text-[11px] text-ink focus:outline-none"
+            >
+              <option :value="0">滚动</option>
+              <option :value="1">顶部</option>
+              <option :value="2">底部</option>
+            </select>
+            <input
+              v-model="sendColor"
+              type="color"
+              class="w-7 h-7 rounded bg-transparent border-0 cursor-pointer"
+              title="弹幕颜色"
+            />
+            <input
+              v-model="sendText"
+              type="text"
+              placeholder="发一条本地弹幕..."
+              class="flex-1 h-8 px-3 rounded-full bg-surface-subtle border border-surface-border text-xs text-ink placeholder-ink-faint focus:outline-none focus:border-brand"
+            />
+            <button
+              type="submit"
+              class="h-8 px-3.5 rounded-full bg-brand hover:bg-brand-hover text-xs text-white inline-flex items-center gap-1 transition"
+            >
+              <Send class="w-3 h-3" />
+              发送
+            </button>
+          </form>
+        </div>
+
+        <div class="flex items-center gap-1.5 text-xs">
+          <button
+            title="跳到下一集"
+            :disabled="activeEpIdx >= episodes.length - 1"
+            class="inline-flex items-center gap-1 px-3.5 py-1.5 rounded-full bg-brand-soft hover:brightness-95 text-brand-softText font-medium disabled:opacity-40 transition"
+            @click="switchEpisode(activeEpIdx + 1)"
+          >
+            <FastForward class="w-3.5 h-3.5" />
+            下一集
+          </button>
+        </div>
+      </div>
+    </div>
+
+    <!-- 右侧边栏：选集换源 / 弹幕控制台 / 片头片尾 -->
+    <aside
+      class="w-[330px] shrink-0 bg-surface-panel border-l border-surface-border flex flex-col overflow-hidden"
+    >
+      <div class="grid grid-cols-3 border-b border-surface-border text-xs font-medium">
+        <button
+          class="py-3 flex items-center justify-center gap-1 border-b-2 transition"
+          :class="
+            rightTab === 'episodes'
+              ? 'border-brand text-brand font-semibold'
+              : 'border-transparent text-ink-muted hover:text-ink'
+          "
+          @click="rightTab = 'episodes'"
+        >
+          <ListVideo class="w-3.5 h-3.5" />
+          选集换源
+        </button>
+
+        <button
+          class="py-3 flex items-center justify-center gap-1 border-b-2 transition"
+          :class="
+            rightTab === 'danmaku'
+              ? 'border-brand text-brand font-semibold'
+              : 'border-transparent text-ink-muted hover:text-ink'
+          "
+          @click="rightTab = 'danmaku'"
+        >
+          <MessageSquare class="w-3.5 h-3.5" />
+          弹幕控制
+        </button>
+
+        <button
+          class="py-3 flex items-center justify-center gap-1 border-b-2 transition"
+          :class="
+            rightTab === 'info'
+              ? 'border-brand text-brand font-semibold'
+              : 'border-transparent text-ink-muted hover:text-ink'
+          "
+          @click="rightTab = 'info'"
+        >
+          <Sparkles class="w-3.5 h-3.5" />
+          片头简介
+        </button>
+      </div>
+
+      <!-- Tab 1: 选集与多源无缝切线 -->
+      <div v-if="rightTab === 'episodes'" class="flex-1 overflow-y-auto p-4 space-y-4">
+        <div class="space-y-2">
+          <div class="flex items-center justify-between text-xs">
+            <span class="font-semibold text-ink">播放线路（{{ lines.length }}）</span>
+            <span class="text-[11px] text-ink-faint">切源继承当前秒数</span>
+          </div>
+
+          <div class="flex flex-wrap gap-1.5">
+            <button
+              v-for="(line, idx) in lines"
+              :key="`${line.sourceId}-${line.vodId}-${line.playFrom}-${idx}`"
+              class="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl text-[11px] border transition text-left"
+              :class="
+                idx === activeLineIdx
+                  ? 'bg-brand border-brand text-white font-medium shadow-soft'
+                  : 'bg-surface-subtle border-surface-border text-ink hover:border-brand/50'
+              "
+              @click="switchLine(idx)"
+            >
+              <Globe v-if="line.kind === 'web'" class="w-3 h-3 opacity-80" />
+              <Zap v-else class="w-3 h-3 opacity-80" />
+              <span>{{ line.sourceName }}</span>
+              <span v-if="line.latencyMs && line.latencyMs < 9000" class="opacity-75 font-mono">
+                {{ line.latencyMs }}ms
+              </span>
+            </button>
+          </div>
+        </div>
+
+        <div class="space-y-2 pt-2 border-t border-surface-border/60">
+          <div class="flex items-center justify-between text-xs">
+            <span class="font-semibold text-ink">选集列表（{{ episodes.length }} 集）</span>
+            <span v-if="currentLine?.remarks" class="text-[11px] text-brand font-medium">
+              {{ currentLine.remarks }}
+            </span>
+          </div>
+
+          <div class="grid grid-cols-3 gap-1.5">
+            <button
+              v-for="(ep, idx) in episodes"
+              :key="`${ep.name}-${idx}`"
+              class="px-2 py-2 rounded-xl text-xs truncate border transition"
+              :class="
+                idx === activeEpIdx
+                  ? 'bg-brand-soft border-brand/40 text-brand-softText font-semibold'
+                  : 'bg-surface-subtle border-surface-border text-ink hover:border-brand/40'
+              "
+              :title="ep.name"
+              @click="switchEpisode(idx)"
+            >
+              {{ ep.name }}
+            </button>
+          </div>
+        </div>
+      </div>
+
+      <!-- Tab 2: 多通道弹幕控制台 -->
+      <div v-else-if="rightTab === 'danmaku'" class="flex-1 overflow-y-auto p-4 space-y-4 text-xs">
+        <div class="rounded-2xl bg-surface-subtle/80 border border-surface-border p-3 space-y-2">
+          <div class="flex items-center justify-between">
+            <span class="text-ink-muted font-medium">当前弹幕通道</span>
+            <button
+              class="inline-flex items-center gap-1 text-brand font-medium hover:underline cursor-pointer"
+              @click="loadDanmakuForCurrentEpisode"
+            >
+              <RefreshCw class="w-3 h-3" :class="{ 'animate-spin': danmakuLoading }" />
+              重新匹配
+            </button>
+          </div>
+          <div>
+            <p class="font-semibold text-ink">{{ danmakuProviderLabel }}</p>
+            <p class="text-[11px] text-ink-muted truncate mt-0.5">
+              {{ danmakuMatchedTitle || '全通道并行匹配中' }} · 共 {{ totalDanmakuCount }} 条
+            </p>
+          </div>
+
+          <!-- 全通道真实条数列表：仅展示 >0 条的有效通道，默认自动选中最多，点击走缓存秒切 -->
+          <div v-if="danmakuChannels.filter((c) => c.count > 0).length > 0" class="pt-2 border-t border-surface-border/70 space-y-1.5">
+            <p class="text-[11px] text-ink-faint">可用通道（点击秒切，默认已选最多）</p>
+            <div class="grid grid-cols-1 gap-1.5">
+              <button
+                v-for="ch in danmakuChannels.filter((c) => c.count > 0)"
+                :key="ch.candidate.id"
+                type="button"
+                class="w-full px-2.5 py-2 rounded-xl border text-left flex items-center justify-between gap-2 transition cursor-pointer"
+                :class="
+                  activeDanmakuCandidateId === ch.candidate.id
+                    ? 'bg-brand-soft border-brand/50 text-brand-softText font-semibold'
+                    : 'bg-surface-bg border-surface-border text-ink hover:border-brand/40'
+                "
+                @click="selectDanmakuCandidate(ch.candidate)"
+              >
+                <div class="min-w-0">
+                  <p class="text-xs truncate">{{ ch.candidate.providerName }}</p>
+                  <p class="text-[10px] opacity-75 truncate">{{ ch.candidate.title }}</p>
+                </div>
+                <span
+                  class="shrink-0 px-2 py-0.5 rounded-full text-[10px] font-mono"
+                  :class="
+                    ch.count > 0
+                      ? 'bg-brand/15 text-brand font-semibold'
+                      : 'bg-surface-subtle text-ink-faint'
+                  "
+                >
+                  {{ ch.count }} 条
+                </span>
+              </button>
+            </div>
+          </div>
+        </div>
+
+        <div class="rounded-2xl bg-surface-subtle/80 border border-surface-border p-3 space-y-2">
+          <div class="flex items-center justify-between">
+            <span class="font-semibold text-ink">时间轴偏移微调</span>
+            <span class="font-mono text-brand font-semibold">
+              {{ danmakuOffsetSec >= 0 ? `+${danmakuOffsetSec}s` : `${danmakuOffsetSec}s` }}
+            </span>
+          </div>
+          <p class="text-[11px] text-ink-muted">正数延后弹幕、负数提前弹幕</p>
+          <div class="grid grid-cols-5 gap-1">
+            <button
+              class="py-1 rounded-lg bg-surface-panel border border-surface-border hover:border-brand"
+              @click="adjustDanmakuOffset(-5)"
+            >
+              -5s
+            </button>
+            <button
+              class="py-1 rounded-lg bg-surface-panel border border-surface-border hover:border-brand"
+              @click="adjustDanmakuOffset(-1)"
+            >
+              -1s
+            </button>
+            <button
+              class="py-1 rounded-lg bg-brand-soft text-brand-softText font-medium"
+              @click="resetDanmakuOffset"
+            >
+              归零
+            </button>
+            <button
+              class="py-1 rounded-lg bg-surface-panel border border-surface-border hover:border-brand"
+              @click="adjustDanmakuOffset(1)"
+            >
+              +1s
+            </button>
+            <button
+              class="py-1 rounded-lg bg-surface-panel border border-surface-border hover:border-brand"
+              @click="adjustDanmakuOffset(5)"
+            >
+              +5s
+            </button>
+          </div>
+        </div>
+
+        <div class="rounded-2xl bg-surface-subtle/80 border border-surface-border p-3 space-y-3">
+          <label class="block space-y-1">
+            <div class="flex justify-between text-[11px] text-ink-muted">
+              <span>弹幕不透明度</span>
+              <span class="font-mono">{{ Math.round(danmakuOpacity * 100) }}%</span>
+            </div>
+            <input
+              v-model.number="danmakuOpacity"
+              type="range"
+              min="0.2"
+              max="1"
+              step="0.05"
+              class="w-full accent-brand"
+              @change="
+                applyDanmakuToPlayer();
+                appStore.updateSettings({ danmakuOpacity })
+              "
+            />
+          </label>
+
+          <label class="block space-y-1">
+            <div class="flex justify-between text-[11px] text-ink-muted">
+              <span>弹幕字号</span>
+              <span class="font-mono">{{ danmakuFontSize }} px</span>
+            </div>
+            <input
+              v-model.number="danmakuFontSize"
+              type="range"
+              min="14"
+              max="34"
+              step="1"
+              class="w-full accent-brand"
+              @change="
+                applyDanmakuToPlayer();
+                appStore.updateSettings({ danmakuFontSize })
+              "
+            />
+          </label>
+        </div>
+
+        <div class="space-y-2">
+          <p class="font-semibold text-ink">手动重搜 & 切换弹幕源</p>
+          <div class="flex gap-1.5">
+            <input
+              v-model="danmakuSearchInput"
+              type="text"
+              placeholder="输入剧名搜全平台弹幕..."
+              class="flex-1 h-8 px-2.5 rounded-xl bg-surface-subtle border border-surface-border text-xs text-ink focus:outline-none focus:border-brand"
+              @keyup.enter="manualSearchDanmaku"
+            />
+            <button
+              class="px-2.5 h-8 rounded-xl bg-brand hover:bg-brand-hover text-white"
+              @click="manualSearchDanmaku"
+            >
+              <Search class="w-3.5 h-3.5" />
+            </button>
+          </div>
+
+          <div v-if="danmakuCandidates.length > 0" class="space-y-1.5 max-h-40 overflow-y-auto">
+            <button
+              v-for="cand in danmakuCandidates"
+              :key="cand.id"
+              class="w-full p-2.5 rounded-xl bg-surface-subtle hover:bg-surface-hover border border-surface-border text-left transition"
+              @click="selectDanmakuCandidate(cand)"
+            >
+              <p class="text-ink truncate font-medium">{{ cand.title }}</p>
+              <p class="text-[11px] text-ink-muted mt-0.5">
+                {{ cand.providerName }}
+                <span v-if="cand.episodeCount"> · {{ cand.episodeCount }}集</span>
+              </p>
+            </button>
+          </div>
+        </div>
+
+        <div class="space-y-2 pt-2 border-t border-surface-border/60">
+          <p class="font-semibold text-ink">粘贴官网剧集链接直接拉弹幕</p>
+          <div class="flex gap-1.5">
+            <input
+              v-model="officialUrlInput"
+              type="text"
+              placeholder="v.qq.com / iqiyi.com / bilibili.com"
+              class="flex-1 h-8 px-2.5 rounded-xl bg-surface-subtle border border-surface-border text-xs text-ink focus:outline-none focus:border-brand"
+            />
+            <button
+              class="px-2.5 h-8 rounded-xl bg-brand-soft text-brand-softText"
+              @click="loadDanmakuFromOfficialUrl"
+            >
+              <Link2 class="w-3.5 h-3.5" />
+            </button>
+          </div>
+
+          <button
+            class="w-full py-2 rounded-xl bg-surface-subtle hover:bg-surface-hover border border-surface-border text-ink inline-flex items-center justify-center gap-1.5 transition"
+            @click="importLocalXmlDanmaku"
+          >
+            <FileUp class="w-3.5 h-3.5" />
+            导入本地 XML 弹幕文件
+          </button>
+        </div>
+      </div>
+
+      <!-- Tab 3: 跳过片头片尾 + 简介 -->
+      <div v-else class="flex-1 overflow-y-auto p-4 space-y-4 text-xs">
+        <div class="rounded-2xl bg-surface-subtle/80 border border-surface-border p-3 space-y-3">
+          <p class="font-semibold text-ink">本剧专属：自动跳过片头 / 片尾</p>
+          <div class="grid grid-cols-2 gap-2">
+            <label class="space-y-1">
+              <span class="text-[11px] text-ink-muted">跳过片头（秒）</span>
+              <input
+                v-model.number="skipConfig.introSec"
+                type="number"
+                min="0"
+                class="w-full h-8 px-2 rounded-xl bg-surface-panel border border-surface-border text-ink"
+              />
+            </label>
+            <label class="space-y-1">
+              <span class="text-[11px] text-ink-muted">跳过片尾（秒）</span>
+              <input
+                v-model.number="skipConfig.outroSec"
+                type="number"
+                min="0"
+                class="w-full h-8 px-2 rounded-xl bg-surface-panel border border-surface-border text-ink"
+              />
+            </label>
+          </div>
+          <div class="flex gap-2">
+            <button
+              class="flex-1 py-1.5 rounded-xl bg-surface-panel border border-surface-border hover:border-brand text-ink"
+              @click="setCurrentTimeAsIntro"
+            >
+              设当前点为片头
+            </button>
+            <button
+              class="flex-1 py-1.5 rounded-xl bg-brand hover:bg-brand-hover text-white font-medium"
+              @click="saveSkipSettings"
+            >
+              保存设置
+            </button>
+          </div>
+        </div>
+
+        <div class="space-y-2">
+          <div class="flex gap-3">
+            <img
+              v-if="session.poster"
+              :src="session.poster"
+              :alt="session.title"
+              class="w-20 aspect-[2/3] rounded-xl object-cover bg-surface-subtle shrink-0"
+            />
+            <div class="space-y-1 min-w-0">
+              <h3 class="text-sm font-bold text-ink">{{ session.title }}</h3>
+              <p v-if="session.rating" class="text-brand font-semibold">豆瓣评分：{{ session.rating }}</p>
+              <p v-if="session.year || session.area" class="text-ink-muted">
+                {{ session.year }} {{ session.area }} {{ session.typeName }}
+              </p>
+              <button class="text-brand font-medium hover:underline pt-1" @click="backToDetail">
+                查看完整评分透视与网友吐槽 -&gt;
+              </button>
+            </div>
+          </div>
+
+          <p v-if="session.description" class="text-ink-muted leading-relaxed">
+            {{ session.description }}
+          </p>
+        </div>
+      </div>
+    </aside>
+  </div>
+</template>

@@ -1,0 +1,261 @@
+import { contextBridge, ipcRenderer } from 'electron'
+import type {
+  AggregatedSearchResult,
+  AppSettings,
+  CatalogQuery,
+  CatalogResponse,
+  DanmakuCandidate,
+  DanmakuItem,
+  DanmakuResult,
+  DanmakuStreamEvent,
+  FavoriteItem,
+  LinesChunkEvent,
+  MediaDetail,
+  MediaReviewItem,
+  MediaSummary,
+  SearchChunkEvent,
+  SearchProgressEvent,
+  SkipConfig,
+  SourceLine,
+  UpdateState,
+  VideoSource,
+  WatchHistoryItem,
+  WebRuleProbeResult,
+  WebSiteRule
+} from '../shared/types'
+
+const api = {
+  // ---- Window Controls ----
+  windowMinimize: () => ipcRenderer.invoke('window:minimize'),
+  windowToggleMaximize: () => ipcRenderer.invoke('window:toggleMaximize') as Promise<boolean>,
+  windowClose: () => ipcRenderer.invoke('window:close'),
+  windowSetAlwaysOnTop: (flag: boolean) => ipcRenderer.invoke('window:setAlwaysOnTop', flag),
+  openExternal: (url: string) => ipcRenderer.invoke('app:openExternal', url),
+  getAppInfo: () =>
+    ipcRenderer.invoke('app:info') as Promise<{
+      version: string
+      proxyBaseUrl: string
+      dataDir: string
+      isPortable: boolean
+    }>,
+
+  // ---- Catalog, Detail & Reviews ----
+  getCatalog: (query: CatalogQuery) =>
+    ipcRenderer.invoke('catalog:fetch', query) as Promise<CatalogResponse>,
+  getMediaDetail: (summary: MediaSummary) =>
+    ipcRenderer.invoke('detail:fetch', summary) as Promise<MediaDetail>,
+  getMoreReviews: (payload: {
+    doubanId: string
+    mediaKind: 'tv' | 'movie'
+    start: number
+    count?: number
+  }) =>
+    ipcRenderer.invoke('detail:moreReviews', payload) as Promise<{
+      reviews: MediaReviewItem[]
+      total: number
+    }>,
+  getLocalReviews: (mediaKey: string) =>
+    ipcRenderer.invoke('reviews:getLocal', mediaKey) as Promise<MediaReviewItem[]>,
+  addLocalReview: (payload: { mediaKey: string; comment: string; rating: number }) =>
+    ipcRenderer.invoke('reviews:addLocal', payload) as Promise<MediaReviewItem[]>,
+
+  // ---- Search & Proxy Status ----
+  getProxyStatus: () =>
+    ipcRenderer.invoke('proxy:status') as Promise<{
+      enabled: boolean
+      proxyUrl: string
+      source: string
+      systemProxyUrl: string
+      mode: string
+      showProxySources: boolean
+    }>,
+  searchAll: (query: string) =>
+    ipcRenderer.invoke('search:all', query) as Promise<AggregatedSearchResult[]>,
+  resolveMacLines: (payload: { title: string; year?: string }) =>
+    ipcRenderer.invoke('search:resolveMacLines', payload) as Promise<{
+      lines: SourceLine[]
+      meta?: Partial<AggregatedSearchResult>
+    }>,
+  resolveWebLines: (payload: { title: string; typeName?: string; area?: string }) =>
+    ipcRenderer.invoke('search:resolveWebLines', payload) as Promise<SourceLine[]>,
+  resolveLinesForTitle: (payload: {
+    title: string
+    year?: string
+    typeName?: string
+    area?: string
+  }) =>
+    ipcRenderer.invoke('search:resolveTitle', payload) as Promise<{
+      lines: SourceLine[]
+      meta?: Partial<AggregatedSearchResult>
+    }>,
+  resolveLinesStream: (payload: {
+    requestId: string
+    title: string
+    year?: string
+    typeName?: string
+    area?: string
+    forceRefresh?: boolean
+  }) =>
+    ipcRenderer.invoke('search:resolveStream', payload) as Promise<{
+      lines: SourceLine[]
+      meta?: Partial<AggregatedSearchResult>
+      fromCache?: boolean
+    }>,
+  onLinesChunk: (cb: (ev: LinesChunkEvent) => void) => {
+    const listener = (_e: Electron.IpcRendererEvent, data: LinesChunkEvent) => cb(data)
+    ipcRenderer.on('search:linesChunk', listener)
+    return () => ipcRenderer.removeListener('search:linesChunk', listener)
+  },
+  onSearchProgress: (cb: (ev: SearchProgressEvent) => void) => {
+    const listener = (_e: Electron.IpcRendererEvent, data: SearchProgressEvent) => cb(data)
+    ipcRenderer.on('search:progress', listener)
+    return () => ipcRenderer.removeListener('search:progress', listener)
+  },
+  onSearchChunk: (cb: (ev: SearchChunkEvent) => void) => {
+    const listener = (_e: Electron.IpcRendererEvent, data: SearchChunkEvent) => cb(data)
+    ipcRenderer.on('search:chunk', listener)
+    return () => ipcRenderer.removeListener('search:chunk', listener)
+  },
+
+  // ---- Stream Proxy, Sniffer & External Player ----
+  getPlayableUrl: (payload: {
+    url: string
+    adFilter: boolean
+    referer?: string
+    needsSniff?: boolean
+    requiresProxy?: boolean
+  }) =>
+    ipcRenderer.invoke('proxy:buildPlayableUrl', payload) as Promise<{
+      playableUrl: string
+      resolvedRawUrl: string
+      isHls: boolean
+    }>,
+  getAdStats: (targetUrl: string) =>
+    ipcRenderer.invoke('proxy:adStats', targetUrl) as Promise<{
+      removedSegments: number
+      totalSegments: number
+      removedDurationSec: number
+    } | null>,
+  launchExternalPlayer: (payload: { url: string; title?: string }) =>
+    ipcRenderer.invoke('player:launchExternal', payload) as Promise<{ ok: boolean; error?: string }>,
+  pickExternalPlayerExe: () => ipcRenderer.invoke('dialog:pickExe') as Promise<string | null>,
+
+  // ---- Danmaku & Cache ----
+  fetchDanmaku: (payload: { title: string; episode: number; episodeName?: string }) =>
+    ipcRenderer.invoke('danmaku:fetch', payload) as Promise<DanmakuResult>,
+  fetchDanmakuStream: (payload: { requestId: string; title: string; episode: number; episodeName?: string }) =>
+    ipcRenderer.invoke('danmaku:fetchStream', payload) as Promise<DanmakuResult>,
+  onDanmakuStreamUpdate: (cb: (ev: DanmakuStreamEvent) => void) => {
+    const listener = (_e: Electron.IpcRendererEvent, data: DanmakuStreamEvent) => cb(data)
+    ipcRenderer.on('danmaku:streamUpdate', listener)
+    return () => ipcRenderer.removeListener('danmaku:streamUpdate', listener)
+  },
+  clearDanmakuCache: () => ipcRenderer.invoke('danmaku:clearCache') as Promise<boolean>,
+  clearLineCache: () => ipcRenderer.invoke('cache:clearLines') as Promise<boolean>,
+  openDataDir: () => ipcRenderer.invoke('app:openDataDir') as Promise<boolean>,
+  searchDanmakuCandidates: (keyword: string) =>
+    ipcRenderer.invoke('danmaku:search', keyword) as Promise<DanmakuCandidate[]>,
+  fetchDanmakuByCandidate: (payload: { candidate: DanmakuCandidate; episode: number }) =>
+    ipcRenderer.invoke('danmaku:fetchByCandidate', payload) as Promise<DanmakuResult>,
+  fetchDanmakuByUrl: (officialUrl: string) =>
+    ipcRenderer.invoke('danmaku:fetchByUrl', officialUrl) as Promise<DanmakuResult>,
+  importDanmakuXmlFile: () =>
+    ipcRenderer.invoke('danmaku:importXml') as Promise<{ items: DanmakuItem[]; fileName: string } | null>,
+  getLocalDanmaku: (episodeKey: string) =>
+    ipcRenderer.invoke('danmaku:getLocal', episodeKey) as Promise<DanmakuItem[]>,
+  addLocalDanmaku: (payload: { episodeKey: string; item: DanmakuItem }) =>
+    ipcRenderer.invoke('danmaku:addLocal', payload) as Promise<DanmakuItem[]>,
+
+  // ---- MacCMS Sources ----
+  getSources: () => ipcRenderer.invoke('sources:get') as Promise<VideoSource[]>,
+  saveSources: (sources: VideoSource[]) =>
+    ipcRenderer.invoke('sources:save', sources) as Promise<VideoSource[]>,
+  resetDefaultSources: () => ipcRenderer.invoke('sources:reset') as Promise<VideoSource[]>,
+  testSource: (source: VideoSource) =>
+    ipcRenderer.invoke('sources:testOne', source) as Promise<VideoSource>,
+  testAllSources: () => ipcRenderer.invoke('sources:testAll') as Promise<VideoSource[]>,
+  importSourcesJson: (rawText: string) =>
+    ipcRenderer.invoke('sources:importJson', rawText) as Promise<{
+      added: number
+      total: number
+      sources: VideoSource[]
+    }>,
+  syncSubscription: (url: string) =>
+    ipcRenderer.invoke('sources:syncSubscription', url) as Promise<{
+      added: number
+      total: number
+      sources: VideoSource[]
+    }>,
+
+  // ---- Web Rules ----
+  getWebRules: () => ipcRenderer.invoke('webRules:get') as Promise<WebSiteRule[]>,
+  saveWebRules: (rules: WebSiteRule[]) =>
+    ipcRenderer.invoke('webRules:save', rules) as Promise<WebSiteRule[]>,
+  resetDefaultWebRules: () => ipcRenderer.invoke('webRules:reset') as Promise<WebSiteRule[]>,
+  testWebRule: (rule: WebSiteRule) =>
+    ipcRenderer.invoke('webRules:testOne', rule) as Promise<WebSiteRule>,
+  testAllWebRules: (onlyCategory?: string) =>
+    ipcRenderer.invoke('webRules:testAll', onlyCategory) as Promise<WebSiteRule[]>,
+  importWebRulesJson: (rawText: string) =>
+    ipcRenderer.invoke('webRules:importJson', rawText) as Promise<{
+      added: number
+      total: number
+      rules: WebSiteRule[]
+    }>,
+  probeAndAddWebRules: (payload: {
+    rawText: string
+    category?: 'cinema' | 'featured' | 'anime' | 'proxy'
+  }) =>
+    ipcRenderer.invoke('webRules:probeAndAdd', payload) as Promise<{
+      added: number
+      total: number
+      results: WebRuleProbeResult[]
+      rules: WebSiteRule[]
+    }>,
+
+  // ---- History, Search History, Favorites, Skip & Settings ----
+  getHistory: () => ipcRenderer.invoke('history:get') as Promise<WatchHistoryItem[]>,
+  upsertHistory: (item: WatchHistoryItem) =>
+    ipcRenderer.invoke('history:upsert', item) as Promise<WatchHistoryItem[]>,
+  removeHistory: (key: string) => ipcRenderer.invoke('history:remove', key) as Promise<WatchHistoryItem[]>,
+  clearHistory: () => ipcRenderer.invoke('history:clear') as Promise<WatchHistoryItem[]>,
+
+  getSearchHistory: () => ipcRenderer.invoke('searchHistory:get') as Promise<string[]>,
+  addSearchHistory: (keyword: string) =>
+    ipcRenderer.invoke('searchHistory:add', keyword) as Promise<string[]>,
+  removeSearchHistory: (keyword: string) =>
+    ipcRenderer.invoke('searchHistory:remove', keyword) as Promise<string[]>,
+  clearSearchHistory: () => ipcRenderer.invoke('searchHistory:clear') as Promise<string[]>,
+
+  getFavorites: () => ipcRenderer.invoke('favorites:get') as Promise<FavoriteItem[]>,
+  toggleFavorite: (item: Omit<FavoriteItem, 'addedAt'>) =>
+    ipcRenderer.invoke('favorites:toggle', item) as Promise<{
+      favorited: boolean
+      list: FavoriteItem[]
+    }>,
+
+  getSkipConfig: (mediaKey: string) => ipcRenderer.invoke('skip:get', mediaKey) as Promise<SkipConfig>,
+  saveSkipConfig: (payload: { mediaKey: string; config: SkipConfig }) =>
+    ipcRenderer.invoke('skip:save', payload) as Promise<SkipConfig>,
+
+  getSettings: () => ipcRenderer.invoke('settings:get') as Promise<AppSettings>,
+  updateSettings: (patch: Partial<AppSettings>) =>
+    ipcRenderer.invoke('settings:update', patch) as Promise<AppSettings>,
+
+  // ---- Auto Updater ----
+  getUpdateState: () => ipcRenderer.invoke('updater:getState') as Promise<UpdateState>,
+  checkForUpdates: (silent?: boolean) =>
+    ipcRenderer.invoke('updater:check', silent) as Promise<UpdateState>,
+  downloadUpdate: () => ipcRenderer.invoke('updater:download'),
+  quitAndInstall: () => ipcRenderer.invoke('updater:install'),
+  ignoreUpdateVersion: (version: string) => ipcRenderer.invoke('updater:ignore', version),
+  onUpdateState: (cb: (state: UpdateState) => void) => {
+    const listener = (_e: Electron.IpcRendererEvent, state: UpdateState) => cb(state)
+    ipcRenderer.on('updater:state', listener)
+    return () => ipcRenderer.removeListener('updater:state', listener)
+  }
+}
+
+export type CineBoxApi = typeof api
+
+contextBridge.exposeInMainWorld('cinebox', api)

@@ -1,0 +1,1259 @@
+<script setup lang="ts">
+import { computed, onMounted, ref } from 'vue'
+import {
+  CheckCircle2,
+  FolderOpen,
+  Globe,
+  Info,
+  Keyboard,
+  Loader2,
+  MessageSquare,
+  Monitor,
+  Palette,
+  PlayCircle,
+  RefreshCw,
+  RotateCcw,
+  Shield,
+  Sliders,
+  Trash2
+} from 'lucide-vue-next'
+import type { AppSettings, DanmakuProviderId } from '@shared/types'
+import { useAppStore } from '../stores/appStore'
+
+const appStore = useAppStore()
+const scrollContainer = ref<HTMLElement | null>(null)
+const activeAnchor = ref('playback')
+
+const tocItems = [
+  { id: 'playback', label: '播放设置', icon: PlayCircle },
+  { id: 'danmaku', label: '弹幕设置', icon: MessageSquare },
+  { id: 'shortcuts', label: '快捷键说明', icon: Keyboard },
+  { id: 'sources', label: '片源与过滤', icon: Shield },
+  { id: 'appearance', label: '外观与网络', icon: Palette },
+  { id: 'storage', label: '存储与更新', icon: Sliders },
+  { id: 'about', label: '关于 CineBox', icon: Info }
+]
+
+const primaryDanmakuMeta: Array<{ id: DanmakuProviderId; name: string; desc: string }> = [
+  { id: 'bilibili', name: '哔哩哔哩弹幕', desc: '番剧、国漫、新番分P与纪录片主力弹幕库' },
+  { id: 'qq', name: '腾讯视频弹幕', desc: '国产剧、国漫、院线大片正片弹幕库' },
+  { id: 'iqiyi', name: '爱奇艺弹幕', desc: '迷雾剧场、热播剧集正片弹幕' },
+  { id: 'youku', name: '优酷弹幕', desc: '港剧、经典剧集与国漫弹幕' },
+  { id: 'mgtv', name: '芒果TV弹幕', desc: '热门综艺、独播剧集与青春剧弹幕' },
+  { id: 'renren', name: '人人视频弹幕', desc: '美剧、英剧、日韩剧与海外大片弹幕' }
+]
+
+const extraDanmakuMeta: Array<{ id: DanmakuProviderId; name: string; desc: string }> = [
+  { id: 'sohu', name: '搜狐视频弹幕', desc: '经典国产剧、悬疑网剧与美剧补充源' },
+  { id: 'migu', name: '咪咕视频弹幕', desc: '院线电影、体育纪录片与剧集补充源' },
+  { id: 'leshi', name: '乐视弹幕', desc: '经典老剧与古装剧弹幕补充源' },
+  { id: 'xigua', name: '西瓜视频弹幕', desc: '经典影视与纪录片补充弹幕源' },
+  { id: 'maiduidui', name: '埋堆堆弹幕', desc: 'TVB 港剧与粤语影视专属弹幕源' },
+  { id: 'hanjutv', name: '韩剧TV弹幕', desc: '热门韩剧与韩国综艺专属弹幕源' },
+  { id: 'dongmanguo', name: '动漫共和国弹幕', desc: '日番、新番动漫扩展弹幕源' },
+  { id: 'jcy', name: '囧次元弹幕', desc: '新番与剧场版动漫扩展弹幕源' },
+  { id: 'bahamut', name: '巴哈姆特弹幕', desc: '台湾地区日番弹幕库（部分网络可能需代理）' },
+  { id: 'custom', name: '自定义弹幕接口', desc: '可选扩展，默认关闭，支持自建弹幕服务' }
+]
+
+const speedSteps = [0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0, 2.5, 3.0]
+const longPressSteps = [1.5, 2.0, 2.5, 3.0, 4.0]
+const seekSteps = [5, 10, 15, 20, 30]
+const hideSteps = [2, 3, 4, 5, 6, 8, 10]
+const areaSteps = [25, 40, 55, 70, 80, 90, 100]
+const durationSteps = [4, 6, 8, 10, 12, 14, 16]
+const fontWeightSteps = [400, 500, 600, 700, 800]
+
+const s = computed<AppSettings | null>(() => appStore.settings)
+
+// 表单可编辑文本状态
+const danmakuBlockText = ref('')
+const blockedKeywordsText = ref('')
+const customDanmakuApi = ref('')
+const customDanmakuToken = ref('')
+const subscriptionUrl = ref('')
+const externalPlayerPath = ref('')
+const manualProxyUrl = ref('')
+const githubProxyPrefix = ref('')
+const syncingSub = ref(false)
+const checkingUpdate = ref(false)
+const proxyInfo = ref<{
+  enabled: boolean
+  proxyUrl: string
+  source: string
+  systemProxyUrl: string
+} | null>(null)
+
+function syncLocalRefsFromStore() {
+  if (!appStore.settings) return
+  danmakuBlockText.value = (appStore.settings.danmakuBlockWords || []).join(', ')
+  blockedKeywordsText.value = (appStore.settings.blockedKeywords || []).join(', ')
+  customDanmakuApi.value = appStore.settings.customDanmakuApi || ''
+  customDanmakuToken.value = appStore.settings.customDanmakuToken || ''
+  subscriptionUrl.value = appStore.settings.subscriptionUrl || ''
+  externalPlayerPath.value = appStore.settings.externalPlayerPath || ''
+  manualProxyUrl.value = appStore.settings.manualProxyUrl || ''
+  githubProxyPrefix.value = appStore.settings.githubProxyPrefix || ''
+}
+
+async function patch(data: Partial<AppSettings>, toast?: string) {
+  await appStore.updateSettings(data)
+  if (toast) appStore.showToast(toast, 'success')
+}
+
+async function toggleDanmakuSource(id: DanmakuProviderId) {
+  if (!s.value) return
+  const cur = Boolean(s.value.danmakuSources?.[id])
+  await patch({
+    danmakuSources: {
+      ...s.value.danmakuSources,
+      [id]: !cur
+    }
+  })
+}
+
+async function saveDanmakuBlockWords() {
+  const words = danmakuBlockText.value
+    .split(/[,，\n]/)
+    .map((w) => w.trim())
+    .filter(Boolean)
+  await patch({ danmakuBlockWords: words }, '弹幕关键词屏蔽列表已保存')
+}
+
+async function saveBlockedKeywords() {
+  const words = blockedKeywordsText.value
+    .split(/[,，\n]/)
+    .map((w) => w.trim())
+    .filter(Boolean)
+  await patch({ blockedKeywords: words }, '内容过滤屏蔽词已保存')
+}
+
+async function saveCustomDanmakuConfig() {
+  await patch(
+    {
+      customDanmakuApi: customDanmakuApi.value.trim(),
+      customDanmakuToken: customDanmakuToken.value.trim()
+    },
+    '自定义弹幕接口配置已保存'
+  )
+}
+
+async function resetDanmakuDefaults() {
+  await patch(
+    {
+      danmakuEnabled: true,
+      danmakuOpacity: 0.85,
+      danmakuFontSize: 22,
+      danmakuFontWeight: 600,
+      danmakuDurationSec: 8,
+      danmakuAreaPercent: 80,
+      danmakuLineHeight: 1.4,
+      danmakuMassiveMode: false,
+      danmakuFollowSpeed: true,
+      danmakuShowTop: true,
+      danmakuShowBottom: true,
+      danmakuShowScroll: true,
+      danmakuDedup: true,
+      danmakuStroke: true,
+      danmakuStrokeWidth: 1.5,
+      danmakuColorEnabled: true,
+      danmakuConvertMode: 'none'
+    },
+    '已恢复弹幕默认参数'
+  )
+}
+
+async function pickExternalPlayer() {
+  const picked = await window.cinebox.pickExternalPlayerExe()
+  if (!picked) return
+  externalPlayerPath.value = picked
+  await patch({ externalPlayerPath: picked }, '已设置外部播放器路径')
+}
+
+async function syncSubscription() {
+  const u = subscriptionUrl.value.trim()
+  if (!/^https?:\/\//i.test(u)) {
+    appStore.showToast('请输入有效的 http/https 订阅地址', 'error')
+    return
+  }
+  syncingSub.value = true
+  try {
+    const res = await window.cinebox.syncSubscription(u)
+    await appStore.refreshSources()
+    appStore.showToast(`同步完成：新增 ${res.added} 个采集源，当前共 ${res.total} 个`, 'success')
+  } catch (err) {
+    appStore.showToast((err as Error).message || '订阅同步失败', 'error')
+  } finally {
+    syncingSub.value = false
+  }
+}
+
+async function refreshProxyStatus() {
+  try {
+    proxyInfo.value = await window.cinebox.getProxyStatus()
+  } catch {
+    proxyInfo.value = null
+  }
+}
+
+async function clearLinesCache() {
+  await window.cinebox.clearLineCache()
+  appStore.showToast('已清理本地线路缓存', 'success')
+}
+
+async function clearDanmakuCache() {
+  await window.cinebox.clearDanmakuCache()
+  appStore.showToast('已清理弹幕内存缓存', 'success')
+}
+
+async function clearWatchHistory() {
+  await appStore.clearHistory()
+  appStore.showToast('已清空所有观看历史', 'success')
+}
+
+async function openDataDir() {
+  await window.cinebox.openDataDir()
+}
+
+async function manualCheckUpdate() {
+  checkingUpdate.value = true
+  try {
+    await appStore.checkUpdate(false)
+  } finally {
+    checkingUpdate.value = false
+  }
+}
+
+function scrollToSection(id: string) {
+  activeAnchor.value = id
+  const el = document.getElementById(`sec-${id}`)
+  if (el) {
+    el.scrollIntoView({ behavior: 'smooth', block: 'start' })
+  }
+}
+
+function onScroll() {
+  const container = scrollContainer.value
+  if (!container) return
+  const top = container.scrollTop + 100
+  for (let i = tocItems.length - 1; i >= 0; i--) {
+    const el = document.getElementById(`sec-${tocItems[i].id}`)
+    if (el && el.offsetTop <= top) {
+      activeAnchor.value = tocItems[i].id
+      break
+    }
+  }
+}
+
+onMounted(async () => {
+  if (!appStore.settings) {
+    await appStore.init()
+  }
+  syncLocalRefsFromStore()
+  refreshProxyStatus()
+})
+</script>
+
+<template>
+  <div v-if="s" class="h-full flex bg-surface-bg overflow-hidden">
+    <!-- 左侧主滚动区（纯白极简分组，B站桌面端同款清晰层级） -->
+    <div
+      ref="scrollContainer"
+      class="flex-1 min-w-0 h-full overflow-y-auto px-8 lg:px-12 py-7 scroll-smooth"
+      @scroll="onScroll"
+    >
+      <div class="max-w-3xl space-y-10 pb-16">
+        <!-- 1. 播放设置 -->
+        <section id="sec-playback" class="space-y-4">
+          <div class="flex items-center justify-between pb-2 border-b border-surface-border">
+            <h2 class="text-[16px] font-bold text-ink">播放设置</h2>
+            <span class="text-xs text-ink-faint">所有参数实时生效于 ArtPlayer 播放器</span>
+          </div>
+
+          <div class="space-y-2.5">
+            <!-- 开关卡片组 -->
+            <div class="setting-row">
+              <div>
+                <p class="setting-title">自动续播</p>
+                <p class="setting-desc">打开影片时自动跳转到上次观看位置</p>
+              </div>
+              <button
+                type="button"
+                class="toggle-btn"
+                :class="s.autoResume ? 'toggle-on' : 'toggle-off'"
+                @click="patch({ autoResume: !s.autoResume })"
+              >
+                <span class="toggle-knob" :class="s.autoResume ? 'translate-x-5' : 'translate-x-0.5'" />
+              </button>
+            </div>
+
+            <div class="setting-row">
+              <div>
+                <p class="setting-title">自动连播下一集</p>
+                <p class="setting-desc">当前剧集播放完毕或触发跳过片尾后自动续播下一集</p>
+              </div>
+              <button
+                type="button"
+                class="toggle-btn"
+                :class="s.autoNextEpisode ? 'toggle-on' : 'toggle-off'"
+                @click="patch({ autoNextEpisode: !s.autoNextEpisode })"
+              >
+                <span class="toggle-knob" :class="s.autoNextEpisode ? 'translate-x-5' : 'translate-x-0.5'" />
+              </button>
+            </div>
+
+            <div class="setting-row">
+              <div>
+                <p class="setting-title">线路异常自动无缝切源</p>
+                <p class="setting-desc">遇到播放失败或卡死时自动切至下一条高速线路并继承进度</p>
+              </div>
+              <button
+                type="button"
+                class="toggle-btn"
+                :class="s.autoSwitchOnError ? 'toggle-on' : 'toggle-off'"
+                @click="patch({ autoSwitchOnError: !s.autoSwitchOnError })"
+              >
+                <span class="toggle-knob" :class="s.autoSwitchOnError ? 'translate-x-5' : 'translate-x-0.5'" />
+              </button>
+            </div>
+
+            <div class="setting-row">
+              <div>
+                <p class="setting-title">智能 HLS 广告过滤</p>
+                <p class="setting-desc">通过本地流代理自动识别并剔除 m3u8 插播广告切片</p>
+              </div>
+              <button
+                type="button"
+                class="toggle-btn"
+                :class="s.adFilterEnabled ? 'toggle-on' : 'toggle-off'"
+                @click="patch({ adFilterEnabled: !s.adFilterEnabled })"
+              >
+                <span class="toggle-knob" :class="s.adFilterEnabled ? 'translate-x-5' : 'translate-x-0.5'" />
+              </button>
+            </div>
+
+            <div class="setting-row">
+              <div>
+                <p class="setting-title">无痕观影模式</p>
+                <p class="setting-desc">开启后不再写入本地观看历史记录</p>
+              </div>
+              <button
+                type="button"
+                class="toggle-btn"
+                :class="s.incognitoMode ? 'toggle-on' : 'toggle-off'"
+                @click="patch({ incognitoMode: !s.incognitoMode })"
+              >
+                <span class="toggle-knob" :class="s.incognitoMode ? 'translate-x-5' : 'translate-x-0.5'" />
+              </button>
+            </div>
+
+            <!-- 滑块参数组 -->
+            <div class="setting-slider-card">
+              <div class="flex items-center justify-between">
+                <div>
+                  <p class="setting-title">默认倍速</p>
+                  <p class="setting-desc">新开播影片时的初始播放速率</p>
+                </div>
+                <span class="value-pill">{{ s.defaultSpeed.toFixed(2).replace(/\.00$/, '.0') }}x</span>
+              </div>
+              <div class="flex items-center gap-1.5 pt-1">
+                <button
+                  v-for="v in speedSteps"
+                  :key="v"
+                  type="button"
+                  class="step-chip"
+                  :class="s.defaultSpeed === v ? 'step-chip-active' : 'step-chip-idle'"
+                  @click="patch({ defaultSpeed: v })"
+                >
+                  {{ v }}x
+                </button>
+              </div>
+            </div>
+
+            <div class="setting-slider-card">
+              <div class="flex items-center justify-between">
+                <div>
+                  <p class="setting-title">长按倍速</p>
+                  <p class="setting-desc">播放页按住右方向键（→）时的临时加速倍率</p>
+                </div>
+                <span class="value-pill">{{ (s.longPressSpeed || 2).toFixed(1) }}x</span>
+              </div>
+              <div class="flex items-center gap-1.5 pt-1">
+                <button
+                  v-for="v in longPressSteps"
+                  :key="v"
+                  type="button"
+                  class="step-chip"
+                  :class="(s.longPressSpeed || 2) === v ? 'step-chip-active' : 'step-chip-idle'"
+                  @click="patch({ longPressSpeed: v })"
+                >
+                  {{ v.toFixed(1) }}x
+                </button>
+              </div>
+            </div>
+
+            <div class="setting-slider-card">
+              <div class="flex items-center justify-between">
+                <div>
+                  <p class="setting-title">方向键跳转时长</p>
+                  <p class="setting-desc">轻按左 / 右方向键单次快退与快进的秒数</p>
+                </div>
+                <span class="value-pill">{{ s.seekStepSec || 10 }} 秒</span>
+              </div>
+              <div class="flex items-center gap-1.5 pt-1">
+                <button
+                  v-for="v in seekSteps"
+                  :key="v"
+                  type="button"
+                  class="step-chip"
+                  :class="(s.seekStepSec || 10) === v ? 'step-chip-active' : 'step-chip-idle'"
+                  @click="patch({ seekStepSec: v })"
+                >
+                  {{ v }} 秒
+                </button>
+              </div>
+            </div>
+
+            <div class="setting-row">
+              <div>
+                <p class="setting-title">全局默认跳过片头（秒）</p>
+                <p class="setting-desc">当单部影片未单独配置片头时长时生效（设为 0 表示不跳过）</p>
+              </div>
+              <input
+                :value="s.defaultSkipIntroSec || 0"
+                type="number"
+                min="0"
+                max="300"
+                class="w-24 h-8 px-3 rounded-lg bg-surface-bg border border-surface-border text-xs text-ink text-right font-mono focus:outline-none focus:border-brand"
+                @change="(e) => patch({ defaultSkipIntroSec: Math.max(0, Number((e.target as HTMLInputElement).value) || 0) })"
+              />
+            </div>
+
+            <div class="setting-slider-card">
+              <div class="flex items-center justify-between">
+                <div>
+                  <p class="setting-title">控制栏自动隐藏时间</p>
+                  <p class="setting-desc">鼠标静止后播放器底部控制栏自动收起的停留秒数</p>
+                </div>
+                <span class="value-pill">{{ s.controlHideSec || 4 }} 秒</span>
+              </div>
+              <div class="flex items-center gap-1.5 pt-1">
+                <button
+                  v-for="v in hideSteps"
+                  :key="v"
+                  type="button"
+                  class="step-chip"
+                  :class="(s.controlHideSec || 4) === v ? 'step-chip-active' : 'step-chip-idle'"
+                  @click="patch({ controlHideSec: v })"
+                >
+                  {{ v }} 秒
+                </button>
+              </div>
+            </div>
+
+            <div class="setting-row">
+              <div>
+                <p class="setting-title">默认视频画面比例</p>
+                <p class="setting-desc">新开播视频的默认缩放比例</p>
+              </div>
+              <select
+                :value="s.defaultAspectRatio || 'default'"
+                class="h-8 px-3 rounded-lg bg-surface-bg border border-surface-border text-xs text-ink focus:outline-none focus:border-brand"
+                @change="(e) => patch({ defaultAspectRatio: (e.target as HTMLSelectElement).value as AppSettings['defaultAspectRatio'] })"
+              >
+                <option value="default">自动（原始比例）</option>
+                <option value="16:9">16:9 宽屏</option>
+                <option value="4:3">4:3 经典</option>
+                <option value="fill">铺满画面</option>
+              </select>
+            </div>
+
+            <div class="setting-slider-card">
+              <div class="flex items-center justify-between">
+                <div>
+                  <p class="setting-title">本地外部播放器路径</p>
+                  <p class="setting-desc">配置 PotPlayer / MPV / VLC 可执行文件，播放页一键拉起</p>
+                </div>
+                <button
+                  type="button"
+                  class="px-3 py-1.5 rounded-lg bg-surface-bg border border-surface-border hover:border-brand text-xs text-ink transition cursor-pointer"
+                  @click="pickExternalPlayer"
+                >
+                  浏览选择 .exe
+                </button>
+              </div>
+              <input
+                v-model="externalPlayerPath"
+                type="text"
+                placeholder="例如：C:\Program Files\DAUM\PotPlayer\PotPlayerMini64.exe"
+                class="w-full h-8 px-3 rounded-lg bg-surface-bg border border-surface-border text-xs text-ink font-mono focus:outline-none focus:border-brand"
+                @blur="patch({ externalPlayerPath: externalPlayerPath.trim() })"
+              />
+            </div>
+          </div>
+        </section>
+
+        <!-- 2. 弹幕设置 -->
+        <section id="sec-danmaku" class="space-y-4">
+          <div class="flex items-center justify-between pb-2 border-b border-surface-border">
+            <h2 class="text-[16px] font-bold text-ink">弹幕设置</h2>
+            <button
+              type="button"
+              class="inline-flex items-center gap-1 text-xs text-ink-muted hover:text-brand transition cursor-pointer"
+              @click="resetDanmakuDefaults"
+            >
+              <RotateCcw class="w-3.5 h-3.5" />
+              恢复弹幕默认
+            </button>
+          </div>
+
+          <!-- 常用国内直连弹幕源 -->
+          <div class="space-y-3">
+            <div class="space-y-2">
+              <p class="text-xs font-semibold text-brand">常用国内直连源（默认开启，全通道并行匹配并优选最多）</p>
+              <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                <div
+                  v-for="ch in primaryDanmakuMeta"
+                  :key="ch.id"
+                  class="setting-row !py-3"
+                >
+                  <div class="min-w-0 pr-2">
+                    <p class="setting-title">{{ ch.name }}</p>
+                    <p class="setting-desc truncate">{{ ch.desc }}</p>
+                  </div>
+                  <button
+                    type="button"
+                    class="toggle-btn shrink-0"
+                    :class="Boolean(s.danmakuSources?.[ch.id]) ? 'toggle-on' : 'toggle-off'"
+                    @click="toggleDanmakuSource(ch.id)"
+                  >
+                    <span
+                      class="toggle-knob"
+                      :class="Boolean(s.danmakuSources?.[ch.id]) ? 'translate-x-5' : 'translate-x-0.5'"
+                    />
+                  </button>
+                </div>
+              </div>
+            </div>
+
+            <div class="space-y-2 pt-1">
+              <p class="text-xs font-semibold text-ink-muted">更多扩展弹幕源（默认关闭，按需一键开启）</p>
+              <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                <div
+                  v-for="ch in extraDanmakuMeta"
+                  :key="ch.id"
+                  class="setting-row !py-3"
+                >
+                  <div class="min-w-0 pr-2">
+                    <p class="setting-title">{{ ch.name }}</p>
+                    <p class="setting-desc truncate">{{ ch.desc }}</p>
+                  </div>
+                  <button
+                    type="button"
+                    class="toggle-btn shrink-0"
+                    :class="Boolean(s.danmakuSources?.[ch.id]) ? 'toggle-on' : 'toggle-off'"
+                    @click="toggleDanmakuSource(ch.id)"
+                  >
+                    <span
+                      class="toggle-knob"
+                      :class="Boolean(s.danmakuSources?.[ch.id]) ? 'translate-x-5' : 'translate-x-0.5'"
+                    />
+                  </button>
+                </div>
+              </div>
+            </div>
+
+            <!-- 自定义弹幕接口配置 -->
+            <div class="setting-slider-card">
+              <div>
+                <p class="setting-title">自定义弹幕接口（可选）</p>
+                <p class="setting-desc">
+                  可填入自建弹幕服务地址与访问密钥；无需额外配置即可使用上方内置直连弹幕源
+                </p>
+              </div>
+              <div class="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                <input
+                  v-model="customDanmakuApi"
+                  type="text"
+                  placeholder="弹幕服务地址，如 http://127.0.0.1:9321"
+                  class="sm:col-span-2 h-8 px-3 rounded-lg bg-surface-bg border border-surface-border text-xs text-ink font-mono focus:outline-none focus:border-brand"
+                />
+                <input
+                  v-model="customDanmakuToken"
+                  type="text"
+                  placeholder="访问密钥（可选）"
+                  class="h-8 px-3 rounded-lg bg-surface-bg border border-surface-border text-xs text-ink font-mono focus:outline-none focus:border-brand"
+                />
+              </div>
+              <div class="flex justify-end">
+                <button
+                  type="button"
+                  class="px-3.5 py-1.5 rounded-lg bg-brand hover:bg-brand-hover text-xs font-medium text-white transition cursor-pointer"
+                  @click="saveCustomDanmakuConfig"
+                >
+                  保存弹幕接口
+                </button>
+              </div>
+            </div>
+          </div>
+
+          <!-- 弹幕过滤与转换 -->
+          <div class="space-y-2.5 pt-2">
+            <p class="text-xs font-semibold text-brand">屏蔽与文本处理</p>
+
+            <div class="setting-slider-card">
+              <div class="flex items-center justify-between">
+                <div>
+                  <p class="setting-title">弹幕关键词屏蔽</p>
+                  <p class="setting-desc">逗号分隔，命中任意词条的弹幕将自动隐藏</p>
+                </div>
+                <button
+                  type="button"
+                  class="px-3 py-1 rounded-lg bg-brand-soft text-brand text-xs font-medium hover:brightness-95 transition cursor-pointer"
+                  @click="saveDanmakuBlockWords"
+                >
+                  保存屏蔽词
+                </button>
+              </div>
+              <input
+                v-model="danmakuBlockText"
+                type="text"
+                placeholder="例如：剧透, 广告, 刷屏"
+                class="w-full h-8 px-3 rounded-lg bg-surface-bg border border-surface-border text-xs text-ink focus:outline-none focus:border-brand"
+              />
+            </div>
+
+            <div class="setting-row">
+              <div>
+                <p class="setting-title">简繁转换</p>
+                <p class="setting-desc">对弹幕文本进行实时繁简转换</p>
+              </div>
+              <select
+                :value="s.danmakuConvertMode || 'none'"
+                class="h-8 px-3 rounded-lg bg-surface-bg border border-surface-border text-xs text-ink focus:outline-none focus:border-brand"
+                @change="(e) => patch({ danmakuConvertMode: (e.target as HTMLSelectElement).value as AppSettings['danmakuConvertMode'] })"
+              >
+                <option value="none">不转换</option>
+                <option value="t2s">繁体转简体</option>
+                <option value="s2t">简体转繁体</option>
+              </select>
+            </div>
+
+            <div class="setting-row">
+              <div>
+                <p class="setting-title">弹幕去重</p>
+                <p class="setting-desc">短时间内相同内容的刷屏弹幕自动合并为一条</p>
+              </div>
+              <button
+                type="button"
+                class="toggle-btn"
+                :class="s.danmakuDedup ? 'toggle-on' : 'toggle-off'"
+                @click="patch({ danmakuDedup: !s.danmakuDedup })"
+              >
+                <span class="toggle-knob" :class="s.danmakuDedup ? 'translate-x-5' : 'translate-x-0.5'" />
+              </button>
+            </div>
+          </div>
+
+          <!-- 弹幕显示与样式 -->
+          <div class="space-y-2.5 pt-2">
+            <p class="text-xs font-semibold text-brand">显示区域、运动与样式</p>
+
+            <div class="setting-slider-card">
+              <div class="flex items-center justify-between">
+                <p class="setting-title">弹幕显示区域</p>
+                <span class="value-pill">{{ s.danmakuAreaPercent ?? 80 }}%</span>
+              </div>
+              <div class="flex items-center gap-1.5 pt-1">
+                <button
+                  v-for="v in areaSteps"
+                  :key="v"
+                  type="button"
+                  class="step-chip"
+                  :class="(s.danmakuAreaPercent ?? 80) === v ? 'step-chip-active' : 'step-chip-idle'"
+                  @click="patch({ danmakuAreaPercent: v, danmakuMarginBottom: `${100 - v}%` })"
+                >
+                  {{ v }}%
+                </button>
+              </div>
+            </div>
+
+            <div class="setting-slider-card">
+              <div class="flex items-center justify-between">
+                <div>
+                  <p class="setting-title">弹幕持续时间</p>
+                  <p class="setting-desc">数值越小弹幕滚动越快，数值越大停留越久</p>
+                </div>
+                <span class="value-pill">{{ s.danmakuDurationSec ?? 8 }} 秒</span>
+              </div>
+              <div class="flex items-center gap-1.5 pt-1">
+                <button
+                  v-for="v in durationSteps"
+                  :key="v"
+                  type="button"
+                  class="step-chip"
+                  :class="(s.danmakuDurationSec ?? 8) === v ? 'step-chip-active' : 'step-chip-idle'"
+                  @click="patch({ danmakuDurationSec: v, danmakuSpeed: v })"
+                >
+                  {{ v }} 秒
+                </button>
+              </div>
+            </div>
+
+            <div class="setting-slider-card">
+              <div class="flex items-center justify-between">
+                <p class="setting-title">弹幕行高</p>
+                <span class="value-pill">{{ (s.danmakuLineHeight ?? 1.4).toFixed(1) }}</span>
+              </div>
+              <input
+                :value="s.danmakuLineHeight ?? 1.4"
+                type="range"
+                min="1.0"
+                max="2.2"
+                step="0.1"
+                class="w-full accent-brand cursor-pointer"
+                @input="(e) => patch({ danmakuLineHeight: Number((e.target as HTMLInputElement).value) })"
+              />
+            </div>
+
+            <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
+              <div class="setting-row !py-3">
+                <div>
+                  <p class="setting-title">跟随视频倍速</p>
+                  <p class="setting-desc">倍速播放时同步调整弹幕速度</p>
+                </div>
+                <button
+                  type="button"
+                  class="toggle-btn shrink-0"
+                  :class="s.danmakuFollowSpeed ? 'toggle-on' : 'toggle-off'"
+                  @click="patch({ danmakuFollowSpeed: !s.danmakuFollowSpeed })"
+                >
+                  <span class="toggle-knob" :class="s.danmakuFollowSpeed ? 'translate-x-5' : 'translate-x-0.5'" />
+                </button>
+              </div>
+
+              <div class="setting-row !py-3">
+                <div>
+                  <p class="setting-title">海量弹幕叠加</p>
+                  <p class="setting-desc">弹幕过多时允许叠加绘制</p>
+                </div>
+                <button
+                  type="button"
+                  class="toggle-btn shrink-0"
+                  :class="s.danmakuMassiveMode ? 'toggle-on' : 'toggle-off'"
+                  @click="patch({ danmakuMassiveMode: !s.danmakuMassiveMode, danmakuAntiOverlap: s.danmakuMassiveMode })"
+                >
+                  <span class="toggle-knob" :class="s.danmakuMassiveMode ? 'translate-x-5' : 'translate-x-0.5'" />
+                </button>
+              </div>
+
+              <div class="setting-row !py-3">
+                <p class="setting-title">顶部弹幕</p>
+                <button
+                  type="button"
+                  class="toggle-btn shrink-0"
+                  :class="s.danmakuShowTop ? 'toggle-on' : 'toggle-off'"
+                  @click="patch({ danmakuShowTop: !s.danmakuShowTop })"
+                >
+                  <span class="toggle-knob" :class="s.danmakuShowTop ? 'translate-x-5' : 'translate-x-0.5'" />
+                </button>
+              </div>
+
+              <div class="setting-row !py-3">
+                <p class="setting-title">底部弹幕</p>
+                <button
+                  type="button"
+                  class="toggle-btn shrink-0"
+                  :class="s.danmakuShowBottom ? 'toggle-on' : 'toggle-off'"
+                  @click="patch({ danmakuShowBottom: !s.danmakuShowBottom })"
+                >
+                  <span class="toggle-knob" :class="s.danmakuShowBottom ? 'translate-x-5' : 'translate-x-0.5'" />
+                </button>
+              </div>
+
+              <div class="setting-row !py-3">
+                <p class="setting-title">滚动弹幕</p>
+                <button
+                  type="button"
+                  class="toggle-btn shrink-0"
+                  :class="s.danmakuShowScroll ? 'toggle-on' : 'toggle-off'"
+                  @click="patch({ danmakuShowScroll: !s.danmakuShowScroll })"
+                >
+                  <span class="toggle-knob" :class="s.danmakuShowScroll ? 'translate-x-5' : 'translate-x-0.5'" />
+                </button>
+              </div>
+
+              <div class="setting-row !py-3">
+                <p class="setting-title">彩色弹幕</p>
+                <button
+                  type="button"
+                  class="toggle-btn shrink-0"
+                  :class="s.danmakuColorEnabled ? 'toggle-on' : 'toggle-off'"
+                  @click="patch({ danmakuColorEnabled: !s.danmakuColorEnabled })"
+                >
+                  <span class="toggle-knob" :class="s.danmakuColorEnabled ? 'translate-x-5' : 'translate-x-0.5'" />
+                </button>
+              </div>
+            </div>
+
+            <div class="setting-row">
+              <div>
+                <p class="setting-title">弹幕描边</p>
+                <p class="setting-desc">在亮色画面下提升文字可读性</p>
+              </div>
+              <button
+                type="button"
+                class="toggle-btn"
+                :class="s.danmakuStroke ? 'toggle-on' : 'toggle-off'"
+                @click="patch({ danmakuStroke: !s.danmakuStroke })"
+              >
+                <span class="toggle-knob" :class="s.danmakuStroke ? 'translate-x-5' : 'translate-x-0.5'" />
+              </button>
+            </div>
+
+            <div v-if="s.danmakuStroke" class="setting-slider-card">
+              <div class="flex items-center justify-between">
+                <p class="setting-title">描边粗细</p>
+                <span class="value-pill">{{ (s.danmakuStrokeWidth ?? 1.5).toFixed(1) }}</span>
+              </div>
+              <input
+                :value="s.danmakuStrokeWidth ?? 1.5"
+                type="range"
+                min="0.5"
+                max="3.0"
+                step="0.25"
+                class="w-full accent-brand cursor-pointer"
+                @input="(e) => patch({ danmakuStrokeWidth: Number((e.target as HTMLInputElement).value) })"
+              />
+            </div>
+
+            <div class="setting-slider-card">
+              <div class="flex items-center justify-between">
+                <p class="setting-title">字体大小</p>
+                <span class="value-pill">{{ s.danmakuFontSize }} px</span>
+              </div>
+              <input
+                :value="s.danmakuFontSize"
+                type="range"
+                min="14"
+                max="36"
+                step="1"
+                class="w-full accent-brand cursor-pointer"
+                @input="(e) => patch({ danmakuFontSize: Number((e.target as HTMLInputElement).value) })"
+              />
+            </div>
+
+            <div class="setting-slider-card">
+              <div class="flex items-center justify-between">
+                <p class="setting-title">字体字重</p>
+                <span class="value-pill">{{ s.danmakuFontWeight ?? 600 }}</span>
+              </div>
+              <div class="flex items-center gap-1.5 pt-1">
+                <button
+                  v-for="v in fontWeightSteps"
+                  :key="v"
+                  type="button"
+                  class="step-chip"
+                  :class="(s.danmakuFontWeight ?? 600) === v ? 'step-chip-active' : 'step-chip-idle'"
+                  @click="patch({ danmakuFontWeight: v })"
+                >
+                  {{ v }}
+                </button>
+              </div>
+            </div>
+
+            <div class="setting-slider-card">
+              <div class="flex items-center justify-between">
+                <p class="setting-title">弹幕不透明度</p>
+                <span class="value-pill">{{ Math.round((s.danmakuOpacity ?? 0.85) * 100) }}%</span>
+              </div>
+              <input
+                :value="s.danmakuOpacity ?? 0.85"
+                type="range"
+                min="0.2"
+                max="1.0"
+                step="0.05"
+                class="w-full accent-brand cursor-pointer"
+                @input="(e) => patch({ danmakuOpacity: Number((e.target as HTMLInputElement).value) })"
+              />
+            </div>
+          </div>
+        </section>
+
+        <!-- 3. 快捷键说明 -->
+        <section id="sec-shortcuts" class="space-y-4">
+          <div class="pb-2 border-b border-surface-border">
+            <h2 class="text-[16px] font-bold text-ink">快捷键说明</h2>
+          </div>
+          <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-xs">
+            <div class="setting-row !py-3">
+              <span class="text-ink">播放 / 暂停</span>
+              <kbd class="kbd-badge">Space</kbd>
+            </div>
+            <div class="setting-row !py-3">
+              <span class="text-ink">快退 / 快进 {{ s.seekStepSec || 10 }} 秒</span>
+              <kbd class="kbd-badge">← / →</kbd>
+            </div>
+            <div class="setting-row !py-3">
+              <span class="text-ink">临时 {{ (s.longPressSpeed || 2).toFixed(1) }}x 倍速</span>
+              <kbd class="kbd-badge">长按 →</kbd>
+            </div>
+            <div class="setting-row !py-3">
+              <span class="text-ink">音量增减</span>
+              <kbd class="kbd-badge">↑ / ↓</kbd>
+            </div>
+            <div class="setting-row !py-3">
+              <span class="text-ink">进入 / 退出全屏</span>
+              <kbd class="kbd-badge">F</kbd>
+            </div>
+          </div>
+        </section>
+
+        <!-- 4. 片源与过滤 -->
+        <section id="sec-sources" class="space-y-4">
+          <div class="pb-2 border-b border-surface-border">
+            <h2 class="text-[16px] font-bold text-ink">片源与过滤</h2>
+          </div>
+
+          <div class="space-y-2.5">
+            <div class="setting-row">
+              <div>
+                <p class="setting-title">纯净内容过滤</p>
+                <p class="setting-desc">自动屏蔽低质擦边分类、解说与预告片</p>
+              </div>
+              <button
+                type="button"
+                class="toggle-btn"
+                :class="s.pureFilter ? 'toggle-on' : 'toggle-off'"
+                @click="patch({ pureFilter: !s.pureFilter })"
+              >
+                <span class="toggle-knob" :class="s.pureFilter ? 'translate-x-5' : 'translate-x-0.5'" />
+              </button>
+            </div>
+
+            <div class="setting-row">
+              <div>
+                <p class="setting-title">启用需代理海外片源</p>
+                <p class="setting-desc">平时不开代理建议关闭，避免拉慢整体解析速度</p>
+              </div>
+              <button
+                type="button"
+                class="toggle-btn"
+                :class="s.showProxySources ? 'toggle-on' : 'toggle-off'"
+                @click="patch({ showProxySources: !s.showProxySources })"
+              >
+                <span class="toggle-knob" :class="s.showProxySources ? 'translate-x-5' : 'translate-x-0.5'" />
+              </button>
+            </div>
+
+            <div class="setting-slider-card">
+              <div class="flex items-center justify-between">
+                <p class="setting-title">影片屏蔽关键词</p>
+                <button
+                  type="button"
+                  class="px-3 py-1 rounded-lg bg-brand-soft text-brand text-xs font-medium hover:brightness-95 transition cursor-pointer"
+                  @click="saveBlockedKeywords"
+                >
+                  保存
+                </button>
+              </div>
+              <textarea
+                v-model="blockedKeywordsText"
+                rows="2"
+                class="w-full p-2.5 rounded-lg bg-surface-bg border border-surface-border text-xs text-ink focus:outline-none focus:border-brand"
+              />
+            </div>
+
+            <div class="setting-slider-card">
+              <div>
+                <p class="setting-title">远端采集源订阅同步</p>
+                <p class="setting-desc">填入 JSON 订阅地址，一键合并新采集源</p>
+              </div>
+              <div class="flex gap-2">
+                <input
+                  v-model="subscriptionUrl"
+                  type="text"
+                  placeholder="https://example.com/sources.json"
+                  class="flex-1 h-8 px-3 rounded-lg bg-surface-bg border border-surface-border text-xs text-ink font-mono focus:outline-none focus:border-brand"
+                />
+                <button
+                  type="button"
+                  :disabled="syncingSub"
+                  class="inline-flex items-center gap-1.5 px-3.5 h-8 rounded-lg bg-brand hover:bg-brand-hover text-xs font-medium text-white transition disabled:opacity-50 cursor-pointer"
+                  @click="syncSubscription"
+                >
+                  <Loader2 v-if="syncingSub" class="w-3.5 h-3.5 animate-spin" />
+                  <span>同步</span>
+                </button>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- 5. 外观与网络 -->
+        <section id="sec-appearance" class="space-y-4">
+          <div class="pb-2 border-b border-surface-border">
+            <h2 class="text-[16px] font-bold text-ink">外观与网络</h2>
+          </div>
+
+          <div class="space-y-2.5">
+            <div class="setting-row">
+              <div>
+                <p class="setting-title">主界面颜色模式</p>
+                <p class="setting-desc">支持纯白浅色模式与深炭黑暗色模式实时切换</p>
+              </div>
+              <select
+                :value="s.themeMode"
+                class="h-8 px-3 rounded-lg bg-surface-bg border border-surface-border text-xs text-ink focus:outline-none focus:border-brand"
+                @change="(e) => patch({ themeMode: (e.target as HTMLSelectElement).value as AppSettings['themeMode'] })"
+              >
+                <option value="light">纯白浅色模式</option>
+                <option value="dark">深色护眼模式</option>
+              </select>
+            </div>
+
+            <div class="setting-row">
+              <div>
+                <p class="setting-title">禁用界面过渡动画</p>
+                <p class="setting-desc">关闭悬停与切页动效，低配设备更顺滑</p>
+              </div>
+              <button
+                type="button"
+                class="toggle-btn"
+                :class="s.disableAnimations ? 'toggle-on' : 'toggle-off'"
+                @click="patch({ disableAnimations: !s.disableAnimations })"
+              >
+                <span class="toggle-knob" :class="s.disableAnimations ? 'translate-x-5' : 'translate-x-0.5'" />
+              </button>
+            </div>
+
+            <div class="setting-slider-card">
+              <div class="flex items-center justify-between">
+                <div>
+                  <p class="setting-title">网络代理模式</p>
+                  <p class="setting-desc">
+                    {{
+                      proxyInfo?.enabled
+                        ? `当前已生效：${proxyInfo.proxyUrl}（${proxyInfo.source}）`
+                        : '当前为直连模式，未启用代理'
+                    }}
+                  </p>
+                </div>
+                <select
+                  :value="s.proxyMode"
+                  class="h-8 px-3 rounded-lg bg-surface-bg border border-surface-border text-xs text-ink focus:outline-none focus:border-brand"
+                  @change="async (e) => { await patch({ proxyMode: (e.target as HTMLSelectElement).value as AppSettings['proxyMode'] }); refreshProxyStatus() }"
+                >
+                  <option value="auto">自动检测系统代理</option>
+                  <option value="manual">手动指定代理</option>
+                  <option value="off">始终直连</option>
+                </select>
+              </div>
+
+              <div v-if="s.proxyMode === 'manual'" class="flex gap-2">
+                <input
+                  v-model="manualProxyUrl"
+                  type="text"
+                  placeholder="http://127.0.0.1:7890"
+                  class="flex-1 h-8 px-3 rounded-lg bg-surface-bg border border-surface-border text-xs text-ink font-mono focus:outline-none focus:border-brand"
+                />
+                <button
+                  type="button"
+                  class="px-3.5 h-8 rounded-lg bg-brand text-xs text-white cursor-pointer"
+                  @click="async () => { await patch({ manualProxyUrl: manualProxyUrl.trim() }, '手动代理已保存'); refreshProxyStatus() }"
+                >
+                  保存
+                </button>
+              </div>
+            </div>
+
+            <div class="setting-slider-card">
+              <div>
+                <p class="setting-title">GitHub 更新下载加速前缀（可选）</p>
+                <p class="setting-desc">直连 GitHub 较慢时可填镜像前缀（留空走官方地址）</p>
+              </div>
+              <div class="flex gap-2">
+                <input
+                  v-model="githubProxyPrefix"
+                  type="text"
+                  placeholder="例如：https://ghfast.top/"
+                  class="flex-1 h-8 px-3 rounded-lg bg-surface-bg border border-surface-border text-xs text-ink font-mono focus:outline-none focus:border-brand"
+                />
+                <button
+                  type="button"
+                  class="px-3.5 h-8 rounded-lg bg-surface-bg border border-surface-border hover:border-brand text-xs text-ink cursor-pointer"
+                  @click="patch({ githubProxyPrefix: githubProxyPrefix.trim() }, '更新加速前缀已保存')"
+                >
+                  保存
+                </button>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- 6. 存储与更新 -->
+        <section id="sec-storage" class="space-y-4">
+          <div class="pb-2 border-b border-surface-border">
+            <h2 class="text-[16px] font-bold text-ink">存储与更新</h2>
+          </div>
+
+          <div class="space-y-2.5">
+            <div class="setting-row">
+              <div>
+                <p class="setting-title">启动时自动检查新版本</p>
+                <p class="setting-desc">当前版本 v{{ appStore.version }}</p>
+              </div>
+              <div class="flex items-center gap-3">
+                <button
+                  type="button"
+                  :disabled="checkingUpdate"
+                  class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-surface-bg border border-surface-border hover:border-brand text-xs text-ink transition cursor-pointer"
+                  @click="manualCheckUpdate"
+                >
+                  <RefreshCw class="w-3.5 h-3.5" :class="{ 'animate-spin text-brand': checkingUpdate }" />
+                  检查更新
+                </button>
+                <button
+                  type="button"
+                  class="toggle-btn"
+                  :class="s.autoCheckUpdate ? 'toggle-on' : 'toggle-off'"
+                  @click="patch({ autoCheckUpdate: !s.autoCheckUpdate })"
+                >
+                  <span class="toggle-knob" :class="s.autoCheckUpdate ? 'translate-x-5' : 'translate-x-0.5'" />
+                </button>
+              </div>
+            </div>
+
+            <div class="grid grid-cols-2 sm:grid-cols-4 gap-2">
+              <button
+                type="button"
+                class="action-card"
+                @click="clearLinesCache"
+              >
+                <RefreshCw class="w-4 h-4 text-brand" />
+                <span>清理线路缓存</span>
+              </button>
+              <button
+                type="button"
+                class="action-card"
+                @click="clearDanmakuCache"
+              >
+                <MessageSquare class="w-4 h-4 text-brand" />
+                <span>清理弹幕缓存</span>
+              </button>
+              <button
+                type="button"
+                class="action-card hover:!border-rose-400"
+                @click="clearWatchHistory"
+              >
+                <Trash2 class="w-4 h-4 text-rose-500" />
+                <span>清空观看历史</span>
+              </button>
+              <button
+                type="button"
+                class="action-card"
+                @click="openDataDir"
+              >
+                <FolderOpen class="w-4 h-4 text-brand" />
+                <span>打开数据目录</span>
+              </button>
+            </div>
+          </div>
+        </section>
+
+        <!-- 7. 关于 -->
+        <section id="sec-about" class="space-y-3">
+          <div class="pb-2 border-b border-surface-border">
+            <h2 class="text-[16px] font-bold text-ink">关于 CineBox</h2>
+          </div>
+          <div class="rounded-xl bg-surface-panel p-4 space-y-2 text-xs text-ink-muted">
+            <div class="flex items-center gap-2 text-ink font-semibold text-sm">
+              <CheckCircle2 class="w-4 h-4 text-brand" />
+              <span>CineBox 桌面聚合影院 v{{ appStore.version }}</span>
+              <span class="px-2 py-0.5 rounded bg-brand-soft text-brand text-[10px]">
+                {{ appStore.isPortable ? '便携版' : '安装版' }}
+              </span>
+            </div>
+            <p class="flex items-center gap-1.5">
+              <Monitor class="w-3.5 h-3.5 shrink-0" />
+              <span>本地数据目录：{{ appStore.dataDir || '-' }}</span>
+            </p>
+            <p class="flex items-center gap-1.5">
+              <Globe class="w-3.5 h-3.5 shrink-0" />
+              <span>内置多通道并行弹幕竞速、流式秒播切源与 HLS 智能去广告代理</span>
+            </p>
+          </div>
+        </section>
+      </div>
+    </div>
+
+    <!-- 右侧悬浮目录锚点（B站桌面端设置页同款） -->
+    <aside class="hidden md:flex w-44 shrink-0 flex-col pt-8 pr-6 pl-2 select-none">
+      <nav class="sticky top-6 space-y-1">
+        <button
+          v-for="item in tocItems"
+          :key="item.id"
+          type="button"
+          class="relative w-full text-left pl-4 py-2 text-[13px] transition cursor-pointer"
+          :class="
+            activeAnchor === item.id
+              ? 'text-brand font-semibold'
+              : 'text-ink-muted hover:text-ink'
+          "
+          @click="scrollToSection(item.id)"
+        >
+          <span
+            v-if="activeAnchor === item.id"
+            class="absolute left-0 top-1/2 -translate-y-1/2 w-[3px] h-4 rounded-full bg-brand"
+          />
+          {{ item.label }}
+        </button>
+      </nav>
+    </aside>
+  </div>
+</template>
+
+<style scoped>
+.setting-row {
+  @apply flex items-center justify-between gap-4 px-4 py-3.5 rounded-xl bg-surface-panel/75 border border-surface-border/70 transition;
+}
+.setting-slider-card {
+  @apply flex flex-col gap-2.5 px-4 py-3.5 rounded-xl bg-surface-panel/75 border border-surface-border/70 transition;
+}
+.setting-title {
+  @apply text-[13px] font-medium text-ink;
+}
+.setting-desc {
+  @apply text-[11px] text-ink-faint mt-0.5;
+}
+.value-pill {
+  @apply px-2.5 py-0.5 rounded-md bg-brand-soft text-brand text-xs font-mono font-semibold shrink-0;
+}
+.toggle-btn {
+  @apply relative w-10 h-5 rounded-full transition-colors duration-200 cursor-pointer shrink-0;
+}
+.toggle-on {
+  @apply bg-brand;
+}
+.toggle-off {
+  @apply bg-ink-faint/30;
+}
+.toggle-knob {
+  @apply block w-4 h-4 rounded-full bg-white shadow transition-transform duration-200;
+}
+.step-chip {
+  @apply px-2.5 py-1 rounded-md text-xs font-mono transition cursor-pointer;
+}
+.step-chip-active {
+  @apply bg-brand text-white font-semibold shadow-sm;
+}
+.step-chip-idle {
+  @apply bg-surface-bg border border-surface-border text-ink-muted hover:text-ink hover:border-brand/40;
+}
+.kbd-badge {
+  @apply px-2.5 py-0.5 rounded-md bg-surface-bg border border-surface-border text-[11px] font-mono text-ink-muted;
+}
+.action-card {
+  @apply flex flex-col items-center justify-center gap-1.5 py-3 px-2 rounded-xl bg-surface-panel/75 border border-surface-border/80 hover:border-brand/50 text-xs text-ink transition cursor-pointer;
+}
+</style>

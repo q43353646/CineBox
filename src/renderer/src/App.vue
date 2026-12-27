@@ -1,0 +1,163 @@
+<script setup lang="ts">
+import { onMounted } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
+import {
+  Bookmark,
+  ChevronLeft,
+  Compass,
+  Moon,
+  Pin,
+  PlayCircle,
+  Search,
+  Server,
+  Settings,
+  Sun
+} from 'lucide-vue-next'
+import TitleBar from './components/TitleBar.vue'
+import UpdateModal from './components/UpdateModal.vue'
+import { useAppStore } from './stores/appStore'
+import { usePlayerStore } from './stores/playerStore'
+
+const route = useRoute()
+const router = useRouter()
+const appStore = useAppStore()
+const playerStore = usePlayerStore()
+
+const navItems = [
+  { path: '/', label: '首页', icon: Compass },
+  { path: '/search', label: '搜索', icon: Search },
+  { path: '/player', label: '播放', icon: PlayCircle },
+  { path: '/library', label: '片单', icon: Bookmark },
+  { path: '/sources', label: '片源', icon: Server }
+]
+
+async function togglePin() {
+  const next = !appStore.settings?.alwaysOnTop
+  await window.cinebox.windowSetAlwaysOnTop(next)
+  if (appStore.settings) appStore.settings.alwaysOnTop = next
+  appStore.showToast(next ? '窗口已置顶' : '已取消窗口置顶')
+}
+
+onMounted(() => {
+  appStore.init()
+})
+</script>
+
+<template>
+  <div class="h-screen w-screen flex bg-surface-bg text-ink overflow-hidden">
+    <!-- B站桌面端风格极浅灰窄侧栏（贯穿全高） -->
+    <aside
+      class="w-[68px] shrink-0 bg-surface-panel border-r border-surface-border flex flex-col items-center py-3 select-none"
+    >
+      <!-- 顶部返回按钮（对齐顶栏高度） -->
+      <div class="h-9 flex items-center justify-center mb-3">
+        <button
+          type="button"
+          title="返回上一页"
+          class="no-drag w-8 h-8 rounded-lg flex items-center justify-center text-ink-muted hover:text-ink hover:bg-surface-hover/80 transition cursor-pointer"
+          @click="router.back()"
+        >
+          <ChevronLeft class="w-4 h-4" />
+        </button>
+      </div>
+
+      <!-- 主导航图标组 -->
+      <div class="flex flex-col items-center gap-2 w-full px-1.5">
+        <button
+          v-for="nav in navItems"
+          :key="nav.path"
+          type="button"
+          class="relative w-full py-2 rounded-xl flex flex-col items-center justify-center gap-1 transition cursor-pointer"
+          :class="
+            route.path === nav.path || (nav.path === '/' && route.path === '/detail')
+              ? 'text-brand font-semibold bg-brand-soft/80'
+              : 'text-ink-muted hover:text-ink hover:bg-surface-hover/65'
+          "
+          @click="router.push(nav.path)"
+        >
+          <component :is="nav.icon" class="w-[19px] h-[19px]" />
+          <span class="text-[11px] leading-none">{{ nav.label }}</span>
+          <span
+            v-if="nav.path === '/player' && playerStore.session"
+            class="absolute top-1.5 right-2.5 w-1.5 h-1.5 rounded-full bg-brand"
+          />
+        </button>
+      </div>
+
+      <!-- 底部功能图标组（深浅模式、窗口置顶、设置） -->
+      <div class="mt-auto flex flex-col items-center gap-1.5 w-full px-2 pt-3 border-t border-surface-border/70">
+        <button
+          type="button"
+          :title="appStore.themeMode === 'dark' ? '切换纯白浅色模式' : '切换深色模式'"
+          class="w-10 h-10 rounded-xl flex items-center justify-center text-ink-muted hover:text-ink hover:bg-surface-hover/70 transition cursor-pointer"
+          @click="appStore.toggleTheme()"
+        >
+          <Sun v-if="appStore.themeMode === 'dark'" class="w-[18px] h-[18px] text-brand-gold" />
+          <Moon v-else class="w-[18px] h-[18px]" />
+        </button>
+
+        <button
+          type="button"
+          title="窗口置顶"
+          class="w-10 h-10 rounded-xl flex items-center justify-center transition cursor-pointer"
+          :class="
+            appStore.settings?.alwaysOnTop
+              ? 'text-brand bg-brand-soft'
+              : 'text-ink-muted hover:text-ink hover:bg-surface-hover/70'
+          "
+          @click="togglePin"
+        >
+          <Pin class="w-[17px] h-[17px]" />
+        </button>
+
+        <button
+          type="button"
+          title="设置"
+          class="w-10 h-10 rounded-xl flex items-center justify-center transition cursor-pointer"
+          :class="
+            route.path === '/settings'
+              ? 'text-brand bg-brand-soft'
+              : 'text-ink-muted hover:text-ink hover:bg-surface-hover/70'
+          "
+          @click="router.push('/settings')"
+        >
+          <Settings class="w-[18px] h-[18px]" />
+        </button>
+      </div>
+    </aside>
+
+    <!-- 右侧主区：纯白顶栏 + 内容画布 -->
+    <div class="flex-1 min-w-0 flex flex-col overflow-hidden bg-surface-bg">
+      <TitleBar />
+      <main class="flex-1 min-w-0 min-h-0 overflow-hidden bg-surface-bg">
+        <router-view />
+      </main>
+    </div>
+
+    <!-- 全局 Toast -->
+    <transition
+      enter-active-class="transition duration-200 ease-out"
+      enter-from-class="opacity-0 translate-y-2"
+      enter-to-class="opacity-100 translate-y-0"
+      leave-active-class="transition duration-150 ease-in"
+      leave-from-class="opacity-100 translate-y-0"
+      leave-to-class="opacity-0 translate-y-2"
+    >
+      <div
+        v-if="appStore.toastMessage"
+        class="fixed bottom-6 left-1/2 -translate-x-1/2 z-50 px-5 py-2.5 rounded-full text-xs font-medium shadow-elevated border backdrop-blur-md"
+        :class="
+          appStore.toastType === 'error'
+            ? 'bg-rose-600 text-white border-rose-500'
+            : appStore.toastType === 'success'
+              ? 'bg-brand text-white border-brand'
+              : 'bg-surface-bg/95 text-ink border-surface-border'
+        "
+      >
+        {{ appStore.toastMessage }}
+      </div>
+    </transition>
+
+    <UpdateModal />
+  </div>
+</template>

@@ -1,0 +1,53 @@
+{
+  "name": "cinebox",
+  "productName": "CineBox",
+  "version": "1.2.1",
+  "description": "CineBox - 全网多源聚合影视与弹幕桌面客户端",
+  "author": "q43353646",
+  "homepage": "https://github.com/q43353646/CineBox",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/q43353646/CineBox.git"
+  },
+  "main": "./out/main/index.js",
+  "scripts": {
+    "dev": "electron-vite dev",
+    "build": "electron-vite build",
+    "preview": "electron-vite preview",
+    "typecheck": "tsc --noEmit -p tsconfig.node.json && tsc --noEmit -p tsconfig.web.json",
+    "test": "vitest run",
+    "build:win": "node scripts/prepare-wincodesign.mjs && npm run build && electron-builder --win --config electron-builder.yml",
+    "build:win:dir": "node scripts/prepare-wincodesign.mjs && npm run build && electron-builder --win --dir --config electron-builder.yml",
+    "icon": "node scripts/generate-icon.mjs",
+    "sync:defaults": "node scripts/sync-defaults.mjs"
+  },
+  "dependencies": {
+    "@xmldom/xmldom": "^0.9.12",
+    "artplayer": "^5.2.3",
+    "artplayer-plugin-danmuku": "^5.2.0",
+    "axios": "^1.8.4",
+    "cheerio": "^1.2.0",
+    "electron-updater": "^6.3.9",
+    "fast-xml-parser": "^4.5.3",
+    "hls.js": "^1.6.2",
+    "https-proxy-agent": "^9.1.1",
+    "lucide-vue-next": "^0.487.0",
+    "pinia": "^3.0.1",
+    "vue": "^3.5.13",
+    "vue-router": "^4.5.0",
+    "xpath": "^0.1.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.13.10",
+    "@vitejs/plugin-vue": "^5.2.1",
+    "autoprefixer": "^10.4.21",
+    "electron": "^35.1.5",
+    "electron-builder": "^25.1.8",
+    "electron-vite": "^3.1.0",
+    "postcss": "^8.5.3",
+    "tailwindcss": "^3.4.17",
+    "typescript": "^5.8.2",
+    "vite": "^6.2.3",
+    "vitest": "^3.1.1"
+  }
+}

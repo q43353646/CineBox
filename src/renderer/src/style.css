@@ -1,0 +1,109 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:root {
+  /* B站桌面端同款纯白画布 + 极浅灰窄侧栏 + 清透翠绿点缀 */
+  --cb-bg: 255 255 255;
+  --cb-panel: 246 247 248;
+  --cb-card: 255 255 255;
+  --cb-subtle: 241 242 243;
+  --cb-hover: 232 235 237;
+  --cb-border: 238 240 242;
+  --cb-text: 24 25 28;
+  --cb-text-muted: 97 102 109;
+  --cb-text-faint: 148 153 160;
+  --cb-accent: 22 163 74;
+  --cb-accent-hover: 21 128 61;
+  --cb-accent-soft: 236 253 245;
+  --cb-accent-soft-text: 21 128 61;
+  --cb-gold: 245 158 11;
+
+  --cb-dm-weight: 600;
+  --cb-dm-stroke: 0 1px 2px rgba(0, 0, 0, 0.9), 0 0 2px rgba(0, 0, 0, 0.9);
+  --cb-dm-line-height: 1.4;
+}
+
+html.dark {
+  /* 深炭黑沉浸暗色模式 + 柔和亮绿点缀 */
+  --cb-bg: 22 23 25;
+  --cb-panel: 30 32 34;
+  --cb-card: 34 36 39;
+  --cb-subtle: 44 46 50;
+  --cb-hover: 54 57 62;
+  --cb-border: 50 53 58;
+  --cb-text: 241 242 244;
+  --cb-text-muted: 162 167 174;
+  --cb-text-faint: 115 120 128;
+  --cb-accent: 52 211 153;
+  --cb-accent-hover: 16 185 129;
+  --cb-accent-soft: 22 58 43;
+  --cb-accent-soft-text: 167 243 208;
+  --cb-gold: 251 191 36;
+}
+
+html.no-anim *,
+html.no-anim *::before,
+html.no-anim *::after {
+  transition-duration: 0.001ms !important;
+  animation-duration: 0.001ms !important;
+}
+
+@layer base {
+  * {
+    box-sizing: border-box;
+  }
+
+  html,
+  body,
+  #app {
+    height: 100%;
+    width: 100%;
+    margin: 0;
+    padding: 0;
+    background-color: rgb(var(--cb-bg));
+    color: rgb(var(--cb-text));
+    transition: background-color 0.2s ease, color 0.2s ease;
+    -webkit-font-smoothing: antialiased;
+  }
+
+  ::-webkit-scrollbar {
+    width: 6px;
+    height: 6px;
+  }
+
+  ::-webkit-scrollbar-track {
+    background: transparent;
+  }
+
+  ::-webkit-scrollbar-thumb {
+    background: rgba(148, 153, 160, 0.28);
+    border-radius: 9999px;
+  }
+
+  ::-webkit-scrollbar-thumb:hover {
+    background: rgba(148, 153, 160, 0.5);
+  }
+}
+
+.drag-region {
+  -webkit-app-region: drag;
+}
+
+.no-drag {
+  -webkit-app-region: no-drag;
+}
+
+/* ArtPlayer 弹幕层动态样式变量接入 */
+.artplayer-app .art-danmuku {
+  font-weight: var(--cb-dm-weight, 600) !important;
+  text-shadow: var(--cb-dm-stroke) !important;
+  line-height: var(--cb-dm-line-height, 1.4) !important;
+}
+
+.artplayer-app .art-control-cinebox-pill {
+  padding: 0 8px !important;
+  font-size: 12px !important;
+  font-weight: 600 !important;
+  letter-spacing: 0.01em;
+}
