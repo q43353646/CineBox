@@ -9,11 +9,23 @@
 <br>
 
 <div>
-  <kbd>Electron 35</kbd> &nbsp;
-  <kbd>Windows 10/11</kbd> &nbsp;
-  <kbd>Vue 3 + TypeScript</kbd> &nbsp;
-  <kbd>ArtPlayer + HLS.js</kbd> &nbsp;
-  <kbd>OpenSource · Free</kbd>
+  <img src="https://img.shields.io/badge/Electron-35-47848F?style=flat-square&logo=electron&logoColor=white" alt="Electron" />
+  <img src="https://img.shields.io/badge/Platform-Windows%2010%2F11-0078D4?style=flat-square" alt="Platform" />
+  <img src="https://img.shields.io/badge/UI-Vue%203%20%2B%20TypeScript-42B883?style=flat-square" alt="UI" />
+  <img src="https://img.shields.io/badge/Player-ArtPlayer%20%2B%20HLS.js-16A34A?style=flat-square" alt="Player" />
+  <img src="https://img.shields.io/badge/OpenSource-Free-10B981?style=flat-square" alt="OpenSource" />
+</div>
+<br />
+<div>
+  <a href="https://github.com/q43353646/CineBox/releases/latest">
+    <img src="https://img.shields.io/github/v/release/q43353646/CineBox?style=flat-square&label=Release" alt="Release" />
+  </a>
+  <a href="https://github.com/q43353646/CineBox/releases">
+    <img src="https://img.shields.io/github/downloads/q43353646/CineBox/total?style=flat-square&label=Downloads" alt="Downloads" />
+  </a>
+  <a href="https://github.com/q43353646/CineBox/stargazers">
+    <img src="https://img.shields.io/github/stars/q43353646/CineBox?style=social" alt="Stars" />
+  </a>
 </div>
 
 <br>
@@ -29,8 +41,15 @@
 </div>
 
 ---
+<div align="center">
+  <img src="assets/preview.png" width="900" alt="CineBox 主界面预览" />
+  <img src="assets/video.png" width="900" alt="CineBox 播放界面预览" />
+  <img src="assets/setting.png" width="900" alt="CineBox 设置页面预览" />
+</div>
 
-**CineBox Desktop** 是一款基于 Electron + Vue 3 + TypeScript + ArtPlayer 构建的 Windows 桌面影视聚合与弹幕客户端。采用**标准采集源（MacCMS）+ 在线影视/番剧网页规则（CSS / XPath / REST API）**双轨并发架构，内置本地 m3u8 代理与广告切片剥离、15 平台并发弹幕聚合、精准相关性过滤与历史搜索，并原生对接 **GitHub Releases 自动检测更新**。
+---
+
+**CineBox Desktop** 是一款基于 Electron + Vue 3 + TypeScript + ArtPlayer 构建的 Windows 桌面影视聚合与弹幕客户端。采用 **标准采集源（MacCMS）+ 在线影视/番剧网页规则（CSS / XPath / REST API）** 双轨并发架构，内置本地 m3u8 代理与广告切片剥离、15 平台并发弹幕聚合、精准相关性过滤与历史搜索，并原生对接 **GitHub Releases 自动检测更新**。
 
 ---
 
