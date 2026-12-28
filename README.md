@@ -41,14 +41,30 @@
 </div>
 
 ---
-<div align="center">
-  <img src="assets/preview.png" width="900" alt="CineBox 主界面预览" />
-  <img src="assets/video.png" width="900" alt="CineBox 播放界面预览" />
-</div>
+
+**CineBox** 是一款基于 **Electron + Vue 3 + TypeScript + ArtPlayer（Windows 桌面端）** 与 **Capacitor 7 + Kotlin 原生插件 + Media3 ExoPlayer（Android 移动端）** 构建的跨平台影视聚合与弹幕客户端。采用 **标准采集源（MacCMS）+ 在线影视/番剧网页规则（CSS / XPath / REST API）** 双轨并发架构，内置本地 m3u8 代理与广告切片剥离、多通道弹幕聚合、智能集数匹配、WebDAV 多设备进度同步，并支持 **Windows 与 Android 双端对接 GitHub Releases 自动检测更新**。
 
 ---
 
-**CineBox** 是一款基于 **Electron + Vue 3 + TypeScript + ArtPlayer（Windows 桌面端）** 与 **Capacitor 7 + Kotlin 原生插件 + Media3 ExoPlayer（Android 移动端）** 构建的跨平台影视聚合与弹幕客户端。采用 **标准采集源（MacCMS）+ 在线影视/番剧网页规则（CSS / XPath / REST API）** 双轨并发架构，内置本地 m3u8 代理与广告切片剥离、多通道弹幕聚合、智能集数匹配、WebDAV 多设备进度同步，并支持 **Windows 与 Android 双端对接 GitHub Releases 自动检测更新**。
+## 应用界面展示 Screenshots
+
+### PC 端（Windows）
+
+<div align="center">
+  <img src="assets/preview.png" width="860" alt="CineBox PC 端主界面预览" />
+  <br /><br />
+  <img src="assets/video.png" width="860" alt="CineBox PC 端播放与弹幕界面预览" />
+</div>
+
+### 移动端（Android）
+
+<div align="center">
+  <img src="assets/app_preview.jpg" width="300" alt="CineBox 移动端发现首页" />
+  &nbsp;&nbsp;&nbsp;&nbsp;
+  <img src="assets/app_video1.jpg" width="300" alt="CineBox 移动端竖屏弹幕播放与详情选集页" />
+  <br /><br />
+  <img src="assets/app_video2.jpg" width="760" alt="CineBox 移动端横屏全屏弹幕播放页" />
+</div>
 
 ---
 
@@ -60,7 +76,8 @@
 - **原地电视遥控面板**：播放器右上角新增纯矢量 `TV` 投屏入口；投屏后本机自动静音暂停并原地切换为遥控面板（实时进度拖动、播放/暂停、电视音量调节、换设备、退出投屏带回进度续播），竖屏下半区选集与换源直接向同一台电视无缝续推。
 
 ### 2. 移动端全面视觉与操控重构
-- **腾讯视频风横屏播放器 + 异形屏避让**：移除异常的画中画按钮与 `-15s / +15s`，全面适配 `DisplayCutout` 异形屏/挖孔左右安全区；底栏升级为两行极简操控（播放/下一集/进度条/时长 + 左弹幕 / 右清晰度、倍速、选集），左侧独立矢量挂锁图标。
+- **腾讯视频风横屏播放器 + B 站同款顶部状态栏**：移除异常的画中画按钮与 `-15s / +15s`，全面适配 `DisplayCutout` 异形屏/挖孔左右安全区；横屏呼出控制层时在顶部新增居中系统时间 + 右上网络类型胶囊与矢量电量图标（竖屏不与系统栏重复）；底栏升级为两行极简操控，左侧独立矢量挂锁图标。
+- **移动端网页规则全链路对齐桌面端**：补齐手机端聚合搜索双轨流式检索（MacCMS + 全量已启用网页/番剧规则）、分类型测活、升级自动合并新规则与 Kazumi JSON 导入，并加固原生隐藏 WebView 网页流采样兼容性。
 - **横竖屏选集双 Tab 与 4 列等宽方格**：横屏点「选集」默认直达 `选集 | 全部线路` 双 Tab 的选集页，无需翻越线路；横竖屏全部选集统一采用 4 列严格等宽等高方格（不足 4 列末尾自动补位不拉宽），支持 30 集分组与正序/倒序一键切换。
 - **爱奇艺风首页与搜索/片单精简**：首页移除不可输入的伪搜索框并在右上角补齐深浅色按钮（各页面主题按钮均保留），筛选区改为单行横滑、海报网格改为一排 3 列标准 `2:3` 竖卡；搜索页取消热门搜索并重构为 2:3 不裁切紧凑横卡（仅保留最多集数与总线路数，整卡直进）；片单页顶部改为单行不换行分段栏，精简历史卡片。
 
