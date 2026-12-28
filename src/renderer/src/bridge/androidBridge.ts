@@ -34,8 +34,11 @@ import { resolveRenderablePosterUrl, stripLocalImageProxyUrl } from '@shared/pos
 import { MobileDanmakuEngine, parseBilibiliXmlDanmaku } from '@core/mobileDanmakuCore'
 import {
   MobileMediaEngine,
+  mergeDefaultWebRules,
   normalizeTitle,
-  parseMacCmsResponse
+  parseImportedWebRulesForMobile,
+  parseMacCmsResponse,
+  scoreTitleRelevance
 } from '@core/mobileSourceCore'
 import {
   performWebDavSync,
@@ -253,6 +256,10 @@ export function createAndroidCineBoxApi(): Window['cinebox'] {
   let localDanmakuCache: Record<string, DanmakuItem[]> | null = null
   let localReviewsCache: Record<string, MediaReviewItem[]> | null = null
   const lineCache = new Map<string, { at: number; lines: SourceLine[]; meta?: Partial<AggregatedSearchResult> }>()
+  let activeSearchToken = 0
+  const cancelActiveSearch = () => {
+    activeSearchToken++
+  }
 
   // Event listeners
   const linesChunkListeners = new Set<(ev: LinesChunkEvent) => void>()
@@ -377,10 +384,10 @@ export function createAndroidCineBoxApi(): Window['cinebox'] {
   const loadWebRules = async (): Promise<WebSiteRule[]> => {
     if (webRulesCache) return webRulesCache
     const saved = await prefGet<WebSiteRule[] | null>('webRules', null)
-    if (saved && saved.length > 0) {
-      webRulesCache = saved
-    } else {
-      webRulesCache = (defaultWebRulesJson as unknown as WebSiteRule[]).map((r) => ({ ...r }))
+    const defaults = defaultWebRulesJson as unknown as WebSiteRule[]
+    const { rules, changed } = mergeDefaultWebRules(saved, defaults)
+    webRulesCache = rules
+    if (changed) {
       await prefSet('webRules', webRulesCache)
     }
     return webRulesCache
@@ -560,17 +567,140 @@ export function createAndroidCineBoxApi(): Window['cinebox'] {
     },
 
     searchAll: async (query: string) => {
-      const s = await loadSettings()
-      const sources = await loadSources()
-      const results = await mediaEngine.searchMacSources(query, sources, {
-        pureFilter: s.pureFilter,
-        blockedKeywords: s.blockedKeywords,
-        onProgress: (doneSources, totalSources) => {
-          searchProgressListeners.forEach((cb) => cb({ query, doneSources, totalSources }))
+      const cleanQuery = String(query || '').trim()
+      if (!cleanQuery) return []
+
+      const myToken = ++activeSearchToken
+      const isCancelled = () => myToken !== activeSearchToken
+
+      await ensureProxyStarted()
+      const [s, sources, webRules] = await Promise.all([loadSettings(), loadSources(), loadWebRules()])
+      if (isCancelled()) return []
+
+      const activeMacCount = sources.filter((src) => src.enabled).length
+      const activeWebCount = webRules.filter(
+        (r) => r.enabled && (!r.requiresProxy || s.showProxySources)
+      ).length
+      const totalSources = activeMacCount + activeWebCount
+      let macDone = 0
+      let webDone = 0
+
+      const merged = new Map<string, AggregatedSearchResult>()
+      const lineKeyOf = (l: SourceLine) => `${l.sourceId}:${l.vodId}:${l.playFrom}`
+
+      const emitProgress = () => {
+        if (isCancelled()) return
+        searchProgressListeners.forEach((cb) =>
+          cb({ query: cleanQuery, doneSources: macDone + webDone, totalSources })
+        )
+      }
+
+      const buildSortedList = (): AggregatedSearchResult[] => {
+        const list = Array.from(merged.values()).map((item) => ({
+          ...item,
+          poster: item.poster ? wrapImage(item.poster) : '',
+          lines: rankLines(item.lines)
+        }))
+        list.sort((a, b) => {
+          const relDiff = scoreTitleRelevance(b.title, cleanQuery) - scoreTitleRelevance(a.title, cleanQuery)
+          if (relDiff !== 0) return relDiff
+          return b.lines.length - a.lines.length
+        })
+        return list
+      }
+
+      let lastEmitAt = 0
+      const emitChunk = (done: boolean, force = false) => {
+        if (isCancelled()) return
+        const now = Date.now()
+        if (!force && !done && now - lastEmitAt < 180) return
+        lastEmitAt = now
+        const results = buildSortedList()
+        searchChunkListeners.forEach((cb) => cb({ query: cleanQuery, results, done }))
+      }
+
+      const mergeItem = (incoming: AggregatedSearchResult) => {
+        const normKey = normalizeTitle(incoming.title) || incoming.key
+        const existing = merged.get(normKey)
+        if (!existing) {
+          merged.set(normKey, {
+            ...incoming,
+            key: normKey,
+            lines: [...incoming.lines]
+          })
+          return
         }
-      })
-      searchChunkListeners.forEach((cb) => cb({ query, results, done: true }))
-      return results
+        if (!existing.poster && incoming.poster) existing.poster = incoming.poster
+        if (!existing.description && incoming.description) existing.description = incoming.description
+        if (!existing.actors && incoming.actors) existing.actors = incoming.actors
+        if (!existing.year && incoming.year) existing.year = incoming.year
+        if (!existing.area && incoming.area) existing.area = incoming.area
+        if (!existing.typeName && incoming.typeName) existing.typeName = incoming.typeName
+        if (!existing.remarks && incoming.remarks) existing.remarks = incoming.remarks
+        const seenKeys = new Set(existing.lines.map(lineKeyOf))
+        for (const l of incoming.lines) {
+          const k = lineKeyOf(l)
+          if (!seenKeys.has(k)) {
+            seenKeys.add(k)
+            existing.lines.push(l)
+          }
+        }
+      }
+
+      emitProgress()
+
+      const macTask = mediaEngine
+        .searchMacSources(cleanQuery, sources, {
+          pureFilter: s.pureFilter,
+          blockedKeywords: s.blockedKeywords,
+          onProgress: (done) => {
+            macDone = done
+            emitProgress()
+          }
+        })
+        .then((macResults) => {
+          if (isCancelled()) return
+          for (const r of macResults) mergeItem(r)
+          emitChunk(false, true)
+        })
+        .catch(() => {
+          macDone = activeMacCount
+          emitProgress()
+        })
+
+      const webTask = mediaEngine
+        .searchAllWebRules(cleanQuery, webRules, {
+          showProxySources: s.showProxySources,
+          maxConcurrency: 5,
+          isCancelled,
+          onProgress: (done) => {
+            webDone = done
+            emitProgress()
+          },
+          onHit: (hit) => {
+            if (isCancelled()) return
+            const key = normalizeTitle(hit.title) || hit.title
+            mergeItem({
+              key,
+              title: hit.title,
+              poster: hit.poster,
+              remarks: hit.remarks,
+              typeName: hit.typeName,
+              lines: hit.lines
+            })
+            emitChunk(false)
+          }
+        })
+        .catch(() => {
+          webDone = activeWebCount
+          emitProgress()
+        })
+
+      await Promise.all([macTask, webTask])
+      if (isCancelled()) return buildSortedList()
+      const finalList = buildSortedList()
+      emitChunk(true, true)
+      return finalList
     },
 
     resolveMacLines: async ({ title }) => {
@@ -877,20 +1007,25 @@ export function createAndroidCineBoxApi(): Window['cinebox'] {
         return !r.requiresProxy && (r.category || 'cinema') === onlyCategory
       })
       const checkedMap = new Map<string, WebSiteRule>()
-      for (const r of targets.slice(0, 12)) {
-        const res = await mediaEngine.testWebRule(r)
-        checkedMap.set(res.id, res)
+      let cursor = 0
+      const worker = async () => {
+        while (cursor < targets.length) {
+          const rule = targets[cursor++]
+          const res = await mediaEngine.testWebRule(rule)
+          checkedMap.set(res.id, res)
+        }
       }
+      await Promise.all(Array.from({ length: Math.min(5, targets.length) }, () => worker()))
       webRulesCache = all.map((r) => checkedMap.get(r.id) || r)
       await prefSet('webRules', webRulesCache)
       return webRulesCache
     },
     importWebRulesJson: async (rawText: string) => {
       const parsed = JSON.parse(rawText)
-      const arr = Array.isArray(parsed) ? parsed : [parsed]
+      const incoming = parseImportedWebRulesForMobile(parsed)
       const existing = await loadWebRules()
-      const seen = new Set(existing.map((r) => r.baseUrl))
-      const toAdd = arr.filter((r) => r?.baseUrl && !seen.has(r.baseUrl)) as WebSiteRule[]
+      const seen = new Set(existing.map((r) => r.baseUrl.toLowerCase()))
+      const toAdd = incoming.filter((r) => r.baseUrl && !seen.has(r.baseUrl.toLowerCase()))
       webRulesCache = [...existing, ...toAdd]
       await prefSet('webRules', webRulesCache)
       return { added: toAdd.length, total: webRulesCache.length, rules: webRulesCache }
@@ -1079,6 +1214,8 @@ export function createAndroidCineBoxApi(): Window['cinebox'] {
     // ---- Android Native Media3 ExoPlayer Activity ----
     openNativePlayer: async (payload: NativePlayerOpenPayload): Promise<NativePlayerResult | null> => {
       if (!Capacitor.isNativePlatform()) return null
+      // 进入播放前立即中止搜索页残留网页抓取任务，释放移动端网络带宽确保首帧起播
+      cancelActiveSearch()
       const base = await ensureProxyStarted()
       const fullPayload: NativePlayerOpenPayload = {
         ...payload,

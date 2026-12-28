@@ -68,6 +68,7 @@ export async function launchMobileNativePlayback(
     initialEpisodeIndex?: number
     initialEpisodeName?: string
     initialPositionSec?: number
+    continueStreamLines?: boolean
   }
 ): Promise<void> {
   const appStore = useAppStore()
@@ -209,13 +210,13 @@ export async function launchMobileNativePlayback(
     triggerDanmakuFetch(epIdx + 1, initialEp.name)
   }
 
-  // 后台并发流式拉取全网线路（无论初始是否有线路，都确保补齐所有可用源；若已有搜索传来的线路则不重复卡顿）
-  const shouldStreamLines = liveLines.length === 0
+  // 后台并发流式拉取全网线路（若初始无线路，或用户趁搜索未结束就抢先点开，均继续在后台补齐全部可用源）
+  const shouldStreamLines = liveLines.length === 0 || Boolean(options?.continueStreamLines)
   if (shouldStreamLines) {
     const reqId = `mob_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`
-    const seen = new Set<string>()
-    const collected: SourceLine[] = []
     const lineKeyOf = (l: SourceLine) => `${l.sourceId}:${l.vodId}:${l.playFrom}`
+    const seen = new Set<string>(liveLines.map(lineKeyOf))
+    const collected: SourceLine[] = [...liveLines]
 
     unsubLines = window.cinebox.onLinesChunk((ev) => {
       if (sessionClosed || ev.requestId !== reqId) return
@@ -235,7 +236,15 @@ export async function launchMobileNativePlayback(
             .catch(() => {})
         }
       } else {
-        liveLines = ev.lines.length > 0 ? ev.lines : collected
+        const mergedFinal = [...ev.lines]
+        const finalSeen = new Set(mergedFinal.map(lineKeyOf))
+        for (const oldLine of collected) {
+          if (!finalSeen.has(lineKeyOf(oldLine))) {
+            finalSeen.add(lineKeyOf(oldLine))
+            mergedFinal.push(oldLine)
+          }
+        }
+        liveLines = mergedFinal.length > 0 ? mergedFinal : collected
         window.cinebox
           .pushNativeLines({
             lines: liveLines,

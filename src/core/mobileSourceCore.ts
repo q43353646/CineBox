@@ -9,6 +9,8 @@ import type {
   CatalogResponse,
   EpisodeItem,
   KazumiApiRequestConfig,
+  KazumiChapterApiConfig,
+  KazumiSearchApiConfig,
   MediaCreditItem,
   MediaDetail,
   MediaReviewItem,
@@ -69,6 +71,281 @@ export function isTitleRelevantToQuery(title: string, query: string): boolean {
   }
   if (latin.length > 0 && latin.every((tk) => rawTitle.includes(tk))) return true
   return false
+}
+
+export function scoreTitleRelevance(title: string, query: string): number {
+  const normTitle = normalizeTitle(title)
+  const normQuery = normalizeTitle(query)
+  if (!normTitle || !normQuery) return 0
+  if (normTitle === normQuery) return 100
+  if (normTitle.startsWith(normQuery)) return 80
+  if (normTitle.includes(normQuery)) return 65
+  if (normQuery.includes(normTitle)) return 45
+  return 20
+}
+
+function stableShortHash(input: string): string {
+  let h1 = 0x811c9dc5
+  let h2 = 0x9e3779b9
+  for (let i = 0; i < input.length; i++) {
+    const ch = input.charCodeAt(i)
+    h1 ^= ch
+    h1 = Math.imul(h1, 0x01000193) >>> 0
+    h2 ^= ch + ((i * 31) & 0xff)
+    h2 = Math.imul(h2, 0x85ebca6b) >>> 0
+  }
+  return `${h1.toString(16).padStart(8, '0')}${h2.toString(16).padStart(8, '0')}`.slice(0, 10)
+}
+
+function isKazumiRuleObject(o: Record<string, unknown>): boolean {
+  return Boolean(
+    typeof o.baseURL === 'string' ||
+      typeof o.searchList === 'string' ||
+      typeof o.chapterRoads === 'string' ||
+      o.searchApiConfig ||
+      o.chapterApiConfig
+  )
+}
+
+export function parseImportedWebRulesForMobile(input: unknown): WebSiteRule[] {
+  const arr = Array.isArray(input)
+    ? input
+    : input && typeof input === 'object' && Array.isArray((input as Record<string, unknown>).rules)
+      ? ((input as Record<string, unknown>).rules as unknown[])
+      : input && typeof input === 'object'
+        ? [input]
+        : []
+
+  const out: WebSiteRule[] = []
+  const seen = new Set<string>()
+  for (const item of arr) {
+    if (!item || typeof item !== 'object') continue
+    const o = item as Record<string, unknown>
+
+    if (isKazumiRuleObject(o)) {
+      const rawBase = String(o.baseURL || o.baseUrl || '').trim().replace(/\/+$/, '')
+      if (!rawBase) continue
+      const name = String(o.name || '高清番剧源').trim()
+      const dedupKey = rawBase.toLowerCase()
+      if (seen.has(dedupKey)) continue
+
+      const isApiSearch = o.searchMode === 'api' || Boolean(o.searchApiConfig)
+      const isApiChapter = o.chapterMode === 'api' || Boolean(o.chapterApiConfig)
+      const rawSearchUrl = String(o.searchURL || o.searchUrl || '')
+        .trim()
+        .replace(/@keyword/g, '{keyword}')
+      const searchList = String(o.searchList || '').trim()
+      const chapterResult = String(o.chapterResult || '').trim()
+
+      if (!isApiSearch && (!rawSearchUrl || !searchList)) continue
+      if (!isApiChapter && !chapterResult) continue
+
+      seen.add(dedupKey)
+      const antiCrawler = o.antiCrawlerConfig as { enabled?: boolean } | undefined
+      const hasCaptcha = Boolean(antiCrawler?.enabled)
+      const idHash = stableShortHash(`kazumi:${name}:${rawBase}`)
+
+      out.push({
+        id: `kazumi_${idHash}`,
+        name,
+        category: 'anime',
+        requiresProxy: false,
+        baseUrl: rawBase,
+        enabled: !hasCaptcha,
+        ruleFormat: 'kazumi',
+        searchMode: isApiSearch ? 'api' : 'xpath',
+        chapterMode: isApiChapter ? 'api' : 'xpath',
+        usePost: Boolean(o.usePost),
+        referer: o.referer ? String(o.referer).trim() : undefined,
+        userAgent: o.userAgent ? String(o.userAgent).trim() : undefined,
+        searchUrl: rawSearchUrl,
+        searchItemSelector: searchList,
+        searchTitleSelector: String(o.searchName || './/a').trim(),
+        searchLinkSelector: String(o.searchResult || './/a').trim(),
+        episodeGroupSelector: o.chapterRoads ? String(o.chapterRoads).trim() : undefined,
+        episodeItemSelector: chapterResult,
+        searchApiConfig: o.searchApiConfig as KazumiSearchApiConfig | undefined,
+        chapterApiConfig: o.chapterApiConfig as KazumiChapterApiConfig | undefined,
+        needsSniff: true,
+        qualityHint: hasCaptcha ? '需验证码 · 默认关闭' : isApiSearch ? '高速番剧源' : '高清番剧源'
+      })
+      continue
+    }
+
+    const baseUrl = String(o.baseUrl || '').trim().replace(/\/+$/, '')
+    const searchUrl = String(o.searchUrl || '').trim()
+    const searchItemSelector = String(o.searchItemSelector || '').trim()
+    const episodeItemSelector = String(o.episodeItemSelector || '').trim()
+    const isApiSearch = o.searchMode === 'api' && Boolean(o.searchApiConfig)
+    const isApiChapter = o.chapterMode === 'api' && Boolean(o.chapterApiConfig)
+    if (!baseUrl) continue
+    if (!isApiSearch && (!searchUrl || !searchItemSelector)) continue
+    if (!isApiChapter && !episodeItemSelector) continue
+    if (seen.has(baseUrl.toLowerCase())) continue
+    seen.add(baseUrl.toLowerCase())
+
+    const requiresProxy = Boolean(o.requiresProxy || o.category === 'proxy')
+    const rawCat = String(o.category || (requiresProxy ? 'proxy' : 'cinema'))
+    const category: WebRuleCategory =
+      requiresProxy || rawCat === 'proxy'
+        ? 'proxy'
+        : rawCat === 'featured' || rawCat === 'anime'
+          ? rawCat
+          : 'cinema'
+    const idHash = stableShortHash(baseUrl)
+
+    out.push({
+      id: String(o.id || `web_${idHash}`),
+      name: String(o.name || '网页规则源').trim(),
+      category,
+      requiresProxy,
+      baseUrl,
+      enabled: o.enabled !== false,
+      ruleFormat: (o.ruleFormat as 'css' | 'kazumi' | undefined) || 'css',
+      searchMode: o.searchMode as 'css' | 'xpath' | 'api' | undefined,
+      chapterMode: o.chapterMode as 'css' | 'xpath' | 'api' | undefined,
+      usePost: Boolean(o.usePost),
+      referer: o.referer ? String(o.referer).trim() : undefined,
+      userAgent: o.userAgent ? String(o.userAgent).trim() : undefined,
+      searchUrl,
+      searchItemSelector,
+      searchTitleSelector: String(o.searchTitleSelector || 'a').trim(),
+      searchLinkSelector: String(o.searchLinkSelector || 'a').trim(),
+      searchPosterSelector: o.searchPosterSelector ? String(o.searchPosterSelector).trim() : undefined,
+      searchRemarksSelector: o.searchRemarksSelector ? String(o.searchRemarksSelector).trim() : undefined,
+      episodeGroupSelector: o.episodeGroupSelector ? String(o.episodeGroupSelector).trim() : undefined,
+      episodeGroupNameSelector: o.episodeGroupNameSelector
+        ? String(o.episodeGroupNameSelector).trim()
+        : undefined,
+      episodeItemSelector,
+      searchApiConfig: o.searchApiConfig as KazumiSearchApiConfig | undefined,
+      chapterApiConfig: o.chapterApiConfig as KazumiChapterApiConfig | undefined,
+      needsSniff: o.needsSniff !== false,
+      qualityHint: o.qualityHint ? String(o.qualityHint).trim() : '高清网页源'
+    })
+  }
+  return out
+}
+
+export function mergeDefaultWebRules(
+  saved: WebSiteRule[] | null,
+  defaults: WebSiteRule[]
+): { rules: WebSiteRule[]; changed: boolean } {
+  if (!saved || saved.length === 0) {
+    return {
+      rules: defaults.map((r) => ({ ...r, baseUrl: String(r.baseUrl || '').trim().replace(/\/+$/, '') })),
+      changed: true
+    }
+  }
+
+  const obsoleteIds = new Set(['web_ncat_tpl', 'web_libvio_tpl'])
+  const seenUrl = new Set<string>()
+  const seenId = new Set<string>()
+  const cleaned: WebSiteRule[] = []
+  let changed = false
+
+  for (const r of saved) {
+    if (!r || obsoleteIds.has(r.id)) {
+      changed = true
+      continue
+    }
+    const normUrl = String(r.baseUrl || '').trim().replace(/\/+$/, '')
+    if (!normUrl || seenUrl.has(normUrl.toLowerCase())) {
+      changed = true
+      continue
+    }
+    seenUrl.add(normUrl.toLowerCase())
+
+    let nextId = String(r.id || '').trim()
+    if (!nextId || nextId === 'web_aHR0cHM6Ly' || seenId.has(nextId)) {
+      nextId = `web_${stableShortHash(`${r.ruleFormat || 'web'}:${r.name}:${normUrl}`)}`
+      changed = true
+    }
+    seenId.add(nextId)
+
+    let nextHint = r.qualityHint
+    if (nextHint && /kazumi/i.test(nextHint)) {
+      nextHint = /api/i.test(nextHint) ? '高速番剧源' : '高清番剧源'
+      changed = true
+    }
+    if (normUrl !== r.baseUrl) changed = true
+    cleaned.push({ ...r, id: nextId, baseUrl: normUrl, qualityHint: nextHint })
+  }
+
+  const existingMap = new Map(cleaned.map((r) => [r.baseUrl.toLowerCase(), r]))
+  for (const def of defaults) {
+    const normDefUrl = String(def.baseUrl || '').trim().replace(/\/+$/, '')
+    if (!normDefUrl) continue
+    const old = existingMap.get(normDefUrl.toLowerCase())
+    if (!old) {
+      const copy = { ...def, baseUrl: normDefUrl }
+      cleaned.push(copy)
+      existingMap.set(normDefUrl.toLowerCase(), copy)
+      changed = true
+    } else if (!old.category || old.requiresProxy === undefined) {
+      old.category = def.category
+      old.requiresProxy = def.requiresProxy
+      changed = true
+    }
+  }
+
+  return { rules: cleaned, changed }
+}
+
+export interface MobileWebSearchHit {
+  ruleId: string
+  ruleName: string
+  title: string
+  detailUrl: string
+  poster: string
+  remarks: string
+  latencyMs: number
+  qualityHint?: string
+}
+
+export function selectWebRulesForMedia(
+  allRules: WebSiteRule[],
+  ctx: { typeName?: string; area?: string; showProxySources: boolean }
+): WebSiteRule[] {
+  const active = allRules.filter((r) => {
+    if (!r.enabled) return false
+    if (r.requiresProxy && !ctx.showProxySources) return false
+    return true
+  })
+  if (active.length === 0) return []
+
+  const hint = `${ctx.typeName || ''} ${ctx.area || ''}`
+  const isAnime = /动漫|动画|番剧|二次元/.test(hint)
+  const isFeatured = /韩|美|日|港|台|泰|英|欧|海外|tvb|粤语/i.test(hint)
+
+  const priority = (r: WebSiteRule): number => {
+    const cat = r.requiresProxy ? 'proxy' : r.category || 'cinema'
+    if (isAnime) {
+      if (cat === 'anime') return 1
+      if (cat === 'cinema') return 2
+      if (cat === 'featured') return 3
+      return 4
+    }
+    if (isFeatured) {
+      if (cat === 'featured') return 1
+      if (cat === 'cinema') return 2
+      if (cat === 'proxy') return 3
+      return 4
+    }
+    if (cat === 'cinema') return 1
+    if (cat === 'featured') return 2
+    if (cat === 'proxy') return 3
+    return 4
+  }
+
+  return [...active].sort((a, b) => {
+    const pDiff = priority(a) - priority(b)
+    if (pDiff !== 0) return pDiff
+    const aOk = a.status === 'ok' ? 0 : a.status === 'error' ? 2 : 1
+    const bOk = b.status === 'ok' ? 0 : b.status === 'error' ? 2 : 1
+    if (aOk !== bOk) return aOk - bOk
+    return (a.latencyMs || 5000) - (b.latencyMs || 5000)
+  })
 }
 
 export function isBlockedByPureFilter(text: string, enabled: boolean, keywords: string[]): boolean {
@@ -928,133 +1205,161 @@ export class MobileMediaEngine {
     return safeParseJson(res.text)
   }
 
-  async resolveWebLinesForTitle(
-    title: string,
-    allRules: WebSiteRule[],
-    options: { showProxySources: boolean; typeName?: string; area?: string; onChunk?: (lines: SourceLine[]) => void }
-  ): Promise<SourceLine[]> {
-    const active = allRules.filter((r) => r.enabled && (!r.requiresProxy || options.showProxySources))
-    const hint = `${options.typeName || ''} ${options.area || ''}`
-    const isAnime = /动漫|动画|番剧|二次元/.test(hint)
-    const rules = active
-      .filter((r) => {
-        const cat = r.requiresProxy ? 'proxy' : r.category || 'cinema'
-        if (isAnime) return cat === 'anime' || cat === 'cinema' || cat === 'proxy'
-        if (cat === 'anime' && hint.trim().length > 0) return false
-        return true
+  private async fetchWebHtml(url: string, rule: WebSiteRule, timeoutMs = 8000, usePost = false): Promise<string> {
+    const headers: Record<string, string> = {
+      'User-Agent': rule.userAgent || DESKTOP_UA,
+      Referer: rule.referer || rule.baseUrl,
+      Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+      ...(rule.headers || {})
+    }
+    if (usePost) {
+      const qIdx = url.indexOf('?')
+      const endpoint = qIdx >= 0 ? url.slice(0, qIdx) : url
+      const formBody = qIdx >= 0 ? url.slice(qIdx + 1) : ''
+      const res = await this.transport.request({
+        url: endpoint,
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8',
+          ...headers
+        },
+        body: formBody,
+        timeoutMs,
+        requiresProxy: Boolean(rule.requiresProxy)
       })
-      .slice(0, 14)
-
-    const targetNorm = normalizeTitle(title)
-    const allLines: SourceLine[] = []
-    let cursor = 0
-
-    const worker = async () => {
-      while (cursor < rules.length) {
-        const rule = rules[cursor++]
-        try {
-          const lines = await this.resolveSingleWebRule(rule, title, targetNorm)
-          if (lines.length > 0) {
-            allLines.push(...lines)
-            options.onChunk?.(lines)
-          }
-        } catch {
-          // ignore rule error
-        }
-      }
+      return res.text
     }
-
-    await Promise.all(Array.from({ length: Math.min(4, rules.length) }, () => worker()))
-    return allLines
+    const res = await this.transport.request({
+      url,
+      method: 'GET',
+      headers,
+      timeoutMs,
+      requiresProxy: Boolean(rule.requiresProxy)
+    })
+    return res.text
   }
 
-  async testWebRule(rule: WebSiteRule): Promise<WebSiteRule> {
+  async searchWebRuleHits(rule: WebSiteRule, keyword: string): Promise<MobileWebSearchHit[]> {
+    const kw = String(keyword || '').trim()
+    if (!kw) return []
     const t0 = Date.now()
-    try {
-      const lines = await this.resolveSingleWebRule(rule, '庆余年', normalizeTitle('庆余年'))
-      return {
-        ...rule,
-        status: lines.length > 0 ? 'ok' : 'error',
-        latencyMs: Date.now() - t0,
-        lastCheckedAt: Date.now()
-      }
-    } catch {
-      return { ...rule, status: 'error', latencyMs: Date.now() - t0, lastCheckedAt: Date.now() }
-    }
-  }
-
-  private async resolveSingleWebRule(rule: WebSiteRule, keyword: string, targetNorm: string): Promise<SourceLine[]> {
-    const t0 = Date.now()
-    const hits: Array<{ title: string; detailUrl: string }> = []
+    const hits: MobileWebSearchHit[] = []
+    const seen = new Set<string>()
 
     if (rule.searchMode === 'api' && rule.searchApiConfig) {
-      const raw = await this.execApiRequest(rule.searchApiConfig.request, rule, { '@keyword': keyword, '{keyword}': keyword })
+      const raw = await this.execApiRequest(rule.searchApiConfig.request, rule, {
+        '@keyword': kw,
+        '{keyword}': kw
+      })
       const items = evalJsonPath(raw, rule.searchApiConfig.listPath)
+      const latencyMs = Date.now() - t0
       for (const item of items) {
         const t = String(evalJsonPath(item, rule.searchApiConfig.namePath)[0] ?? '').trim()
         const sid = String(evalJsonPath(item, rule.searchApiConfig.sourcePath)[0] ?? '').trim()
-        if (t && sid) hits.push({ title: t, detailUrl: `kazumi-api://${sid}` })
-      }
-    } else {
-      const url = rule.searchUrl.replace(/@keyword|\{keyword\}/g, encodeURIComponent(keyword))
-      const res = await this.transport.request({
-        url,
-        method: 'GET',
-        headers: { 'User-Agent': rule.userAgent || DESKTOP_UA, Referer: rule.referer || rule.baseUrl, ...(rule.headers || {}) },
-        timeoutMs: 8000,
-        requiresProxy: Boolean(rule.requiresProxy)
-      })
-      const html = res.text
-      if (rule.searchMode === 'xpath' || rule.searchItemSelector.trim().startsWith('//')) {
-        const doc = parseHtmlToXmlDoc(html)
-        if (doc) {
-          const nodes = selectXPath(rule.searchItemSelector, doc as unknown as Node)
-          const nameExpr = normalizeRelativeXPath(rule.searchTitleSelector || './/a')
-          const linkExpr = normalizeRelativeXPath(rule.searchLinkSelector || './/a')
-          for (const n of nodes) {
-            const nn = selectXPath(nameExpr, n)[0]
-            const ln = selectXPath(linkExpr, n)[0] || n
-            const t = (nodeAttr(nn, 'title') || nodeText(nn) || nodeText(ln)).trim()
-            const href = nodeAttr(ln, 'href') || nodeAttr(n, 'href')
-            if (t && href && !href.startsWith('#') && !href.startsWith('javascript')) {
-              hits.push({ title: t, detailUrl: resolveAbsUrl(href, rule.baseUrl) })
-            }
-          }
-        }
-      } else {
-        const $ = cheerio.load(html)
-        $(rule.searchItemSelector).each((_, el) => {
-          const node = $(el)
-          const titleEl = rule.searchTitleSelector === ':self' ? node : node.find(rule.searchTitleSelector).first()
-          const linkEl = rule.searchLinkSelector === ':self' ? node : node.find(rule.searchLinkSelector).first()
-          const t = (titleEl.attr('title') || titleEl.text() || linkEl.attr('title') || linkEl.text() || '').replace(/\s+/g, ' ').trim()
-          const href = linkEl.attr('href') || node.attr('href') || ''
-          if (t && href && !href.startsWith('#') && !href.startsWith('javascript')) {
-            hits.push({ title: t, detailUrl: resolveAbsUrl(href, rule.baseUrl) })
-          }
+        if (!t || !sid) continue
+        const detailUrl = `kazumi-api://${sid}`
+        if (seen.has(detailUrl)) continue
+        seen.add(detailUrl)
+        hits.push({
+          ruleId: rule.id,
+          ruleName: rule.name,
+          title: t,
+          detailUrl,
+          poster: '',
+          remarks: '',
+          latencyMs,
+          qualityHint: rule.qualityHint
         })
       }
+      return hits
     }
 
-    const picked =
-      hits.find((h) => normalizeTitle(h.title) === targetNorm) ||
-      hits.find((h) => {
-        const hn = normalizeTitle(h.title)
-        return hn.includes(targetNorm) || (targetNorm.length >= 2 && targetNorm.includes(hn))
-      })
-    if (!picked) return []
-
+    const url = rule.searchUrl.replace(/@keyword|\{keyword\}/g, encodeURIComponent(kw))
+    const html = await this.fetchWebHtml(url, rule, 8000, Boolean(rule.usePost))
     const latencyMs = Date.now() - t0
+
+    if (rule.searchMode === 'xpath' || rule.searchItemSelector.trim().startsWith('//')) {
+      const doc = parseHtmlToXmlDoc(html)
+      if (!doc) return []
+      const nodes = selectXPath(rule.searchItemSelector, doc as unknown as Node)
+      const nameExpr = normalizeRelativeXPath(rule.searchTitleSelector || './/a')
+      const linkExpr = normalizeRelativeXPath(rule.searchLinkSelector || './/a')
+      for (const n of nodes) {
+        const nn = selectXPath(nameExpr, n)[0]
+        const ln = selectXPath(linkExpr, n)[0] || n
+        const t = (nodeAttr(nn, 'title') || nodeText(nn) || nodeAttr(ln, 'title') || nodeText(ln)).trim()
+        const href = nodeAttr(ln, 'href') || nodeAttr(n, 'href')
+        if (!t || !href || href.startsWith('#') || href.startsWith('javascript')) continue
+        const detailUrl = resolveAbsUrl(href, rule.baseUrl)
+        if (seen.has(detailUrl)) continue
+        seen.add(detailUrl)
+        hits.push({
+          ruleId: rule.id,
+          ruleName: rule.name,
+          title: t,
+          detailUrl,
+          poster: '',
+          remarks: '',
+          latencyMs,
+          qualityHint: rule.qualityHint
+        })
+      }
+      return hits
+    }
+
+    const $ = cheerio.load(html)
+    $(rule.searchItemSelector).each((_, el) => {
+      const node = $(el)
+      const titleEl = rule.searchTitleSelector === ':self' ? node : node.find(rule.searchTitleSelector).first()
+      const linkEl = rule.searchLinkSelector === ':self' ? node : node.find(rule.searchLinkSelector).first()
+      const t = (titleEl.attr('title') || titleEl.text() || linkEl.attr('title') || linkEl.text() || '')
+        .replace(/\s+/g, ' ')
+        .trim()
+      const href = linkEl.attr('href') || node.attr('href') || ''
+      if (!t || !href || href.startsWith('#') || href.startsWith('javascript')) return
+      const detailUrl = resolveAbsUrl(href, rule.baseUrl)
+      if (seen.has(detailUrl)) return
+      seen.add(detailUrl)
+
+      let poster = ''
+      if (rule.searchPosterSelector) {
+        const img = node.find(rule.searchPosterSelector).first()
+        const rawSrc = img.attr('data-original') || img.attr('data-src') || img.attr('src') || ''
+        if (rawSrc) poster = resolveAbsUrl(rawSrc, rule.baseUrl)
+      }
+      let remarks = ''
+      if (rule.searchRemarksSelector) {
+        remarks = node.find(rule.searchRemarksSelector).first().text().replace(/\s+/g, ' ').trim()
+      }
+
+      hits.push({
+        ruleId: rule.id,
+        ruleName: rule.name,
+        title: t,
+        detailUrl,
+        poster,
+        remarks,
+        latencyMs,
+        qualityHint: rule.qualityHint
+      })
+    })
+    return hits
+  }
+
+  async fetchWebRuleLinesForHit(rule: WebSiteRule, hit: MobileWebSearchHit): Promise<SourceLine[]> {
+    const latencyMs = hit.latencyMs
     const cat: WebRuleCategory = rule.requiresProxy ? 'proxy' : rule.category || 'cinema'
 
     if (rule.chapterMode === 'api' && rule.chapterApiConfig) {
       const cfg = rule.chapterApiConfig
-      const sid = picked.detailUrl.replace(/^kazumi-api:\/\//, '')
+      const sid = hit.detailUrl.replace(/^kazumi-api:\/\//, '')
       const raw = await this.execApiRequest(cfg.request, rule, { '@source': sid })
       const roads = evalJsonPath(raw, cfg.roadsPath)
       const lines: SourceLine[] = []
       roads.forEach((road, idx) => {
-        const gName = cfg.roadNamePath ? String(evalJsonPath(road, cfg.roadNamePath)[0] || `线路${idx + 1}`).trim() : `线路${idx + 1}`
+        const gName = cfg.roadNamePath
+          ? String(evalJsonPath(road, cfg.roadNamePath)[0] || `线路${idx + 1}`).trim()
+          : `线路${idx + 1}`
         const epObjs = evalJsonPath(road, cfg.episodesPath)
         const episodes: EpisodeItem[] = []
         for (const ep of epObjs) {
@@ -1065,44 +1370,52 @@ export class MobileMediaEngine {
           if (cfg.episodePage?.url) {
             playUrl = String(replaceTemplate(cfg.episodePage.url, { '@source': sid, '@episodeUrl': epUrlVal }))
             if (cfg.episodePage.query) {
-              const q = replaceTemplate(cfg.episodePage.query, { '@source': sid, '@episodeUrl': epUrlVal }) as Record<string, string>
+              const q = replaceTemplate(cfg.episodePage.query, { '@source': sid, '@episodeUrl': epUrlVal }) as Record<
+                string,
+                string
+              >
               playUrl = buildUrlWithParams(playUrl, q)
             }
           } else if (!/^https?:\/\//i.test(playUrl)) {
             playUrl = resolveAbsUrl(playUrl, rule.baseUrl)
           }
-          episodes.push({ name: epName, url: playUrl, index: episodes.length, needsSniff: rule.needsSniff, referer: rule.referer || rule.baseUrl })
+          episodes.push({
+            name: epName,
+            url: playUrl,
+            index: episodes.length,
+            needsSniff: rule.needsSniff,
+            referer: rule.referer || rule.baseUrl
+          })
         }
         if (episodes.length > 0) {
           lines.push({
             sourceId: rule.id,
             sourceName: `${rule.name} · ${gName}`,
-            vodId: picked.detailUrl,
+            vodId: hit.detailUrl,
             playFrom: gName,
             episodes,
             latencyMs,
             kind: 'web',
             category: cat,
-            qualityLabel: rule.qualityHint || '高清番剧源',
+            qualityLabel: rule.qualityHint || '高速番剧源',
             needsSniff: rule.needsSniff,
             requiresProxy: Boolean(rule.requiresProxy),
             referer: rule.referer || rule.baseUrl
           })
         }
       })
-      return lines.slice(0, 2)
+      return lines.slice(0, 3)
     }
 
-    const detailRes = await this.transport.request({
-      url: picked.detailUrl,
-      method: 'GET',
-      headers: { 'User-Agent': rule.userAgent || DESKTOP_UA, Referer: rule.referer || rule.baseUrl, ...(rule.headers || {}) },
-      timeoutMs: 8000,
-      requiresProxy: Boolean(rule.requiresProxy)
-    })
-    const html = detailRes.text
+    const html = await this.fetchWebHtml(hit.detailUrl, rule, 8000, false)
 
-    if (rule.chapterMode === 'xpath' || rule.episodeItemSelector.trim().startsWith('//') || rule.episodeItemSelector.trim().startsWith('.//')) {
+    if (
+      rule.chapterMode === 'xpath' ||
+      (rule.episodeGroupSelector || '').trim().startsWith('//') ||
+      rule.episodeItemSelector.trim().startsWith('//') ||
+      rule.episodeItemSelector.trim().startsWith('.//') ||
+      rule.episodeItemSelector.trim().startsWith('/self::')
+    ) {
       const doc = parseHtmlToXmlDoc(html)
       if (!doc) return []
       const lines: SourceLine[] = []
@@ -1118,10 +1431,16 @@ export class MobileMediaEngine {
           const name = (nodeText(n) || nodeAttr(n, 'title')).trim()
           if (!href || !name || href.startsWith('#') || href.startsWith('javascript')) continue
           if (/立即播放|开始播放|收藏|报错|下载/.test(name)) continue
-          const abs = resolveAbsUrl(href, picked.detailUrl)
+          const abs = resolveAbsUrl(href, hit.detailUrl)
           if (seen.has(abs)) continue
           seen.add(abs)
-          eps.push({ name, url: abs, index: eps.length, needsSniff: rule.needsSniff, referer: rule.referer || picked.detailUrl })
+          eps.push({
+            name,
+            url: abs,
+            index: eps.length,
+            needsSniff: rule.needsSniff,
+            referer: rule.referer || hit.detailUrl
+          })
         }
         return eps
       }
@@ -1133,7 +1452,7 @@ export class MobileMediaEngine {
           lines.push({
             sourceId: rule.id,
             sourceName: `${rule.name} · 线路${idx + 1}`,
-            vodId: picked.detailUrl,
+            vodId: hit.detailUrl,
             playFrom: `线路${idx + 1}`,
             episodes,
             latencyMs,
@@ -1142,7 +1461,7 @@ export class MobileMediaEngine {
             qualityLabel: rule.qualityHint || '高清番剧源',
             needsSniff: rule.needsSniff,
             requiresProxy: Boolean(rule.requiresProxy),
-            referer: rule.referer || picked.detailUrl
+            referer: rule.referer || hit.detailUrl
           })
         })
       }
@@ -1152,7 +1471,7 @@ export class MobileMediaEngine {
           lines.push({
             sourceId: rule.id,
             sourceName: `${rule.name} · 线路1`,
-            vodId: picked.detailUrl,
+            vodId: hit.detailUrl,
             playFrom: '线路1',
             episodes,
             latencyMs,
@@ -1161,11 +1480,11 @@ export class MobileMediaEngine {
             qualityLabel: rule.qualityHint || '高清番剧源',
             needsSniff: rule.needsSniff,
             requiresProxy: Boolean(rule.requiresProxy),
-            referer: rule.referer || picked.detailUrl
+            referer: rule.referer || hit.detailUrl
           })
         }
       }
-      return lines.slice(0, 2)
+      return lines.slice(0, 3)
     }
 
     const $ = cheerio.load(html)
@@ -1179,10 +1498,10 @@ export class MobileMediaEngine {
         const name = a.text().replace(/\s+/g, ' ').trim()
         if (!href || !name || href.startsWith('#') || href.startsWith('javascript')) return
         if (/立即播放|开始播放|收藏|报错|下载/.test(name)) return
-        const abs = resolveAbsUrl(href, picked.detailUrl)
+        const abs = resolveAbsUrl(href, hit.detailUrl)
         if (seen.has(abs)) return
         seen.add(abs)
-        eps.push({ name, url: abs, index: eps.length, needsSniff: rule.needsSniff, referer: picked.detailUrl })
+        eps.push({ name, url: abs, index: eps.length, needsSniff: rule.needsSniff, referer: hit.detailUrl })
       })
       return eps
     }
@@ -1190,8 +1509,9 @@ export class MobileMediaEngine {
     if (rule.episodeGroupSelector) {
       const names: string[] = []
       if (rule.episodeGroupNameSelector) {
+        const puaRe = new RegExp('[\\uE000-\\uF8FF]', 'g')
         $(rule.episodeGroupNameSelector).each((_, el) => {
-          const n = $(el).text().replace(/[\uE000-\uF8FF]/g, '').replace(/\s+/g, ' ').trim()
+          const n = $(el).text().replace(puaRe, '').replace(/\s+/g, ' ').trim()
           if (n) names.push(n)
         })
       }
@@ -1202,7 +1522,7 @@ export class MobileMediaEngine {
         lines.push({
           sourceId: rule.id,
           sourceName: `${rule.name} · ${gName}`,
-          vodId: picked.detailUrl,
+          vodId: hit.detailUrl,
           playFrom: gName,
           episodes,
           latencyMs,
@@ -1211,7 +1531,7 @@ export class MobileMediaEngine {
           qualityLabel: rule.qualityHint || '网页高清',
           needsSniff: rule.needsSniff,
           requiresProxy: Boolean(rule.requiresProxy),
-          referer: picked.detailUrl
+          referer: hit.detailUrl
         })
       })
     }
@@ -1221,7 +1541,7 @@ export class MobileMediaEngine {
         lines.push({
           sourceId: rule.id,
           sourceName: `${rule.name} (网页源)`,
-          vodId: picked.detailUrl,
+          vodId: hit.detailUrl,
           playFrom: 'web',
           episodes,
           latencyMs,
@@ -1230,10 +1550,170 @@ export class MobileMediaEngine {
           qualityLabel: rule.qualityHint || '网页高清',
           needsSniff: rule.needsSniff,
           requiresProxy: Boolean(rule.requiresProxy),
-          referer: picked.detailUrl
+          referer: hit.detailUrl
         })
       }
     }
-    return lines.slice(0, 2)
+    return lines.slice(0, 3)
+  }
+
+  async searchAllWebRules(
+    query: string,
+    allRules: WebSiteRule[],
+    ctx: {
+      showProxySources: boolean
+      maxConcurrency?: number
+      isCancelled?: () => boolean
+      onProgress?: (done: number, total: number) => void
+      onHit?: (item: {
+        title: string
+        poster: string
+        remarks?: string
+        typeName?: string
+        lines: SourceLine[]
+      }) => void
+    }
+  ): Promise<void> {
+    const activeRules = allRules.filter((r) => {
+      if (!r.enabled) return false
+      if (r.requiresProxy && !ctx.showProxySources) return false
+      return true
+    })
+    activeRules.sort((a, b) => {
+      const aOk = a.status === 'ok' ? 0 : a.status === 'error' ? 2 : 1
+      const bOk = b.status === 'ok' ? 0 : b.status === 'error' ? 2 : 1
+      if (aOk !== bOk) return aOk - bOk
+      return (a.latencyMs || 5000) - (b.latencyMs || 5000)
+    })
+
+    const total = activeRules.length
+    if (total === 0) return
+
+    const concurrency = Math.max(1, Math.min(6, ctx.maxConcurrency || 5))
+    let cursor = 0
+    let done = 0
+
+    const worker = async () => {
+      while (cursor < activeRules.length) {
+        if (ctx.isCancelled?.()) return
+        const rule = activeRules[cursor++]
+        try {
+          const hits = await this.searchWebRuleHits(rule, query)
+          if (ctx.isCancelled?.()) return
+          const relevant = hits
+            .filter((h) => isTitleRelevantToQuery(h.title, query))
+            .sort((a, b) => scoreTitleRelevance(b.title, query) - scoreTitleRelevance(a.title, query))
+            .slice(0, 3)
+
+          for (const hit of relevant) {
+            if (ctx.isCancelled?.()) return
+            try {
+              const lines = await this.fetchWebRuleLinesForHit(rule, hit)
+              if (ctx.isCancelled?.()) return
+              if (lines.length === 0) continue
+              ctx.onHit?.({
+                title: hit.title,
+                poster: hit.poster || '',
+                remarks: hit.remarks || rule.qualityHint || '',
+                typeName: rule.category === 'anime' ? '动漫番剧' : '在线影视',
+                lines
+              })
+            } catch {
+              // 单条详情解析失败跳过
+            }
+          }
+        } catch {
+          // 单站失败静默熔断
+        } finally {
+          done++
+          if (!ctx.isCancelled?.()) {
+            ctx.onProgress?.(done, total)
+          }
+        }
+      }
+    }
+
+    await Promise.all(Array.from({ length: Math.min(concurrency, total) }, () => worker()))
+  }
+
+  async resolveWebLinesForTitle(
+    title: string,
+    allRules: WebSiteRule[],
+    options: {
+      showProxySources: boolean
+      typeName?: string
+      area?: string
+      maxConcurrency?: number
+      isCancelled?: () => boolean
+      onChunk?: (lines: SourceLine[]) => void
+    }
+  ): Promise<SourceLine[]> {
+    const rules = selectWebRulesForMedia(allRules, {
+      typeName: options.typeName,
+      area: options.area,
+      showProxySources: options.showProxySources
+    })
+    if (rules.length === 0) return []
+
+    const targetNorm = normalizeTitle(title)
+    const concurrency = Math.max(1, Math.min(6, options.maxConcurrency || 5))
+    const allLines: SourceLine[] = []
+    let cursor = 0
+
+    const worker = async () => {
+      while (cursor < rules.length) {
+        if (options.isCancelled?.()) return
+        const rule = rules[cursor++]
+        try {
+          const lines = await this.resolveSingleWebRule(rule, title, targetNorm)
+          if (options.isCancelled?.()) return
+          if (lines.length > 0) {
+            allLines.push(...lines)
+            options.onChunk?.(lines)
+          }
+        } catch {
+          // ignore rule error
+        }
+      }
+    }
+
+    await Promise.all(Array.from({ length: Math.min(concurrency, rules.length) }, () => worker()))
+    return allLines.sort((a, b) => (a.latencyMs || 9999) - (b.latencyMs || 9999))
+  }
+
+  async testWebRule(rule: WebSiteRule): Promise<WebSiteRule> {
+    const sampleKeywords = rule.category === 'anime' ? ['海贼王', '凡人修仙传'] : ['狂飙']
+    const t0 = Date.now()
+    try {
+      let ok = false
+      for (const kw of sampleKeywords) {
+        const hits = await this.searchWebRuleHits(rule, kw)
+        if (hits.length > 0) {
+          ok = true
+          break
+        }
+      }
+      return {
+        ...rule,
+        status: ok ? 'ok' : 'error',
+        latencyMs: Date.now() - t0,
+        lastCheckedAt: Date.now()
+      }
+    } catch {
+      return { ...rule, status: 'error', latencyMs: Date.now() - t0, lastCheckedAt: Date.now() }
+    }
+  }
+
+  private async resolveSingleWebRule(rule: WebSiteRule, keyword: string, targetNorm: string): Promise<SourceLine[]> {
+    const hits = await this.searchWebRuleHits(rule, keyword)
+    if (hits.length === 0) return []
+    const picked =
+      hits.find((h) => normalizeTitle(h.title) === targetNorm) ||
+      hits.find((h) => {
+        const hn = normalizeTitle(h.title)
+        return hn.includes(targetNorm) || (targetNorm.length >= 2 && targetNorm.includes(hn))
+      })
+    if (!picked) return []
+    return this.fetchWebRuleLinesForHit(rule, picked)
   }
 }

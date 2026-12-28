@@ -110,7 +110,7 @@ function openDetail(item: AggregatedSearchResult) {
     sourceCount: item.lines.length
   }
   if (isMobileApp) {
-    launchMobileNativePlayback(media)
+    launchMobileNativePlayback(media, { continueStreamLines: searching.value })
     return
   }
   playerStore.openDetail(media)
@@ -133,7 +133,10 @@ function playItemDirectly(item: AggregatedSearchResult, preferredSourceId?: stri
     sourceCount: item.lines.length
   }
   if (isMobileApp) {
-    launchMobileNativePlayback(media, { initialSourceId: preferredSourceId })
+    launchMobileNativePlayback(media, {
+      initialSourceId: preferredSourceId,
+      continueStreamLines: searching.value
+    })
     return
   }
   playerStore.openFromMedia(media, { initialSourceId: preferredSourceId })

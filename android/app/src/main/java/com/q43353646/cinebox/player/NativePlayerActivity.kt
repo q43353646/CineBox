@@ -1,7 +1,9 @@
 package com.q43353646.cinebox.player
 
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.ActivityInfo
 import android.content.res.Configuration
 import android.graphics.Canvas
@@ -12,7 +14,11 @@ import android.graphics.RectF
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.media.AudioManager
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
 import android.net.Uri
+import android.os.BatteryManager
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
@@ -70,6 +76,9 @@ import java.io.File
 import java.lang.ref.WeakReference
 import java.net.URLDecoder
 import java.net.URLEncoder
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import java.util.concurrent.Executors
 import kotlin.math.abs
 import kotlin.math.max
@@ -430,6 +439,12 @@ class NativePlayerActivity : AppCompatActivity() {
     private lateinit var playerView: PlayerView
     private lateinit var danmakuView: DanmakuCanvasView
     private lateinit var controlsOverlay: FrameLayout
+    private lateinit var topHeaderContainer: LinearLayout
+    private lateinit var statusHeaderBar: FrameLayout
+    private lateinit var statusClockText: TextView
+    private lateinit var statusNetBadge: TextView
+    private lateinit var statusBatteryText: TextView
+    private lateinit var statusBatteryIcon: BatteryIconView
     private lateinit var topBar: LinearLayout
     private lateinit var bottomBar: LinearLayout
     private lateinit var titleText: TextView
@@ -573,6 +588,30 @@ class NativePlayerActivity : AppCompatActivity() {
     private lateinit var audioManager: AudioManager
     private lateinit var gestureDetector: GestureDetector
 
+    private var statusReceiverRegistered = false
+    private var networkCallbackRegistered = false
+    private var connectivityManagerRef: ConnectivityManager? = null
+    private var networkCallbackRef: ConnectivityManager.NetworkCallback? = null
+    private var batteryLevelPct = 100
+    private var batteryIsCharging = false
+    private val clockFormat = SimpleDateFormat("HH:mm", Locale.getDefault())
+
+    private val systemStatusReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            when (intent?.action) {
+                Intent.ACTION_BATTERY_CHANGED -> {
+                    updateBatteryFromIntent(intent)
+                    refreshSystemStatusBar()
+                }
+                Intent.ACTION_TIME_TICK,
+                Intent.ACTION_TIME_CHANGED,
+                Intent.ACTION_TIMEZONE_CHANGED -> {
+                    refreshSystemStatusBar()
+                }
+            }
+        }
+    }
+
     private val hideControlsRunnable = Runnable { setControlsVisible(false) }
     private val hideHudRunnable = Runnable { centerHud.visibility = View.GONE }
     private var slowBufferTargetLineIdx = -1
@@ -656,9 +695,123 @@ class NativePlayerActivity : AppCompatActivity() {
         }
 
         buildUi()
+        registerSystemStatusMonitors()
         installCutoutInsetsListener()
         applyLayoutMode()
         loadPayloadAndStart(obj)
+    }
+
+    private fun updateBatteryFromIntent(intent: Intent?) {
+        if (intent == null) return
+        val level = intent.getIntExtra(BatteryManager.EXTRA_LEVEL, -1)
+        val scale = intent.getIntExtra(BatteryManager.EXTRA_SCALE, 100)
+        if (level >= 0 && scale > 0) {
+            batteryLevelPct = ((level * 100f) / scale).toInt().coerceIn(0, 100)
+        }
+        val status = intent.getIntExtra(BatteryManager.EXTRA_STATUS, -1)
+        batteryIsCharging =
+            status == BatteryManager.BATTERY_STATUS_CHARGING || status == BatteryManager.BATTERY_STATUS_FULL
+    }
+
+    private fun resolveNetworkLabel(): String {
+        val cm = connectivityManagerRef
+            ?: (getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager)
+            ?: return "网络"
+        return try {
+            val active = cm.activeNetwork ?: return "无网络"
+            val caps = cm.getNetworkCapabilities(active) ?: return "无网络"
+            when {
+                caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) -> "Wi-Fi"
+                caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) -> "移动网络"
+                caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) -> "有线网络"
+                caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN) -> "VPN"
+                else -> "已联网"
+            }
+        } catch (_: Exception) {
+            "网络"
+        }
+    }
+
+    private fun refreshSystemStatusBar() {
+        if (!::statusClockText.isInitialized) return
+        statusClockText.text = clockFormat.format(Date())
+        statusNetBadge.text = resolveNetworkLabel()
+        statusBatteryText.text = "${batteryLevelPct}%"
+        statusBatteryIcon.update(batteryLevelPct, batteryIsCharging)
+    }
+
+    private fun registerSystemStatusMonitors() {
+        val batterySticky = try {
+            registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+        } catch (_: Exception) {
+            null
+        }
+        updateBatteryFromIntent(batterySticky)
+
+        val filter = IntentFilter().apply {
+            addAction(Intent.ACTION_BATTERY_CHANGED)
+            addAction(Intent.ACTION_TIME_TICK)
+            addAction(Intent.ACTION_TIME_CHANGED)
+            addAction(Intent.ACTION_TIMEZONE_CHANGED)
+        }
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                registerReceiver(systemStatusReceiver, filter, Context.RECEIVER_NOT_EXPORTED)
+            } else {
+                @Suppress("DEPRECATION")
+                registerReceiver(systemStatusReceiver, filter)
+            }
+            statusReceiverRegistered = true
+        } catch (_: Exception) {
+            statusReceiverRegistered = false
+        }
+
+        try {
+            val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+            connectivityManagerRef = cm
+            if (cm != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                val cb = object : ConnectivityManager.NetworkCallback() {
+                    override fun onAvailable(network: Network) {
+                        mainHandler.post { refreshSystemStatusBar() }
+                    }
+
+                    override fun onLost(network: Network) {
+                        mainHandler.post { refreshSystemStatusBar() }
+                    }
+
+                    override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) {
+                        mainHandler.post { refreshSystemStatusBar() }
+                    }
+                }
+                cm.registerDefaultNetworkCallback(cb)
+                networkCallbackRef = cb
+                networkCallbackRegistered = true
+            }
+        } catch (_: Exception) {
+            networkCallbackRegistered = false
+        }
+        refreshSystemStatusBar()
+    }
+
+    private fun unregisterSystemStatusMonitors() {
+        if (statusReceiverRegistered) {
+            try {
+                unregisterReceiver(systemStatusReceiver)
+            } catch (_: Exception) {
+                // ignore
+            }
+            statusReceiverRegistered = false
+        }
+        if (networkCallbackRegistered) {
+            try {
+                val cb = networkCallbackRef
+                if (cb != null) connectivityManagerRef?.unregisterNetworkCallback(cb)
+            } catch (_: Exception) {
+                // ignore
+            }
+            networkCallbackRef = null
+            networkCallbackRegistered = false
+        }
     }
 
     private fun installCutoutInsetsListener() {
@@ -678,14 +831,15 @@ class NativePlayerActivity : AppCompatActivity() {
     }
 
     private fun applySafeInsetsToControls() {
-        if (!::topBar.isInitialized || !::bottomBar.isInitialized || !::lockBtn.isInitialized) return
+        if (!::topHeaderContainer.isInitialized || !::topBar.isInitialized || !::bottomBar.isInitialized || !::lockBtn.isInitialized) return
         if (isFullscreen) {
             val safeLeft = max(cutoutLeftPx + dp(12), dp(22))
             val safeRight = max(cutoutRightPx + dp(12), dp(22))
-            val safeTop = max(cutoutTopPx + dp(6), dp(12))
+            val safeTop = max(cutoutTopPx + dp(4), dp(8))
             val safeBottom = max(max(cutoutBottomPx, navBarBottomPx / 2), dp(12))
 
-            topBar.setPadding(safeLeft, safeTop, safeRight, dp(16))
+            topHeaderContainer.setPadding(safeLeft, safeTop, safeRight, dp(14))
+            topBar.setPadding(0, dp(4), 0, 0)
             bottomBar.setPadding(safeLeft, dp(16), safeRight, safeBottom)
             if (::castRemoteOverlay.isInitialized) {
                 castRemoteOverlay.setPadding(safeLeft, safeTop, safeRight, safeBottom)
@@ -702,7 +856,8 @@ class NativePlayerActivity : AppCompatActivity() {
                     statusBarSpacer.layoutParams = lp
                 }
             }
-            topBar.setPadding(dp(10), dp(8), dp(10), dp(12))
+            topHeaderContainer.setPadding(dp(10), dp(8), dp(10), dp(12))
+            topBar.setPadding(0, 0, 0, 0)
             bottomBar.setPadding(dp(10), dp(12), dp(10), dp(6))
             if (::castRemoteOverlay.isInitialized) {
                 castRemoteOverlay.setPadding(dp(12), dp(8), dp(12), dp(8))
@@ -938,19 +1093,89 @@ class NativePlayerActivity : AppCompatActivity() {
             )
         }
 
-        // Top Bar（腾讯视频风：< 返回矢量图标 + 标题 + 线路胶囊，右侧仅去广告开关，彻底移除画中画）
-        topBar = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
+        // Top Header Container（顶部黑透渐变：横屏最上方展示 B 站同款居中时间 + 右侧网络/电量栏，下方紧接腾讯风标题与按钮栏）
+        topHeaderContainer = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
             background = GradientDrawable(
                 GradientDrawable.Orientation.TOP_BOTTOM,
-                intArrayOf(Color.argb(210, 0, 0, 0), Color.TRANSPARENT)
+                intArrayOf(Color.argb(215, 0, 0, 0), Color.TRANSPARENT)
             )
-            setPadding(dp(10), dp(10), dp(10), dp(16))
+            setPadding(dp(10), dp(8), dp(10), dp(12))
             layoutParams = FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT,
                 Gravity.TOP
+            )
+        }
+
+        // B 站同款横屏系统状态栏（仅横屏全屏呼出控制层时显示，竖屏隐藏避免与系统状态栏重复）
+        statusHeaderBar = FrameLayout(this).apply {
+            visibility = View.GONE
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                dp(22)
+            )
+        }
+        statusClockText = TextView(this).apply {
+            text = clockFormat.format(Date())
+            setTextColor(Color.argb(240, 255, 255, 255))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+            typeface = Typeface.DEFAULT_BOLD
+            layoutParams = FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                Gravity.CENTER
+            )
+        }
+        statusHeaderBar.addView(statusClockText)
+
+        val statusRightGroup = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            layoutParams = FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                Gravity.END or Gravity.CENTER_VERTICAL
+            )
+        }
+        statusNetBadge = TextView(this).apply {
+            text = "Wi-Fi"
+            setTextColor(Color.argb(235, 255, 255, 255))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 9.5f)
+            background = GradientDrawable().apply {
+                setColor(Color.argb(72, 0, 0, 0))
+                cornerRadius = dp(9).toFloat()
+                setStroke(dp(1), Color.argb(115, 255, 255, 255))
+            }
+            setPadding(dp(6), dp(1), dp(6), dp(1))
+        }
+        statusBatteryText = TextView(this).apply {
+            text = "${batteryLevelPct}%"
+            setTextColor(Color.argb(235, 255, 255, 255))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { marginStart = dp(8) }
+        }
+        statusBatteryIcon = BatteryIconView(this).apply {
+            layoutParams = LinearLayout.LayoutParams(dp(22), dp(12)).apply {
+                marginStart = dp(4)
+            }
+        }
+        statusRightGroup.addView(statusNetBadge)
+        statusRightGroup.addView(statusBatteryText)
+        statusRightGroup.addView(statusBatteryIcon)
+        statusHeaderBar.addView(statusRightGroup)
+        topHeaderContainer.addView(statusHeaderBar)
+
+        // Top Bar（腾讯视频风：< 返回矢量图标 + 标题 + 线路胶囊，右侧仅投屏与去广告开关）
+        topBar = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
             )
         }
 
@@ -1002,7 +1227,8 @@ class NativePlayerActivity : AppCompatActivity() {
             (layoutParams as? LinearLayout.LayoutParams)?.marginEnd = 0
         }
         topBar.addView(adFilterBtn)
-        controlsOverlay.addView(topBar)
+        topHeaderContainer.addView(topBar)
+        controlsOverlay.addView(topHeaderContainer)
 
         // Left Lock Button (腾讯视频同款独立矢量挂锁图标，横屏仅靠左安全区显示，自动避开异形屏挖孔)
         lockBtn = PlayerGlyphView(this, PlayerGlyphType.UNLOCK).apply {
@@ -1017,8 +1243,11 @@ class NativePlayerActivity : AppCompatActivity() {
                 screenLocked = !screenLocked
                 setGlyph(if (screenLocked) PlayerGlyphType.LOCK else PlayerGlyphType.UNLOCK)
                 contentDescription = if (screenLocked) "解锁" else "锁屏"
-                topBar.visibility = if (screenLocked) View.GONE else View.VISIBLE
+                topHeaderContainer.visibility = if (screenLocked) View.GONE else View.VISIBLE
                 bottomBar.visibility = if (screenLocked) View.GONE else View.VISIBLE
+                if (!screenLocked && isFullscreen) {
+                    refreshSystemStatusBar()
+                }
                 updateCenterPlayIndicator()
                 showHud(if (screenLocked) "已锁定屏幕，点击左侧锁图标解锁" else "已解锁屏幕")
                 scheduleAutoHide()
@@ -1584,6 +1813,8 @@ class NativePlayerActivity : AppCompatActivity() {
                 ViewGroup.LayoutParams.MATCH_PARENT
             )
             lockBtn.visibility = View.VISIBLE
+            statusHeaderBar.visibility = View.VISIBLE
+            refreshSystemStatusBar()
             epDrawerBtn.visibility = View.VISIBLE
             nextEpBtn.visibility = View.VISIBLE
             fullscreenBtn.visibility = View.GONE
@@ -1593,6 +1824,7 @@ class NativePlayerActivity : AppCompatActivity() {
             lockBtn.setGlyph(PlayerGlyphType.UNLOCK)
             lockBtn.contentDescription = "锁屏"
             lockBtn.visibility = View.GONE
+            statusHeaderBar.visibility = View.GONE
             statusBarSpacer.visibility = View.VISIBLE
             detailSection.visibility = View.VISIBLE
             videoStageContainer.layoutParams = LinearLayout.LayoutParams(
@@ -2763,8 +2995,11 @@ class NativePlayerActivity : AppCompatActivity() {
         controlsVisible = show
         controlsOverlay.visibility = if (show) View.VISIBLE else View.GONE
         if (show) {
-            topBar.visibility = if (screenLocked) View.GONE else View.VISIBLE
+            topHeaderContainer.visibility = if (screenLocked) View.GONE else View.VISIBLE
             bottomBar.visibility = if (screenLocked) View.GONE else View.VISIBLE
+            if (isFullscreen && !screenLocked) {
+                refreshSystemStatusBar()
+            }
             scheduleAutoHide()
         } else {
             mainHandler.removeCallbacks(hideControlsRunnable)
@@ -4054,6 +4289,7 @@ class NativePlayerActivity : AppCompatActivity() {
 
     override fun onDestroy() {
         isInForeground = false
+        unregisterSystemStatusMonitors()
         cleanupCastSession(sendStopToTv = true)
         clearStallWatcher()
         LocalStreamProxyServer.clearPrefetchCache()
@@ -4069,5 +4305,96 @@ class NativePlayerActivity : AppCompatActivity() {
             currentInstance = null
         }
         super.onDestroy()
+    }
+}
+
+/**
+ * 顶部状态栏纯矢量电池图标（外框 + 正极凸点 + 动态电量比例填充 + 充电闪电标识）
+ */
+private class BatteryIconView(context: Context) : View(context) {
+    private var levelPct = 100
+    private var isCharging = false
+
+    private val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        color = Color.argb(230, 255, 255, 255)
+    }
+    private val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.FILL
+        color = Color.WHITE
+    }
+    private val boltPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.FILL
+        color = Color.WHITE
+    }
+    private val bodyRect = RectF()
+    private val innerRect = RectF()
+    private val tipRect = RectF()
+    private val boltPath = Path()
+
+    fun update(level: Int, charging: Boolean) {
+        val nextLevel = level.coerceIn(0, 100)
+        if (levelPct == nextLevel && isCharging == charging) return
+        levelPct = nextLevel
+        isCharging = charging
+        invalidate()
+    }
+
+    override fun onDraw(canvas: Canvas) {
+        super.onDraw(canvas)
+        val w = width.toFloat()
+        val h = height.toFloat()
+        if (w <= 0f || h <= 0f) return
+
+        val strokeW = (h * 0.11f).coerceAtLeast(1.8f)
+        strokePaint.strokeWidth = strokeW
+
+        val tipW = (w * 0.10f).coerceAtLeast(2.2f)
+        val tipGap = (w * 0.04f).coerceAtLeast(1.2f)
+        val bodyRight = w - tipW - tipGap
+        val halfS = strokeW / 2f
+        val corner = h * 0.22f
+
+        bodyRect.set(halfS, halfS, bodyRight - halfS, h - halfS)
+        canvas.drawRoundRect(bodyRect, corner, corner, strokePaint)
+
+        // 右侧正极小凸点
+        val tipTop = h * 0.30f
+        val tipBottom = h * 0.70f
+        tipRect.set(bodyRight + tipGap * 0.4f, tipTop, w, tipBottom)
+        fillPaint.color = Color.argb(230, 255, 255, 255)
+        canvas.drawRoundRect(tipRect, tipW / 2f, tipW / 2f, fillPaint)
+
+        // 内部按电量比例填充
+        val pad = strokeW * 1.45f
+        val maxFillW = (bodyRight - pad * 2f).coerceAtLeast(0f)
+        val fillW = maxFillW * (levelPct / 100f)
+        if (fillW > 0.5f) {
+            fillPaint.color = when {
+                isCharging -> Color.parseColor("#4ADE80")
+                levelPct <= 20 -> Color.parseColor("#EF4444")
+                else -> Color.WHITE
+            }
+            innerRect.set(pad, pad, pad + fillW, h - pad)
+            canvas.drawRoundRect(innerRect, corner * 0.45f, corner * 0.45f, fillPaint)
+        }
+
+        // 充电闪电图标
+        if (isCharging) {
+            val cx = bodyRight * 0.5f
+            val cy = h * 0.5f
+            val bw = bodyRight * 0.20f
+            val bh = h * 0.34f
+            boltPath.reset()
+            boltPath.moveTo(cx + bw * 0.18f, cy - bh)
+            boltPath.lineTo(cx - bw * 0.52f, cy + bh * 0.08f)
+            boltPath.lineTo(cx - bw * 0.02f, cy + bh * 0.08f)
+            boltPath.lineTo(cx - bw * 0.22f, cy + bh)
+            boltPath.lineTo(cx + bw * 0.52f, cy - bh * 0.08f)
+            boltPath.lineTo(cx + bw * 0.02f, cy - bh * 0.08f)
+            boltPath.close()
+            boltPaint.color = Color.argb(245, 20, 24, 22)
+            canvas.drawPath(boltPath, boltPaint)
+        }
     }
 }
