@@ -29,7 +29,8 @@ import type { LocalStreamProxy } from '../proxy/streamProxy'
 import type { CatalogService } from '../services/catalogService'
 import type { DetailService } from '../services/detailService'
 import type { SystemProxyResolver } from '../services/proxyDetector'
-import type { AggregatedSearchResult, SourceLine } from '../../shared/types'
+import type { AggregatedSearchResult, SourceLine, StreamProbeCandidate } from '../../shared/types'
+import { rankLinesFluencyFirst, sharedLineHealth } from '../../shared/lineHealth'
 import {
   normalizeTitle,
   parseImportedSources,
@@ -79,27 +80,9 @@ export function registerIpcHandlers(ctx: IpcContext): void {
 
   const lineKeyOf = (l: SourceLine) => `${l.sourceId}:${l.vodId}:${l.playFrom}`
 
-  // 综合最优源评分：优先高画质/网页高清源，兼顾集数完整度与响应速度
-  const scoreLine = (l: SourceLine, maxEpisodes: number): number => {
-    let score = 0
-    if (l.kind === 'web') score += 35
-    const q = `${l.qualityLabel || ''} ${l.remarks || ''} ${l.playFrom || ''}`.toLowerCase()
-    if (/4k|2160/.test(q)) score += 45
-    else if (/蓝光|1080|超清/.test(q)) score += 30
-    else if (/720|高清/.test(q)) score += 15
-    if (maxEpisodes > 0 && l.episodes.length >= Math.max(1, maxEpisodes - 1)) score += 15
-    const ms = l.latencyMs || 3000
-    if (ms < 350) score += 20
-    else if (ms < 850) score += 12
-    else if (ms < 1600) score += 4
-    else if (ms > 3000) score -= 22
-    else if (ms > 2000) score -= 12
-    return score
-  }
-
+  // 流畅优先选源评分（优先实测吞吐与低延迟，慢源/卡顿域名自动降权沉底）
   const rankLines = (list: SourceLine[]): SourceLine[] => {
-    const maxEp = list.reduce((m, l) => Math.max(m, l.episodes.length), 0)
-    return [...list].sort((a, b) => scoreLine(b, maxEp) - scoreLine(a, maxEp))
+    return rankLinesFluencyFirst(list, sharedLineHealth)
   }
 
   const resolveProxyForSettings = async () => {
@@ -591,6 +574,14 @@ export function registerIpcHandlers(ctx: IpcContext): void {
           isHls: true
         }
       }
+      // MP4 等非 HLS 直链同样接入本地代理，复用 Keep-Alive 长连接池、IPv4 优先 DNS 与 1MB 分块 Range 预读
+      if (/^https?:\/\//i.test(targetUrl)) {
+        return {
+          playableUrl: proxy.buildMediaProxyUrl(targetUrl, referer),
+          resolvedRawUrl: targetUrl,
+          isHls: false
+        }
+      }
       return {
         playableUrl: targetUrl,
         resolvedRawUrl: targetUrl,
@@ -601,6 +592,36 @@ export function registerIpcHandlers(ctx: IpcContext): void {
 
   ipcMain.handle('proxy:adStats', (_e, targetUrl: string) => {
     return proxy.getLastAdStats(targetUrl)
+  })
+
+  ipcMain.handle('proxy:probeLines', async (_e, candidates: StreamProbeCandidate[]) => {
+    const list = Array.isArray(candidates) ? candidates : []
+    const results = await proxy.probeCandidates(list)
+    for (const r of results) {
+      if (r.ok && r.kbps > 0) {
+        const sample = list.find((c) => c.lineKey === r.lineKey)
+        sharedLineHealth.recordMeasuredSpeed(r.sourceId, r.sampleHost ? `https://${r.sampleHost}/` : sample?.url, r.kbps)
+      }
+    }
+    return results
+  })
+
+  ipcMain.handle('proxy:streamStats', () => {
+    return proxy.getRuntimeStats()
+  })
+
+  ipcMain.handle('proxy:reportSlowLine', (_e, payload: { sourceId: string; url?: string }) => {
+    if (payload?.sourceId || payload?.url) {
+      sharedLineHealth.reportSlow(payload.sourceId || '', payload.url)
+    }
+    return true
+  })
+
+  ipcMain.handle('proxy:recordLineSpeed', (_e, payload: { sourceId: string; url?: string; kbps: number }) => {
+    if (payload && payload.kbps > 0) {
+      sharedLineHealth.recordMeasuredSpeed(payload.sourceId || '', payload.url, payload.kbps)
+    }
+    return true
   })
 
   ipcMain.handle('dialog:pickExe', async () => {

@@ -105,6 +105,7 @@ export interface SourceLine {
   playFrom: string
   episodes: EpisodeItem[]
   latencyMs?: number
+  measuredKbps?: number
   remarks?: string
   kind?: 'maccms' | 'web'
   category?: WebRuleCategory
@@ -112,6 +113,29 @@ export interface SourceLine {
   needsSniff?: boolean
   requiresProxy?: boolean
   referer?: string
+}
+
+export interface StreamProbeCandidate {
+  lineKey: string
+  sourceId: string
+  url: string
+  referer?: string
+}
+
+export interface StreamProbeResult {
+  lineKey: string
+  sourceId: string
+  ok: boolean
+  ttfbMs: number
+  kbps: number
+  sampleHost?: string
+}
+
+export interface StreamRuntimeStats {
+  recentKbps: number
+  lastHost: string
+  lastUpdatedAt: number
+  sampleSeq: number
 }
 
 export interface MediaSummary {

@@ -70,6 +70,7 @@ import com.q43353646.cinebox.plugins.AndroidStreamSniffer
 import com.q43353646.cinebox.plugins.CinePlayerPlugin
 import com.q43353646.cinebox.plugins.LocalStreamProxyServer
 import com.q43353646.cinebox.plugins.SharedOkHttp
+import com.q43353646.cinebox.plugins.StreamProbeCandidateItem
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -79,7 +80,9 @@ import java.net.URLEncoder
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicInteger
 import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
@@ -574,6 +577,11 @@ class NativePlayerActivity : AppCompatActivity() {
     private var hlsTracks: List<QualityTrackOption> = emptyList()
     private var activeTrackHeight = -1
     private val failedLineIndices = mutableSetOf<Int>()
+    private val stalledLineIndices = mutableSetOf<Int>()
+    private val probedKbpsByLineKey = ConcurrentHashMap<String, Double>()
+    private val probeGeneration = AtomicInteger(0)
+    private val stallDetector = NativeStallDetector()
+    private var lastObservedThroughputSeq = -1L
 
     // Gesture state
     private var gestureMode = 0 // 0=none, 1=brightness, 2=volume, 3=seek
@@ -616,7 +624,6 @@ class NativePlayerActivity : AppCompatActivity() {
     private val hideHudRunnable = Runnable { centerHud.visibility = View.GONE }
     private var slowBufferTargetLineIdx = -1
     private var slowBufferTargetEpIdx = -1
-    private val slowBufferStallRunnable = Runnable { showSlowBufferSuggestionIfAvailable() }
 
     private val progressTicker = object : Runnable {
         override fun run() {
@@ -633,6 +640,10 @@ class NativePlayerActivity : AppCompatActivity() {
                         seekBar.max = (durMs / 1000).toInt().coerceAtLeast(1)
                         seekBar.progress = (posMs / 1000).toInt()
                     }
+                }
+
+                if (canAutoStartPlayback() && p.playWhenReady && activeCastDevice == null) {
+                    evaluatePlaybackStallHealth(p)
                 }
 
                 if (
@@ -2018,19 +2029,29 @@ class NativePlayerActivity : AppCompatActivity() {
                     .replace(Regex("[\\uE000-\\uF8FF]"), "")
                     .replace(Regex("\\s+"), " ")
                     .trim()
+                val sourceId = lObj.optString("sourceId", "")
+                val vodId = lObj.optString("vodId", "")
+                val playFrom = lObj.optString("playFrom", "")
+                val key = "$sourceId:$vodId:$playFrom"
+                val rawMeasured = lObj.optDouble("measuredKbps", 0.0)
+                val safeMeasured = if (rawMeasured.isFinite() && rawMeasured > 0.0) rawMeasured else 0.0
+                val trackedMeasured = SharedNativeLineHealth.tracker.getMeasuredKbps(sourceId, eps.firstOrNull()?.url)
+                val probedMeasured = probedKbpsByLineKey[key] ?: 0.0
+                val finalMeasured = maxOf(safeMeasured, trackedMeasured, probedMeasured)
                 parsed.add(
                     NativeLine(
-                        sourceId = lObj.optString("sourceId", ""),
+                        sourceId = sourceId,
                         sourceName = cleanSourceName.ifBlank { "线路${i + 1}" },
-                        vodId = lObj.optString("vodId", ""),
-                        playFrom = lObj.optString("playFrom", ""),
+                        vodId = vodId,
+                        playFrom = playFrom,
                         qualityLabel = lObj.optString("qualityLabel", "高清"),
                         remarks = lObj.optString("remarks", ""),
                         latencyMs = lObj.optInt("latencyMs", 0),
                         kind = lObj.optString("kind", "maccms"),
                         needsSniff = lObj.optBoolean("needsSniff", false),
                         referer = lObj.optString("referer", ""),
-                        episodes = eps
+                        episodes = eps,
+                        measuredKbps = finalMeasured
                     )
                 )
             }
@@ -2097,9 +2118,12 @@ class NativePlayerActivity : AppCompatActivity() {
                 desiredEpisodeName = curEp.name
             }
             playbackStarted = true
+            stallDetector.reset()
+            lastObservedThroughputSeq = LocalStreamProxyServer.getRuntimeStats().sampleSeq
             if (currentPlayableUrl.isNotBlank()) {
                 lastNotifiedEpSignature = "${activeEpIdx}:${curEp?.name.orEmpty()}"
                 startMediaUrl(currentPlayableUrl, currentReferer, pendingSeekSec)
+                scheduleBackgroundLineProbes()
             } else {
                 playEpisode(activeLineIdx, activeEpIdx, pendingSeekSec, notifyDanmaku = true)
             }
@@ -2191,14 +2215,22 @@ class NativePlayerActivity : AppCompatActivity() {
             )
             if (decision != null) {
                 val isUpgradingMissing = !currentHasTarget
-                val keepSec = if (isUpgradingMissing) pendingResumeSecForMissingEp else lastKnownPositionSec
-                showHud(
-                    if (isUpgradingMissing) "已找到含 $targetEp 的源「${decision.line.sourceName}」，切换中..."
-                    else "已发现更优源「${decision.line.sourceName}」，自动切换..."
-                )
-                pendingResumeSecForMissingEp = 0.0
-                playEpisode(decision.lineIndex, decision.episodeIndex, keepSec, notifyDanmaku = isUpgradingMissing)
+                val targetEpUrl = decision.line.episodes.getOrNull(decision.episodeIndex)?.url
+                val targetIsPenalized = SharedNativeLineHealth.tracker.isPenalized(decision.line.sourceId, targetEpUrl)
+                if (isUpgradingMissing || !targetIsPenalized) {
+                    val keepSec = if (isUpgradingMissing) pendingResumeSecForMissingEp else lastKnownPositionSec
+                    showHud(
+                        if (isUpgradingMissing) "已找到含 $targetEp 的源「${decision.line.sourceName}」，切换中..."
+                        else "已发现更优源「${decision.line.sourceName}」，自动切换..."
+                    )
+                    pendingResumeSecForMissingEp = 0.0
+                    playEpisode(decision.lineIndex, decision.episodeIndex, keepSec, notifyDanmaku = isUpgradingMissing)
+                }
             }
+        }
+
+        if (done) {
+            scheduleBackgroundLineProbes()
         }
 
         rebuildPortraitLinesAndEpisodes()
@@ -2562,10 +2594,10 @@ class NativePlayerActivity : AppCompatActivity() {
 
         val loadControl = DefaultLoadControl.Builder()
             .setBufferDurationsMs(
-                25_000,
-                90_000,
+                30_000,
+                120_000,
                 1_500,
-                3_500
+                6_000
             )
             .setPrioritizeTimeOverSizeThresholds(true)
             .build()
@@ -2584,11 +2616,17 @@ class NativePlayerActivity : AppCompatActivity() {
                         when (state) {
                             Player.STATE_BUFFERING -> {
                                 showLoading("正在缓冲视频流...")
-                                scheduleStallWatcher()
+                                if (canAutoStartPlayback() && player.playWhenReady && activeCastDevice == null) {
+                                    val trigger = stallDetector.onBufferingStart()
+                                    if (trigger != null) {
+                                        handleStallTriggered(trigger)
+                                    }
+                                }
                             }
                             Player.STATE_READY -> {
                                 hideLoading()
-                                clearStallWatcher()
+                                stallDetector.onPlaying()
+                                hideSlowBufferBanner()
                                 if (pendingSeekSec > 3.0) {
                                     player.seekTo((pendingSeekSec * 1000).toLong())
                                     danmakuView.seekTo(pendingSeekSec)
@@ -2624,9 +2662,11 @@ class NativePlayerActivity : AppCompatActivity() {
                         danmakuView.isPlaying = isPlaying
                         if (isPlaying) {
                             danmakuView.postInvalidateOnAnimation()
-                            clearStallWatcher()
-                        } else if (player.playWhenReady == false) {
-                            clearStallWatcher()
+                            stallDetector.onPlaying()
+                            hideSlowBufferBanner()
+                        } else if (!player.playWhenReady) {
+                            stallDetector.onPaused()
+                            hideSlowBufferBanner()
                         }
                         updatePlayButton()
                     }
@@ -2640,13 +2680,21 @@ class NativePlayerActivity : AppCompatActivity() {
                         clearStallWatcher()
                         if (!canAutoStartPlayback()) return
                         failedLineIndices.add(activeLineIdx)
+                        val curLine = lines.getOrNull(activeLineIdx)
+                        SharedNativeLineHealth.tracker.markSlow(curLine?.sourceId, currentRawMediaUrl)
                         if (!autoSwitchOnError) {
                             showHud("播放失败（${error.errorCodeName}），请切换其他线路")
                             return
                         }
-                        val curLine = lines.getOrNull(activeLineIdx)
                         val curEpName = curLine?.episodes?.getOrNull(activeEpIdx)?.name
-                        val fallback = NativeEpisodeMatcher.pickFallbackLineForError(
+                        val fallback = SharedNativeLineHealth.tracker.pickBestFastCandidate(
+                            lines = lines,
+                            activeLineIdx = activeLineIdx,
+                            currentEpName = curEpName,
+                            currentLineLength = curLine?.episodes?.size ?: 0,
+                            excludedIndices = failedLineIndices,
+                            probedByLineKey = probedKbpsByLineKey
+                        ) ?: NativeEpisodeMatcher.pickFallbackLineForError(
                             lines = lines,
                             currentLineIdx = activeLineIdx,
                             currentEpName = curEpName,
@@ -2703,8 +2751,16 @@ class NativePlayerActivity : AppCompatActivity() {
         val safeEpIdx = epIdx.coerceIn(0, max(0, line.episodes.size - 1))
         val ep = line.episodes.getOrNull(safeEpIdx) ?: return
 
+        val prevEpName = lines.getOrNull(activeLineIdx)?.episodes?.getOrNull(activeEpIdx)?.name.orEmpty()
+        val isEpisodeChanged = notifyDanmaku || (prevEpName.isNotEmpty() && prevEpName != ep.name)
+        if (isEpisodeChanged) {
+            stalledLineIndices.clear()
+            failedLineIndices.clear()
+        }
+
         clearStallWatcher()
         LocalStreamProxyServer.clearPrefetchCache()
+        lastObservedThroughputSeq = LocalStreamProxyServer.getRuntimeStats().sampleSeq
         activeLineIdx = lineIdx
         activeEpIdx = safeEpIdx
         pendingSeekSec = seekSec
@@ -2714,6 +2770,7 @@ class NativePlayerActivity : AppCompatActivity() {
         activeTrackHeight = -1
         updateTopBadges()
         rebuildPortraitLinesAndEpisodes()
+        scheduleBackgroundLineProbes()
 
         val sig = "$safeEpIdx:${ep.name}"
         if (notifyDanmaku && sig != lastNotifiedEpSignature) {
@@ -2780,12 +2837,20 @@ class NativePlayerActivity : AppCompatActivity() {
     }
 
     private fun wrapViaLocalProxy(rawUrl: String, referer: String): String {
-        val isHls = rawUrl.contains(".m3u8", ignoreCase = true) || rawUrl.contains("m3u8", ignoreCase = true)
-        if (!isHls) return rawUrl
+        val trimmed = rawUrl.trim()
+        if (trimmed.startsWith("http://127.0.0.1:", ignoreCase = true)) return trimmed
+        if (!trimmed.startsWith("http://", ignoreCase = true) && !trimmed.startsWith("https://", ignoreCase = true)) {
+            return trimmed
+        }
         val port = LocalStreamProxyServer.start()
-        val encUrl = URLEncoder.encode(rawUrl, "UTF-8")
+        val encUrl = URLEncoder.encode(trimmed, "UTF-8")
         val refPart = if (referer.isNotBlank()) "&referer=${URLEncoder.encode(referer, "UTF-8")}" else ""
-        return "http://127.0.0.1:$port/proxy/index.m3u8?url=$encUrl&adFilter=${if (adFilterOn) "1" else "0"}$refPart"
+        val isHls = trimmed.contains(".m3u8", ignoreCase = true) || trimmed.contains("m3u8", ignoreCase = true)
+        return if (isHls) {
+            "http://127.0.0.1:$port/proxy/index.m3u8?url=$encUrl&adFilter=${if (adFilterOn) "1" else "0"}$refPart"
+        } else {
+            "http://127.0.0.1:$port/proxy/media?url=$encUrl$refPart"
+        }
     }
 
     private fun startMediaUrl(url: String, referer: String, seekSec: Double) {
@@ -2845,6 +2910,7 @@ class NativePlayerActivity : AppCompatActivity() {
     private fun forceStopAndFinish() {
         isInForeground = false
         enteredPipByUser = false
+        probeGeneration.incrementAndGet()
         cleanupCastSession(sendStopToTv = true)
         clearStallWatcher()
         LocalStreamProxyServer.clearPrefetchCache()
@@ -2922,15 +2988,7 @@ class NativePlayerActivity : AppCompatActivity() {
         centerPlayBtn.visibility = if (shouldShow) View.VISIBLE else View.GONE
     }
 
-    private fun scheduleStallWatcher() {
-        clearStallWatcher()
-        val p = exoPlayer ?: return
-        if (!canAutoStartPlayback() || !p.playWhenReady) return
-        mainHandler.postDelayed(slowBufferStallRunnable, 10_000L)
-    }
-
-    private fun clearStallWatcher() {
-        mainHandler.removeCallbacks(slowBufferStallRunnable)
+    private fun hideSlowBufferBanner() {
         slowBufferTargetLineIdx = -1
         slowBufferTargetEpIdx = -1
         if (::slowBufferBanner.isInitialized) {
@@ -2938,56 +2996,146 @@ class NativePlayerActivity : AppCompatActivity() {
         }
     }
 
-    private fun findFasterCompatibleLine(): Pair<Int, Int>? {
-        val curLine = lines.getOrNull(activeLineIdx) ?: return null
-        val curEpName = curLine.episodes.getOrNull(activeEpIdx)?.name
-        val curLatency = if (curLine.latencyMs > 0) curLine.latencyMs else Int.MAX_VALUE
-
-        var bestLineIdx = -1
-        var bestEpIdx = -1
-        var bestLatency = Int.MAX_VALUE
-
-        for (i in lines.indices) {
-            if (i == activeLineIdx || failedLineIndices.contains(i)) continue
-            val candidate = lines[i]
-            val matchedEp = NativeEpisodeMatcher.matchEpisodeIndex(candidate, curEpName, curLine.episodes.size)
-            if (matchedEp < 0) continue
-            val lat = if (candidate.latencyMs > 0) candidate.latencyMs else 2500
-            if (lat < bestLatency) {
-                bestLatency = lat
-                bestLineIdx = i
-                bestEpIdx = matchedEp
-            }
-        }
-        if (bestLineIdx < 0) return null
-        // 若候选线路比当前更快，或当前源本身延迟偏高 / 未知，则建议切换
-        if (bestLatency < curLatency || curLatency > 1200) {
-            return Pair(bestLineIdx, bestEpIdx)
-        }
-        return Pair(bestLineIdx, bestEpIdx)
+    private fun clearStallWatcher() {
+        stallDetector.reset()
+        hideSlowBufferBanner()
     }
 
-    private fun showSlowBufferSuggestionIfAvailable() {
-        val p = exoPlayer ?: return
-        if (!canAutoStartPlayback() || !p.playWhenReady || p.playbackState != Player.STATE_BUFFERING) {
-            return
+    private fun scheduleBackgroundLineProbes() {
+        val curLine = lines.getOrNull(activeLineIdx) ?: return
+        val curEp = curLine.episodes.getOrNull(activeEpIdx) ?: return
+        val curLen = curLine.episodes.size
+        val gen = probeGeneration.incrementAndGet()
+
+        val candidates = mutableListOf<StreamProbeCandidateItem>()
+        for (i in lines.indices) {
+            if (candidates.size >= 4) break
+            if (i == activeLineIdx || i in failedLineIndices) continue
+            val line = lines[i]
+            if (line.needsSniff) continue
+            if ((probedKbpsByLineKey[line.lineKey] ?: 0.0) > 0.0) continue
+            val matchedEpIdx = NativeEpisodeMatcher.matchEpisodeIndex(line, curEp.name, curLen)
+            if (matchedEpIdx < 0) continue
+            val ep = line.episodes.getOrNull(matchedEpIdx) ?: continue
+            if (ep.needsSniff || !ep.url.startsWith("http", ignoreCase = true)) continue
+            candidates.add(
+                StreamProbeCandidateItem(
+                    lineKey = line.lineKey,
+                    sourceId = line.sourceId,
+                    url = ep.url,
+                    referer = ep.referer.ifBlank { line.referer }
+                )
+            )
         }
-        val candidate = findFasterCompatibleLine() ?: return
-        val targetLine = lines.getOrNull(candidate.first) ?: return
-        slowBufferTargetLineIdx = candidate.first
-        slowBufferTargetEpIdx = candidate.second
-        val latHint = if (targetLine.latencyMs > 0) " · ${targetLine.latencyMs}ms" else ""
-        slowBufferBanner.text = "当前源缓冲较慢 · 点此切至「${targetLine.sourceName}$latHint」"
-        slowBufferBanner.visibility = View.VISIBLE
+        if (candidates.isEmpty()) return
+
+        LocalStreamProxyServer.probeCandidatesAsync(
+            candidates = candidates,
+            timeoutMs = 3500L,
+            isCancelled = { isFinishing || isDestroyed || probeGeneration.get() != gen }
+        ) { item, outcome ->
+            if (outcome.ok && outcome.kbps > 0.0) {
+                probedKbpsByLineKey[item.lineKey] = outcome.kbps
+                SharedNativeLineHealth.tracker.recordSpeed(item.sourceId, outcome.kbps, item.url)
+                runOnUiThread {
+                    if (isFinishing || isDestroyed || probeGeneration.get() != gen) return@runOnUiThread
+                    lines = lines.map { ln ->
+                        if (ln.lineKey == item.lineKey) ln.copy(measuredKbps = outcome.kbps) else ln
+                    }
+                }
+            }
+        }
+    }
+
+    private fun evaluatePlaybackStallHealth(player: ExoPlayer) {
+        var reason: StallTriggerReason? = null
+        if (player.playbackState == Player.STATE_BUFFERING) {
+            reason = stallDetector.evaluateSingleStall()
+        }
+        val stats = LocalStreamProxyServer.getRuntimeStats()
+        if (stats.sampleSeq != lastObservedThroughputSeq && stats.recentKbps > 0.0) {
+            lastObservedThroughputSeq = stats.sampleSeq
+            val curLine = lines.getOrNull(activeLineIdx)
+            if (curLine != null) {
+                SharedNativeLineHealth.tracker.recordSpeed(curLine.sourceId, stats.recentKbps, currentRawMediaUrl)
+            }
+            if (reason == null) {
+                val bufferedAheadSec = ((player.bufferedPosition - player.currentPosition).coerceAtLeast(0L)) / 1000.0
+                reason = stallDetector.onThroughputSample(stats.recentKbps, bufferedAheadSec)
+            }
+        }
+        if (reason != null) {
+            handleStallTriggered(reason)
+        }
+    }
+
+    private fun handleStallTriggered(reason: StallTriggerReason) {
+        if (!canAutoStartPlayback() || activeCastDevice != null) return
+        val curLine = lines.getOrNull(activeLineIdx) ?: return
+        val curEp = curLine.episodes.getOrNull(activeEpIdx) ?: return
+
+        SharedNativeLineHealth.tracker.markSlow(curLine.sourceId, currentRawMediaUrl)
+        stalledLineIndices.add(activeLineIdx)
+
+        val strictExcluded = failedLineIndices + stalledLineIndices
+        val candidate = SharedNativeLineHealth.tracker.pickBestFastCandidate(
+            lines = lines,
+            activeLineIdx = activeLineIdx,
+            currentEpName = curEp.name,
+            currentLineLength = curLine.episodes.size,
+            excludedIndices = strictExcluded,
+            probedByLineKey = probedKbpsByLineKey
+        ) ?: SharedNativeLineHealth.tracker.pickBestFastCandidate(
+            lines = lines,
+            activeLineIdx = activeLineIdx,
+            currentEpName = curEp.name,
+            currentLineLength = curLine.episodes.size,
+            excludedIndices = failedLineIndices + setOf(activeLineIdx),
+            probedByLineKey = probedKbpsByLineKey
+        ) ?: return
+
+        val targetLine = candidate.line
+        val kbps = maxOf(
+            probedKbpsByLineKey[targetLine.lineKey] ?: 0.0,
+            targetLine.measuredKbps,
+            SharedNativeLineHealth.tracker.getMeasuredKbps(targetLine.sourceId, targetLine.episodes.getOrNull(candidate.episodeIndex)?.url)
+        )
+        val speedLabel = formatSpeedLabel(kbps)
+        val speedHint = when {
+            speedLabel.isNotEmpty() -> " · $speedLabel"
+            targetLine.latencyMs in 1..8999 -> " · ${targetLine.latencyMs}ms"
+            else -> ""
+        }
+        val reasonLabel = when (reason) {
+            StallTriggerReason.SAWTOOTH -> "反复卡顿"
+            StallTriggerReason.LONG_STALL -> "持续缓冲"
+            StallTriggerReason.LOW_SPEED -> "带宽过低"
+        }
+
+        if (!userManuallySwitchedLine) {
+            // 默认自动选源态：检测到卡顿直接无缝切往最快同集备源
+            hideSlowBufferBanner()
+            showHud("检测到${reasonLabel}，已自动切至「${targetLine.sourceName}$speedHint」")
+            playEpisode(candidate.lineIndex, candidate.episodeIndex, lastKnownPositionSec, notifyDanmaku = false)
+        } else {
+            // 用户手动指定源态：不强切，顶部弹出可点击实测速度切源提示
+            slowBufferTargetLineIdx = candidate.lineIndex
+            slowBufferTargetEpIdx = candidate.episodeIndex
+            slowBufferBanner.text = "当前源${reasonLabel} · 点此切至「${targetLine.sourceName}$speedHint」"
+            slowBufferBanner.visibility = View.VISIBLE
+        }
     }
 
     private fun acceptSlowBufferSwitch() {
         val tLine = slowBufferTargetLineIdx
         val tEp = slowBufferTargetEpIdx
-        clearStallWatcher()
+        hideSlowBufferBanner()
         if (tLine < 0 || tEp < 0) return
         val targetLine = lines.getOrNull(tLine) ?: return
-        showHud("正在无缝切至低延迟同集源「${targetLine.sourceName}」...")
+        val kbps = maxOf(probedKbpsByLineKey[targetLine.lineKey] ?: 0.0, targetLine.measuredKbps)
+        val speedLabel = formatSpeedLabel(kbps)
+        val hint = if (speedLabel.isNotEmpty()) "（$speedLabel）" else ""
+        showHud("正在无缝切至「${targetLine.sourceName}」$hint...")
         playEpisode(tLine, tEp, lastKnownPositionSec, notifyDanmaku = false)
     }
 
@@ -4074,9 +4222,12 @@ class NativePlayerActivity : AppCompatActivity() {
 
             box.addView(makeSheetSection("含当前集的高清片源（共 ${compatible.size} 条，切线保持进度）", dark))
             compatible.forEach { (idx, line, matchedEpIdx) ->
+                val kbps = maxOf(probedKbpsByLineKey[line.lineKey] ?: 0.0, line.measuredKbps)
+                val speedText = formatSpeedLabel(kbps)
+                val speedSuffix = if (speedText.isNotEmpty()) " · $speedText" else ""
                 box.addView(
                     makeSheetRow(
-                        "${line.sourceName} · ${line.qualityLabel} (${line.episodes.size}集)",
+                        "${line.sourceName} · ${line.qualityLabel} (${line.episodes.size}集)$speedSuffix",
                         idx == activeLineIdx,
                         dark
                     ) {
@@ -4289,6 +4440,7 @@ class NativePlayerActivity : AppCompatActivity() {
 
     override fun onDestroy() {
         isInForeground = false
+        probeGeneration.incrementAndGet()
         unregisterSystemStatusMonitors()
         cleanupCastSession(sendStopToTv = true)
         clearStallWatcher()

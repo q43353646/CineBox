@@ -34,7 +34,8 @@ import type {
   DanmakuChannelBrief,
   DanmakuItem,
   SkipConfig,
-  SourceLine
+  SourceLine,
+  StreamProbeCandidate
 } from '@shared/types'
 import { useAppStore } from '../stores/appStore'
 import { usePlayerStore } from '../stores/playerStore'
@@ -46,6 +47,13 @@ import {
   pickBestAutoSwitchTarget,
   pickFallbackLineForError
 } from '@shared/episodeMatch'
+import {
+  StallWindowDetector,
+  formatSpeedLabel,
+  scoreLineFluencyFirst,
+  sharedLineHealth,
+  type StallTriggerReason
+} from '@shared/lineHealth'
 
 const router = useRouter()
 const appStore = useAppStore()
@@ -81,12 +89,18 @@ const slowBufferSuggestion = ref<{
   episodeIndex: number
   sourceName: string
   latencyMs?: number
+  measuredKbps?: number
+  reasonText?: string
 } | null>(null)
 let osdTimer: ReturnType<typeof setTimeout> | null = null
-let stallWatchTimer: ReturnType<typeof setTimeout> | null = null
+let stallPollTimer: ReturnType<typeof setInterval> | null = null
 let rightKeyDownAt = 0
 let rightHoldTimer: ReturnType<typeof setTimeout> | null = null
 let speedBeforeBoost = 1
+const stallDetector = new StallWindowDetector()
+let stalledLineIndices = new Set<number>()
+let lastThroughputSeq = -1
+let probeRunId = 0
 
 // 弹幕状态
 const danmakuLoading = ref(false)
@@ -558,79 +572,237 @@ function syncArtControlLabels() {
   }
 }
 
-function clearStallWatcher() {
-  if (stallWatchTimer) {
-    clearTimeout(stallWatchTimer)
-    stallWatchTimer = null
+function getBufferedAheadSec(video?: HTMLVideoElement | null): number {
+  if (!video || !video.buffered || video.buffered.length === 0) return 0
+  const cur = video.currentTime || 0
+  for (let i = 0; i < video.buffered.length; i++) {
+    const start = video.buffered.start(i)
+    const end = video.buffered.end(i)
+    if (cur >= start - 0.5 && cur <= end) {
+      return Math.max(0, end - cur)
+    }
   }
-  slowBufferSuggestion.value = null
+  return 0
 }
 
-function findFasterCompatibleLine(): {
+function formatStallReason(reason: StallTriggerReason): string {
+  if (reason === 'sawtooth') return '反复卡顿'
+  if (reason === 'low_speed') return '带宽过低'
+  return '持续缓冲'
+}
+
+function clearStallWatcher(resetDetector = true, preserveCooldown = true) {
+  if (stallPollTimer) {
+    clearInterval(stallPollTimer)
+    stallPollTimer = null
+  }
+  slowBufferSuggestion.value = null
+  if (resetDetector) {
+    stallDetector.resetForNewLine(preserveCooldown)
+  }
+}
+
+function findFasterCompatibleLine(allowStalledFallback = false): {
   lineIndex: number
   episodeIndex: number
   sourceName: string
   latencyMs?: number
+  measuredKbps?: number
 } | null {
   const curLine = currentLine.value
   const curEp = currentEpisode.value
   if (!curLine || !curEp) return null
-  const curLatency = curLine.latencyMs || 3000
+  const maxEp = lines.value.reduce((m, l) => Math.max(m, l.episodes.length), 0)
 
-  let best: {
-    lineIndex: number
-    episodeIndex: number
-    sourceName: string
-    latencyMs: number
-  } | null = null
+  const pickWithExcluded = (excluded: Set<number>) => {
+    let best: {
+      lineIndex: number
+      episodeIndex: number
+      sourceName: string
+      latencyMs?: number
+      measuredKbps?: number
+      score: number
+    } | null = null
 
-  lines.value.forEach((line, idx) => {
-    if (idx === activeLineIdx.value || failedLineIndices.has(idx)) return
-    const matchedEpIdx = matchEpisodeIndexInLine(line, curEp, episodes.value.length)
-    if (matchedEpIdx < 0) return
-    const lat = line.latencyMs || 3000
-    if (!best || lat < best.latencyMs) {
-      best = {
-        lineIndex: idx,
-        episodeIndex: matchedEpIdx,
-        sourceName: line.sourceName,
-        latencyMs: lat
+    lines.value.forEach((line, idx) => {
+      if (idx === activeLineIdx.value || excluded.has(idx)) return
+      const matchedEpIdx = matchEpisodeIndexInLine(line, curEp, episodes.value.length)
+      if (matchedEpIdx < 0) return
+      const trackedKbps = sharedLineHealth.getMeasuredKbps(line) || 0
+      const effectiveKbps = Math.max(line.measuredKbps || 0, trackedKbps)
+      const effectiveLine = effectiveKbps > (line.measuredKbps || 0)
+        ? { ...line, measuredKbps: effectiveKbps }
+        : line
+      const score = scoreLineFluencyFirst(effectiveLine, maxEp, sharedLineHealth)
+      if (!best || score > best.score) {
+        best = {
+          lineIndex: idx,
+          episodeIndex: matchedEpIdx,
+          sourceName: line.sourceName,
+          latencyMs: line.latencyMs,
+          measuredKbps: effectiveKbps > 0 ? effectiveKbps : undefined,
+          score
+        }
       }
-    }
-  })
+    })
+    return best
+  }
 
-  if (!best) return null
-  const chosen = best as {
+  const strictExcluded = new Set<number>([...failedLineIndices, ...stalledLineIndices])
+  let chosen = pickWithExcluded(strictExcluded)
+  if (!chosen && allowStalledFallback) {
+    chosen = pickWithExcluded(failedLineIndices)
+  }
+  if (!chosen) return null
+  const c = chosen as {
     lineIndex: number
     episodeIndex: number
     sourceName: string
-    latencyMs: number
+    latencyMs?: number
+    measuredKbps?: number
   }
-  // 只要存在延迟更低或可用的同集备源即可推荐
-  if (chosen.latencyMs <= curLatency || chosen.latencyMs < 1500) {
-    return chosen
+  return {
+    lineIndex: c.lineIndex,
+    episodeIndex: c.episodeIndex,
+    sourceName: c.sourceName,
+    latencyMs: c.latencyMs,
+    measuredKbps: c.measuredKbps
   }
-  return chosen
 }
 
-function scheduleStallWatcher() {
-  if (stallWatchTimer) return
-  stallWatchTimer = setTimeout(() => {
-    stallWatchTimer = null
-    if (!art || art.video?.paused) return
-    const faster = findFasterCompatibleLine()
-    if (faster) {
-      slowBufferSuggestion.value = faster
+async function scheduleBackgroundStreamProbe() {
+  if (isAndroidNative) return
+  const curLine = currentLine.value
+  const curEp = currentEpisode.value
+  if (!curLine || !curEp || lines.value.length <= 1) return
+
+  const runId = ++probeRunId
+  const candidates: StreamProbeCandidate[] = []
+  const keyToIndex = new Map<string, number>()
+  const lineKeyOf = (l: SourceLine) => `${l.sourceId}:${l.vodId}:${l.playFrom}`
+
+  for (let i = 0; i < lines.value.length; i++) {
+    if (candidates.length >= 4) break
+    if (i === activeLineIdx.value || failedLineIndices.has(i)) continue
+    const line = lines.value[i]
+    if (line.needsSniff || (line.measuredKbps && line.measuredKbps > 0)) continue
+    const matchedEpIdx = matchEpisodeIndexInLine(line, curEp, episodes.value.length)
+    if (matchedEpIdx < 0) continue
+    const ep = line.episodes[matchedEpIdx]
+    if (!ep || ep.needsSniff || !/^https?:\/\//i.test(ep.url)) continue
+    const key = lineKeyOf(line)
+    keyToIndex.set(key, i)
+    candidates.push({
+      lineKey: key,
+      sourceId: line.sourceId,
+      url: ep.url,
+      referer: ep.referer || line.referer || ''
+    })
+  }
+  if (candidates.length === 0) return
+
+  try {
+    const results = await window.cinebox.probeStreamLines(candidates)
+    if (runId !== probeRunId) return
+    let updated = false
+    for (const res of results) {
+      if (!res.ok || res.kbps <= 0) continue
+      const idx = keyToIndex.get(res.lineKey)
+      if (idx === undefined) continue
+      const line = lines.value[idx]
+      if (!line) continue
+      line.measuredKbps = Math.round(res.kbps)
+      const hostUrl = res.sampleHost ? `https://${res.sampleHost}/` : undefined
+      sharedLineHealth.recordMeasuredSpeed(line.sourceId, hostUrl, res.kbps)
+      window.cinebox
+        .recordLineSpeed({ sourceId: line.sourceId, url: hostUrl, kbps: res.kbps })
+        .catch(() => {})
+      updated = true
     }
-  }, 10000)
+    if (updated) {
+      syncArtControlLabels()
+    }
+  } catch {
+    // 后台探针失败不影响当前播放
+  }
+}
+
+function handleStallTriggered(reason: StallTriggerReason) {
+  if (!art || art.video?.paused || resolvingLines.value || sniffingStream.value) return
+  const curLine = currentLine.value
+  if (!curLine) return
+
+  stallDetector.markTriggered()
+  stalledLineIndices.add(activeLineIdx.value)
+  sharedLineHealth.reportSlow(curLine.sourceId, currentResolvedRawUrl)
+  window.cinebox
+    .reportSlowLine({ sourceId: curLine.sourceId, url: currentResolvedRawUrl })
+    .catch(() => {})
+
+  const faster = findFasterCompatibleLine(true)
+  if (!faster) return
+
+  const reasonLabel = formatStallReason(reason)
+  const speedText = faster.measuredKbps
+    ? formatSpeedLabel(faster.measuredKbps)
+    : faster.latencyMs && faster.latencyMs < 9000
+      ? `${faster.latencyMs}ms`
+      : ''
+  const speedSuffix = speedText ? ` · ${speedText}` : ''
+
+  if (!userManuallySwitchedLine) {
+    // 默认自动选源态：检测到锯齿卡顿 / 持续缓冲 / 极低带宽直接无缝自动切至最快同集备源
+    const keepSec = Math.floor(art.currentTime || 0)
+    slowBufferSuggestion.value = null
+    showOsd(`检测到${reasonLabel}，已自动切至「${faster.sourceName}${speedSuffix}」`, 3200)
+    switchLine(faster.lineIndex, keepSec, true, faster.episodeIndex)
+  } else {
+    // 用户手动选源态：不强切，顶部弹出带实测网速的轻提示条由用户一键切换
+    slowBufferSuggestion.value = {
+      ...faster,
+      reasonText: reasonLabel
+    }
+  }
+}
+
+function startStallPolling() {
+  if (stallPollTimer) {
+    clearInterval(stallPollTimer)
+    stallPollTimer = null
+  }
+  stallPollTimer = setInterval(async () => {
+    if (!art || art.video?.paused || resolvingLines.value || sniffingStream.value) return
+    let trigger = stallDetector.evaluateSingleStall()
+    try {
+      const stats = await window.cinebox.getStreamStats()
+      if (stats && stats.sampleSeq !== lastThroughputSeq && stats.recentKbps > 0) {
+        lastThroughputSeq = stats.sampleSeq
+        const curLine = currentLine.value
+        if (curLine) {
+          curLine.measuredKbps = Math.round(stats.recentKbps)
+          sharedLineHealth.recordMeasuredSpeed(curLine.sourceId, currentResolvedRawUrl, stats.recentKbps)
+        }
+        if (!trigger) {
+          const bufferedAhead = getBufferedAheadSec(art.video)
+          trigger = stallDetector.onThroughputSample(stats.recentKbps, bufferedAhead)
+        }
+      }
+    } catch {
+      // ignore stats poll failure
+    }
+    if (trigger) {
+      handleStallTriggered(trigger)
+    }
+  }, 1500)
 }
 
 function acceptSlowBufferSwitch() {
   const target = slowBufferSuggestion.value
   if (!target) return
-  clearStallWatcher()
+  clearStallWatcher(true)
   const keepSec = art ? Math.floor(art.currentTime || 0) : 0
-  appStore.showToast(`正在无缝切换至「${target.sourceName}」...`)
+  const speedLabel = target.measuredKbps ? `（${formatSpeedLabel(target.measuredKbps)}）` : ''
+  appStore.showToast(`正在无缝切换至「${target.sourceName}」${speedLabel}...`)
   switchLine(target.lineIndex, keepSec, false, target.episodeIndex)
 }
 
@@ -912,15 +1084,16 @@ async function initPlayerForCurrentEpisode(seekSec = 0) {
             enableWorker: true,
             lowLatencyMode: false,
             startFragPrefetch: true,
-            maxBufferLength: 90,
-            maxMaxBufferLength: 180,
+            maxBufferLength: 120,
+            maxMaxBufferLength: 240,
             backBufferLength: 30,
-            fragLoadingTimeOut: 20000,
+            fragLoadingTimeOut: 15000,
             fragLoadingMaxRetry: 6,
-            fragLoadingRetryDelay: 800,
-            manifestLoadingTimeOut: 16000,
+            fragLoadingRetryDelay: 500,
+            manifestLoadingTimeOut: 14000,
             manifestLoadingMaxRetry: 4,
-            highBufferWatchdogPeriod: 3
+            nudgeMaxRetry: 8,
+            highBufferWatchdogPeriod: 2
           })
           hls.loadSource(url)
           hls.attachMedia(video)
@@ -1026,21 +1199,36 @@ async function initPlayerForCurrentEpisode(seekSec = 0) {
   })
 
   art.on('video:waiting', () => {
-    scheduleStallWatcher()
+    const trigger = stallDetector.onBufferingStart()
+    if (trigger) {
+      handleStallTriggered(trigger)
+    }
   })
 
   art.on('video:playing', () => {
-    clearStallWatcher()
+    stallDetector.onPlaying()
+    slowBufferSuggestion.value = null
   })
 
   art.on('video:pause', () => {
-    clearStallWatcher()
+    stallDetector.onPaused()
+    slowBufferSuggestion.value = null
   })
 
   art.on('error', () => {
-    clearStallWatcher()
+    clearStallWatcher(true)
     handleFatalPlaybackError('视频解码或网络异常')
   })
+
+  stallDetector.resetForNewLine(true)
+  window.cinebox
+    .getStreamStats()
+    .then((st) => {
+      if (st) lastThroughputSeq = st.sampleSeq
+    })
+    .catch(() => {})
+  startStallPolling()
+  scheduleBackgroundStreamProbe()
 
   historyTimer = setInterval(() => {
     saveCurrentProgress()
@@ -1050,16 +1238,29 @@ async function initPlayerForCurrentEpisode(seekSec = 0) {
 function handleFatalPlaybackError(reason: string) {
   playError.value = reason
   failedLineIndices.add(activeLineIdx.value)
+  if (currentLine.value) {
+    sharedLineHealth.reportSlow(currentLine.value.sourceId, currentResolvedRawUrl)
+    window.cinebox
+      .reportSlowLine({ sourceId: currentLine.value.sourceId, url: currentResolvedRawUrl })
+      .catch(() => {})
+  }
   if (!appStore.settings?.autoSwitchOnError) return
 
-  const fallback = pickFallbackLineForError({
-    lines: lines.value,
-    currentLineIdx: activeLineIdx.value,
-    currentEp: currentEpisode.value,
-    currentLineLength: episodes.value.length,
-    failedIndices: failedLineIndices
-  })
-  if (fallback) {
+  const fastFallback = findFasterCompatibleLine(true)
+  const fallback = fastFallback
+    ? {
+        lineIndex: fastFallback.lineIndex,
+        episodeIndex: fastFallback.episodeIndex,
+        line: lines.value[fastFallback.lineIndex]
+      }
+    : pickFallbackLineForError({
+        lines: lines.value,
+        currentLineIdx: activeLineIdx.value,
+        currentEp: currentEpisode.value,
+        currentLineLength: episodes.value.length,
+        failedIndices: failedLineIndices
+      })
+  if (fallback && fallback.line) {
     const keepSec = art ? Math.floor(art.currentTime || pendingSeekSec) : pendingSeekSec
     appStore.showToast(`当前线路异常，自动无缝切换至「${fallback.line.sourceName}」`)
     switchLine(fallback.lineIndex, keepSec, true, fallback.episodeIndex)
@@ -1116,6 +1317,8 @@ async function switchLine(
 async function switchEpisode(epIndex: number, seekSec = 0) {
   if (epIndex < 0 || epIndex >= episodes.value.length) return
   await saveCurrentProgress()
+  stalledLineIndices.clear()
+  failedLineIndices.clear()
   activeEpIdx.value = epIndex
   desiredEpisodeName = episodes.value[epIndex]?.name || ''
   pendingResumeSecForMissingEp = 0
@@ -1208,6 +1411,9 @@ async function bootstrapSession() {
   }
 
   failedLineIndices = new Set()
+  stalledLineIndices = new Set()
+  stallDetector.resetForNewLine(false)
+  probeRunId += 1
   userManuallySwitchedLine = false
   desiredEpisodeName = ''
   pendingResumeSecForMissingEp = 0
@@ -1361,25 +1567,30 @@ async function bootstrapSession() {
       })
       if (decision) {
         const isUpgradingMissingEp = !currentHasDesired
-        const notice = isUpgradingMissingEp
-          ? `已匹配到含 ${targetEpForAuto} 的线路「${decision.line.sourceName}」，正在切换...`
-          : `已发现更优源「${decision.line.sourceName}」，正在切源中...`
-        autoSwitchingText.value = notice
-        showOsd(notice, 2800)
-        const keepSec = isUpgradingMissingEp
-          ? pendingResumeSecForMissingEp
-          : art
-            ? Math.floor(art.currentTime || 0)
-            : 0
-        await switchLine(decision.lineIndex, keepSec, true, decision.episodeIndex)
-        if (isUpgradingMissingEp) {
-          loadDanmakuForCurrentEpisode()
+        const targetEpUrl = decision.line.episodes[decision.episodeIndex]?.url
+        const targetPenalized = sharedLineHealth.isPenalized(decision.line.sourceId, targetEpUrl)
+        if (isUpgradingMissingEp || !targetPenalized) {
+          const notice = isUpgradingMissingEp
+            ? `已匹配到含 ${targetEpForAuto} 的线路「${decision.line.sourceName}」，正在切换...`
+            : `已发现更优源「${decision.line.sourceName}」，正在切源中...`
+          autoSwitchingText.value = notice
+          showOsd(notice, 2800)
+          const keepSec = isUpgradingMissingEp
+            ? pendingResumeSecForMissingEp
+            : art
+              ? Math.floor(art.currentTime || 0)
+              : 0
+          await switchLine(decision.lineIndex, keepSec, true, decision.episodeIndex)
+          if (isUpgradingMissingEp) {
+            loadDanmakuForCurrentEpisode()
+          }
+          setTimeout(() => {
+            autoSwitchingText.value = ''
+          }, 1800)
         }
-        setTimeout(() => {
-          autoSwitchingText.value = ''
-        }, 1800)
       }
     }
+    scheduleBackgroundStreamProbe()
   })
 
   window.cinebox
@@ -1473,6 +1684,7 @@ onMounted(() => {
 })
 
 onBeforeUnmount(async () => {
+  probeRunId += 1
   window.removeEventListener('keydown', handleKeydown)
   window.removeEventListener('keyup', handleKeyup)
   if (unsubscribeLinesChunk) {
@@ -1628,16 +1840,18 @@ onBeforeUnmount(async () => {
             v-if="slowBufferSuggestion && !resolvingLines && !sniffingStream"
             class="absolute top-14 left-1/2 -translate-x-1/2 z-30 flex items-center gap-2 px-3.5 py-1.5 rounded-full bg-black/82 backdrop-blur-md border border-emerald-400/40 text-xs text-white shadow-xl"
           >
-            <span>当前源缓冲较慢</span>
+            <span>当前源{{ slowBufferSuggestion.reasonText || '缓冲较慢' }}</span>
             <button
               class="px-2.5 py-0.5 rounded-full bg-brand hover:bg-brand-hover text-[11px] font-semibold text-white transition"
               @click="acceptSlowBufferSwitch"
             >
               切至 {{ slowBufferSuggestion.sourceName
               }}{{
-                slowBufferSuggestion.latencyMs && slowBufferSuggestion.latencyMs < 9000
-                  ? ` (${slowBufferSuggestion.latencyMs}ms)`
-                  : ''
+                slowBufferSuggestion.measuredKbps
+                  ? ` · 实测 ${formatSpeedLabel(slowBufferSuggestion.measuredKbps)}`
+                  : slowBufferSuggestion.latencyMs && slowBufferSuggestion.latencyMs < 9000
+                    ? ` (${slowBufferSuggestion.latencyMs}ms)`
+                    : ''
               }}
             </button>
             <button
@@ -1828,6 +2042,13 @@ onBeforeUnmount(async () => {
               </span>
               <span v-if="!item.hasCurrentEpisode" class="text-[10px] text-amber-600 dark:text-amber-400">
                 缺当前集
+              </span>
+              <span
+                v-else-if="item.line.measuredKbps && item.line.measuredKbps > 0"
+                class="font-mono text-[10px]"
+                :class="item.originalIndex === activeLineIdx ? 'text-white/90' : 'text-emerald-600 dark:text-emerald-400'"
+              >
+                {{ formatSpeedLabel(item.line.measuredKbps) }}
               </span>
               <span
                 v-else-if="item.line.latencyMs && item.line.latencyMs < 9000"

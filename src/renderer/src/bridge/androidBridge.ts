@@ -31,6 +31,7 @@ import type {
 } from '@shared/types'
 import { buildUrlWithParams, type HttpTransport } from '@core/httpClient'
 import { resolveRenderablePosterUrl, stripLocalImageProxyUrl } from '@shared/posterUrl'
+import { rankLinesFluencyFirst, sharedLineHealth } from '@shared/lineHealth'
 import { MobileDanmakuEngine, parseBilibiliXmlDanmaku } from '@core/mobileDanmakuCore'
 import {
   MobileMediaEngine,
@@ -111,7 +112,7 @@ const CineSniffer = registerPlugin<CineSnifferPlugin>('CineSniffer')
 const CineUpdater = registerPlugin<CineUpdaterPlugin>('CineUpdater')
 const CinePlayer = registerPlugin<CinePlayerPlugin>('CinePlayer')
 
-const APP_VERSION = '1.3.2'
+const APP_VERSION = '1.3.3'
 const REPO_OWNER = 'q43353646'
 const REPO_NAME = 'CineBox'
 const RELEASES_API = `https://api.github.com/repos/${REPO_OWNER}/${REPO_NAME}/releases/latest`
@@ -436,23 +437,7 @@ export function createAndroidCineBoxApi(): Window['cinebox'] {
   }
 
   const rankLines = (list: SourceLine[]): SourceLine[] => {
-    const maxEp = list.reduce((m, l) => Math.max(m, l.episodes.length), 0)
-    const score = (l: SourceLine) => {
-      let s = l.kind === 'web' ? 35 : 0
-      const q = `${l.qualityLabel || ''} ${l.remarks || ''} ${l.playFrom || ''}`.toLowerCase()
-      if (/4k|2160/.test(q)) s += 45
-      else if (/蓝光|1080|超清/.test(q)) s += 30
-      else if (/720|高清/.test(q)) s += 15
-      if (maxEp > 0 && l.episodes.length >= Math.max(1, maxEp - 1)) s += 15
-      const ms = l.latencyMs || 3000
-      if (ms < 350) s += 20
-      else if (ms < 850) s += 12
-      else if (ms < 1600) s += 4
-      else if (ms > 3000) s -= 22
-      else if (ms > 2000) s -= 12
-      return s
-    }
-    return [...list].sort((a, b) => score(b) - score(a))
+    return rankLinesFluencyFirst(list, sharedLineHealth)
   }
 
   const applyProxyPrefix = (url: string): string => {
@@ -842,12 +827,32 @@ export function createAndroidCineBoxApi(): Window['cinebox'] {
           isHls: true
         }
       }
+      if (base && /^https?:\/\//i.test(targetUrl)) {
+        const params = new URLSearchParams({ url: targetUrl })
+        if (finalRef) params.set('referer', finalRef)
+        return {
+          playableUrl: `${base}/proxy/media?${params.toString()}`,
+          resolvedRawUrl: targetUrl,
+          isHls: false
+        }
+      }
       return { playableUrl: targetUrl, resolvedRawUrl: targetUrl, isHls }
     },
 
     getAdStats: async (targetUrl: string) => {
       if (!Capacitor.isNativePlatform()) return null
       return CineProxy.getAdStats({ url: targetUrl }).catch(() => null)
+    },
+
+    probeStreamLines: async () => [],
+    getStreamStats: async () => ({ recentKbps: 0, lastHost: '', lastUpdatedAt: 0, sampleSeq: 0 }),
+    reportSlowLine: async ({ sourceId, url }) => {
+      sharedLineHealth.reportSlow(sourceId || '', url)
+      return true
+    },
+    recordLineSpeed: async ({ sourceId, url, kbps }) => {
+      sharedLineHealth.recordMeasuredSpeed(sourceId || '', url, kbps)
+      return true
     },
 
     launchExternalPlayer: async ({ url }) => {

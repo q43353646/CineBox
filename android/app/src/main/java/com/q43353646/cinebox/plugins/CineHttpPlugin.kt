@@ -8,10 +8,13 @@ import com.getcapacitor.PluginMethod
 import com.getcapacitor.annotation.CapacitorPlugin
 import okhttp3.ConnectionPool
 import okhttp3.Dispatcher
+import okhttp3.Dns
 import okhttp3.MediaType.Companion.toMediaTypeOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
+import java.net.Inet4Address
+import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.Proxy
 import java.net.URI
@@ -29,16 +32,28 @@ object SharedOkHttp {
         override fun getAcceptedIssuers(): Array<X509Certificate> = arrayOf()
     }
 
+    private val ipv4FirstDns = object : Dns {
+        override fun lookup(hostname: String): List<InetAddress> {
+            val all = Dns.SYSTEM.lookup(hostname)
+            if (all.size <= 1) return all
+            val v4 = all.filterIsInstance<Inet4Address>()
+            if (v4.isEmpty()) return all
+            val others = all.filterNot { it is Inet4Address }
+            return v4 + others
+        }
+    }
+
     val client: OkHttpClient by lazy {
         val sslContext = SSLContext.getInstance("TLS")
         sslContext.init(null, arrayOf<TrustManager>(trustAllManager), SecureRandom())
         val dispatcher = Dispatcher().apply {
-            maxRequests = 64
-            maxRequestsPerHost = 12
+            maxRequests = 96
+            maxRequestsPerHost = 16
         }
         OkHttpClient.Builder()
+            .dns(ipv4FirstDns)
             .dispatcher(dispatcher)
-            .connectionPool(ConnectionPool(16, 2, TimeUnit.MINUTES))
+            .connectionPool(ConnectionPool(24, 5, TimeUnit.MINUTES))
             .retryOnConnectionFailure(true)
             .sslSocketFactory(sslContext.socketFactory, trustAllManager)
             .hostnameVerifier { _, _ -> true }

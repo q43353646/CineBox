@@ -19,6 +19,9 @@ import type {
   SearchProgressEvent,
   SkipConfig,
   SourceLine,
+  StreamProbeCandidate,
+  StreamProbeResult,
+  StreamRuntimeStats,
   UpdateState,
   VideoSource,
   WatchHistoryItem,
@@ -147,6 +150,14 @@ const api = {
       totalSegments: number
       removedDurationSec: number
     } | null>,
+  probeStreamLines: (candidates: StreamProbeCandidate[]) =>
+    ipcRenderer.invoke('proxy:probeLines', candidates) as Promise<StreamProbeResult[]>,
+  getStreamStats: () =>
+    ipcRenderer.invoke('proxy:streamStats') as Promise<StreamRuntimeStats>,
+  reportSlowLine: (payload: { sourceId: string; url?: string }) =>
+    ipcRenderer.invoke('proxy:reportSlowLine', payload) as Promise<boolean>,
+  recordLineSpeed: (payload: { sourceId: string; url?: string; kbps: number }) =>
+    ipcRenderer.invoke('proxy:recordLineSpeed', payload) as Promise<boolean>,
   launchExternalPlayer: (payload: { url: string; title?: string }) =>
     ipcRenderer.invoke('player:launchExternal', payload) as Promise<{ ok: boolean; error?: string }>,
   pickExternalPlayerExe: () => ipcRenderer.invoke('dialog:pickExe') as Promise<string | null>,

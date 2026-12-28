@@ -154,6 +154,15 @@ export class HlsPrefetchManager {
     return hit
   }
 
+  hasCachedOrInflight(url: string): boolean {
+    return this.cache.has(url) || this.inflight.has(url)
+  }
+
+  putExternalSegment(url: string, seg: CachedSegment): void {
+    this.recordFetchOutcome(url, true, seg.status)
+    this.putCache(url, seg)
+  }
+
   async getOrFetchSegment(
     url: string,
     referer: string,

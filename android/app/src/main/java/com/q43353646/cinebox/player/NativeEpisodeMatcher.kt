@@ -19,7 +19,8 @@ internal data class NativeLine(
     val kind: String,
     val needsSniff: Boolean,
     val referer: String,
-    val episodes: List<NativeEpisode>
+    val episodes: List<NativeEpisode>,
+    val measuredKbps: Double = 0.0
 ) {
     val lineKey: String
         get() = "$sourceId:$vodId:$playFrom"
