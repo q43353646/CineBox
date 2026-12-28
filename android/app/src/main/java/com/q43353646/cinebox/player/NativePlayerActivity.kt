@@ -1,6 +1,5 @@
 package com.q43353646.cinebox.player
 
-import android.app.PictureInPictureParams
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ActivityInfo
@@ -19,7 +18,6 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.text.TextUtils
-import android.util.Rational
 import android.util.TypedValue
 import android.view.GestureDetector
 import android.view.Gravity
@@ -37,6 +35,7 @@ import android.widget.TextView
 import android.widget.Toast
 import androidx.annotation.OptIn
 import androidx.appcompat.app.AppCompatActivity
+import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
@@ -56,6 +55,11 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
 import androidx.media3.ui.PlayerView
+import com.q43353646.cinebox.cast.CastKeepAliveService
+import com.q43353646.cinebox.cast.DlnaController
+import com.q43353646.cinebox.cast.DlnaDevice
+import com.q43353646.cinebox.cast.DlnaDiscovery
+import com.q43353646.cinebox.cast.DlnaProtocolUtils
 import com.q43353646.cinebox.plugins.AndroidStreamSniffer
 import com.q43353646.cinebox.plugins.CinePlayerPlugin
 import com.q43353646.cinebox.plugins.LocalStreamProxyServer
@@ -64,7 +68,9 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.lang.ref.WeakReference
+import java.net.URLDecoder
 import java.net.URLEncoder
+import java.util.concurrent.Executors
 import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
@@ -147,13 +153,13 @@ private class PlayPauseIconView(
             return
         }
 
-        // 底部控制栏矢量图标（播放三角 / 暂停双竖条）
+        // 底部控制栏矢量图标（无厚重外框，对齐腾讯视频极简白标：播放三角 / 暂停双竖条）
         val cx = w / 2f
         val cy = h / 2f
         if (playingState) {
-            val barH = h * 0.48f
-            val barW = (density * 3.1f).coerceAtMost(w * 0.14f)
-            val gap = (density * 4.2f).coerceAtMost(w * 0.18f)
+            val barH = h * 0.56f
+            val barW = (density * 3.2f).coerceAtMost(w * 0.16f)
+            val gap = (density * 4.4f).coerceAtMost(w * 0.20f)
             val rx = density * 1.2f
             val top = cy - barH / 2f
             val left1 = cx - gap / 2f - barW
@@ -163,7 +169,7 @@ private class PlayPauseIconView(
             barRect.set(left2, top, left2 + barW, top + barH)
             canvas.drawRoundRect(barRect, rx, rx, iconPaint)
         } else {
-            val triH = h * 0.50f
+            val triH = h * 0.58f
             val triW = triH * 0.86f
             val left = cx - triW * 0.40f
             val top = cy - triH / 2f
@@ -173,6 +179,165 @@ private class PlayPauseIconView(
             triPath.lineTo(left, top + triH)
             triPath.close()
             canvas.drawPath(triPath, iconPaint)
+        }
+    }
+}
+
+private enum class PlayerGlyphType {
+    BACK,
+    NEXT,
+    LOCK,
+    UNLOCK,
+    FULLSCREEN,
+    TV_CAST
+}
+
+/**
+ * 原生抗锯齿矢量图标控件（对齐腾讯视频风格：< 返回、▶| 下一集、锁屏/解锁挂锁、四角全屏）
+ */
+private class PlayerGlyphView(
+    context: Context,
+    private var glyph: PlayerGlyphType
+) : View(context) {
+
+    private val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeCap = Paint.Cap.ROUND
+        strokeJoin = Paint.Join.ROUND
+        color = Color.WHITE
+    }
+
+    private val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.FILL
+        color = Color.WHITE
+    }
+
+    private val path = Path()
+    private val rect = RectF()
+
+    fun setGlyph(type: PlayerGlyphType) {
+        if (glyph != type) {
+            glyph = type
+            invalidate()
+        }
+    }
+
+    override fun onDraw(canvas: Canvas) {
+        super.onDraw(canvas)
+        val w = width.toFloat()
+        val h = height.toFloat()
+        if (w <= 0f || h <= 0f) return
+        val d = resources.displayMetrics.density
+        val cx = w / 2f
+        val cy = h / 2f
+
+        when (glyph) {
+            PlayerGlyphType.BACK -> {
+                strokePaint.strokeWidth = d * 2.2f
+                val arm = min(w, h) * 0.25f
+                path.reset()
+                path.moveTo(cx + arm * 0.45f, cy - arm)
+                path.lineTo(cx - arm * 0.55f, cy)
+                path.lineTo(cx + arm * 0.45f, cy + arm)
+                canvas.drawPath(path, strokePaint)
+            }
+
+            PlayerGlyphType.NEXT -> {
+                val triH = h * 0.52f
+                val triW = triH * 0.78f
+                val barW = d * 2.5f
+                val gap = d * 2.0f
+                val totalW = triW + gap + barW
+                val left = cx - totalW / 2f
+                val top = cy - triH / 2f
+                path.reset()
+                path.moveTo(left, top)
+                path.lineTo(left + triW, cy)
+                path.lineTo(left, top + triH)
+                path.close()
+                canvas.drawPath(path, fillPaint)
+                val barLeft = left + triW + gap
+                rect.set(barLeft, top, barLeft + barW, top + triH)
+                canvas.drawRoundRect(rect, d * 1.1f, d * 1.1f, fillPaint)
+            }
+
+            PlayerGlyphType.LOCK, PlayerGlyphType.UNLOCK -> {
+                strokePaint.strokeWidth = d * 1.8f
+                val bodyW = d * 14f
+                val bodyH = d * 10.5f
+                val bodyLeft = cx - bodyW / 2f
+                val bodyTop = cy - d * 1.0f
+                rect.set(bodyLeft, bodyTop, bodyLeft + bodyW, bodyTop + bodyH)
+                canvas.drawRoundRect(rect, d * 2.2f, d * 2.2f, strokePaint)
+
+                // 锁环（UNLOCK 状态右侧抬起开口）
+                val shackleR = d * 4.4f
+                val shackleLeft = cx - shackleR
+                val shackleTop = bodyTop - shackleR * 1.45f
+                rect.set(shackleLeft, shackleTop, shackleLeft + shackleR * 2f, shackleTop + shackleR * 2f)
+                if (glyph == PlayerGlyphType.LOCK) {
+                    canvas.drawArc(rect, 180f, 180f, false, strokePaint)
+                    canvas.drawLine(shackleLeft, shackleTop + shackleR, shackleLeft, bodyTop, strokePaint)
+                    canvas.drawLine(shackleLeft + shackleR * 2f, shackleTop + shackleR, shackleLeft + shackleR * 2f, bodyTop, strokePaint)
+                } else {
+                    canvas.drawArc(rect, 180f, 145f, false, strokePaint)
+                    canvas.drawLine(shackleLeft, shackleTop + shackleR, shackleLeft, bodyTop, strokePaint)
+                }
+                // 锁孔小圆点
+                canvas.drawCircle(cx, bodyTop + bodyH * 0.52f, d * 1.3f, fillPaint)
+            }
+
+            PlayerGlyphType.FULLSCREEN -> {
+                strokePaint.strokeWidth = d * 2.0f
+                val half = min(w, h) * 0.27f
+                val seg = half * 0.65f
+                // 左上
+                path.reset()
+                path.moveTo(cx - half, cy - half + seg)
+                path.lineTo(cx - half, cy - half)
+                path.lineTo(cx - half + seg, cy - half)
+                // 右上
+                path.moveTo(cx + half - seg, cy - half)
+                path.lineTo(cx + half, cy - half)
+                path.lineTo(cx + half, cy - half + seg)
+                // 右下
+                path.moveTo(cx + half, cy + half - seg)
+                path.lineTo(cx + half, cy + half)
+                path.lineTo(cx + half - seg, cy + half)
+                // 左下
+                path.moveTo(cx - half + seg, cy + half)
+                path.lineTo(cx - half, cy + half)
+                path.lineTo(cx - half, cy + half - seg)
+                canvas.drawPath(path, strokePaint)
+            }
+
+            PlayerGlyphType.TV_CAST -> {
+                strokePaint.strokeWidth = d * 1.75f
+                val boxW = d * 20f
+                val boxH = d * 14f
+                val left = cx - boxW / 2f
+                val top = cy - boxH / 2f - d * 1.2f
+                rect.set(left, top, left + boxW, top + boxH)
+                canvas.drawRoundRect(rect, d * 2.4f, d * 2.4f, strokePaint)
+                // 底部短支架线
+                val standY = top + boxH + d * 2.8f
+                canvas.drawLine(cx - d * 5.2f, standY, cx + d * 5.2f, standY, strokePaint)
+                // 内部矢量 T + V 字母
+                strokePaint.strokeWidth = d * 1.55f
+                val ty = top + d * 4.2f
+                val by = top + boxH - d * 3.8f
+                // T
+                val tCx = cx - d * 3.4f
+                canvas.drawLine(tCx - d * 2.6f, ty, tCx + d * 2.6f, ty, strokePaint)
+                canvas.drawLine(tCx, ty, tCx, by, strokePaint)
+                // V
+                val vCx = cx + d * 3.5f
+                path.reset()
+                path.moveTo(vCx - d * 2.5f, ty)
+                path.lineTo(vCx, by)
+                path.lineTo(vCx + d * 2.5f, ty)
+                canvas.drawPath(path, strokePaint)
+            }
         }
     }
 }
@@ -249,6 +414,14 @@ class NativePlayerActivity : AppCompatActivity() {
     private var enteredPipByUser = false
     private var resultFinished = false
 
+    // 异形屏（挖孔/刘海）与系统栏实时安全区边距
+    private var cutoutLeftPx = 0
+    private var cutoutRightPx = 0
+    private var cutoutTopPx = 0
+    private var cutoutBottomPx = 0
+    private var statusBarTopPx = 0
+    private var navBarBottomPx = 0
+
     // Root & Player views
     private lateinit var rootLayout: FrameLayout
     private lateinit var mainColumn: LinearLayout
@@ -261,27 +434,54 @@ class NativePlayerActivity : AppCompatActivity() {
     private lateinit var bottomBar: LinearLayout
     private lateinit var titleText: TextView
     private lateinit var subtitleText: TextView
+    private lateinit var castBtn: PlayerGlyphView
     private lateinit var adFilterBtn: TextView
-    private lateinit var pipBtn: TextView
     private lateinit var epDrawerBtn: TextView
-    private lateinit var lockBtn: TextView
+    private lateinit var lockBtn: PlayerGlyphView
     private lateinit var playPauseBtn: PlayPauseIconView
     private lateinit var centerPlayBtn: PlayPauseIconView
-    private lateinit var rewindBtn: TextView
-    private lateinit var forwardBtn: TextView
-    private lateinit var nextEpBtn: TextView
-    private lateinit var timeNowText: TextView
-    private lateinit var timeTotalText: TextView
+    private lateinit var nextEpBtn: PlayerGlyphView
+    private lateinit var timeCombinedText: TextView
     private lateinit var seekBar: SeekBar
     private lateinit var speedBtn: TextView
     private lateinit var qualityBtn: TextView
     private lateinit var danmakuToggleBtn: TextView
-    private lateinit var fullscreenBtn: TextView
+    private lateinit var fullscreenBtn: PlayerGlyphView
     private lateinit var centerHud: TextView
     private lateinit var boostBanner: TextView
     private lateinit var slowBufferBanner: TextView
     private lateinit var loadingView: LinearLayout
     private lateinit var loadingLabel: TextView
+
+    // 原地电视投屏遥控层（投屏时覆盖 videoStageContainer，普通播放时 GONE）
+    private lateinit var castRemoteOverlay: LinearLayout
+    private lateinit var castRemoteDeviceText: TextView
+    private lateinit var castRemoteModeBadge: TextView
+    private lateinit var castRemoteTitleText: TextView
+    private lateinit var castRemoteStateText: TextView
+    private lateinit var castRemoteSeekBar: SeekBar
+    private lateinit var castRemoteTimeText: TextView
+    private lateinit var castRemotePlayPauseBtn: TextView
+    private lateinit var castRemoteVolText: TextView
+
+    // DLNA 投屏状态
+    private var dlnaDiscovery: DlnaDiscovery? = null
+    private val castExecutor = Executors.newSingleThreadExecutor()
+    @Volatile
+    private var activeCastDevice: DlnaDevice? = null
+    private var castUseProxy = true
+    private var castIsPlaying = false
+    private var castPositionSec = 0L
+    private var castDurationSec = 0L
+    private var castVolume = 50
+    private var castSeekingByBar = false
+    private var currentRawMediaUrl = ""
+    private var episodesDescending = false
+    private val castStatusPoller = object : Runnable {
+        override fun run() {
+            pollCastStatusFromTv()
+        }
+    }
 
     // Portrait bottom detail views (Tencent Video style)
     private lateinit var detailSection: LinearLayout
@@ -389,8 +589,7 @@ class NativePlayerActivity : AppCompatActivity() {
                 if (durMs > 0) lastKnownDurationSec = durMs / 1000.0
 
                 if (!isSeekingByBar) {
-                    timeNowText.text = formatTime(posMs / 1000)
-                    timeTotalText.text = formatTime(durMs / 1000)
+                    timeCombinedText.text = "${formatTime(posMs / 1000)} / ${formatTime(durMs / 1000)}"
                     if (durMs > 0) {
                         seekBar.max = (durMs / 1000).toInt().coerceAtLeast(1)
                         seekBar.progress = (posMs / 1000).toInt()
@@ -430,6 +629,12 @@ class NativePlayerActivity : AppCompatActivity() {
         enteredPipByUser = false
         resultFinished = false
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            window.attributes = window.attributes.apply {
+                layoutInDisplayCutoutMode =
+                    WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+            }
+        }
         audioManager = getSystemService(AUDIO_SERVICE) as AudioManager
 
         // 先预读 theme / mode 再搭建原生 UI
@@ -451,8 +656,58 @@ class NativePlayerActivity : AppCompatActivity() {
         }
 
         buildUi()
+        installCutoutInsetsListener()
         applyLayoutMode()
         loadPayloadAndStart(obj)
+    }
+
+    private fun installCutoutInsetsListener() {
+        ViewCompat.setOnApplyWindowInsetsListener(rootLayout) { _, insets ->
+            val cutout = insets.getInsets(WindowInsetsCompat.Type.displayCutout())
+            val sysBars = insets.getInsets(WindowInsetsCompat.Type.systemBars())
+            cutoutLeftPx = cutout.left
+            cutoutRightPx = cutout.right
+            cutoutTopPx = cutout.top
+            cutoutBottomPx = cutout.bottom
+            statusBarTopPx = sysBars.top
+            navBarBottomPx = sysBars.bottom
+            applySafeInsetsToControls()
+            insets
+        }
+        ViewCompat.requestApplyInsets(rootLayout)
+    }
+
+    private fun applySafeInsetsToControls() {
+        if (!::topBar.isInitialized || !::bottomBar.isInitialized || !::lockBtn.isInitialized) return
+        if (isFullscreen) {
+            val safeLeft = max(cutoutLeftPx + dp(12), dp(22))
+            val safeRight = max(cutoutRightPx + dp(12), dp(22))
+            val safeTop = max(cutoutTopPx + dp(6), dp(12))
+            val safeBottom = max(max(cutoutBottomPx, navBarBottomPx / 2), dp(12))
+
+            topBar.setPadding(safeLeft, safeTop, safeRight, dp(16))
+            bottomBar.setPadding(safeLeft, dp(16), safeRight, safeBottom)
+            if (::castRemoteOverlay.isInitialized) {
+                castRemoteOverlay.setPadding(safeLeft, safeTop, safeRight, safeBottom)
+            }
+            (lockBtn.layoutParams as? FrameLayout.LayoutParams)?.let { lp ->
+                lp.marginStart = safeLeft
+                lockBtn.layoutParams = lp
+            }
+        } else {
+            val topH = max(statusBarTopPx, cutoutTopPx).coerceAtLeast(getStatusBarHeightPx())
+            (statusBarSpacer.layoutParams as? LinearLayout.LayoutParams)?.let { lp ->
+                if (lp.height != topH) {
+                    lp.height = topH
+                    statusBarSpacer.layoutParams = lp
+                }
+            }
+            topBar.setPadding(dp(10), dp(8), dp(10), dp(12))
+            bottomBar.setPadding(dp(10), dp(12), dp(10), dp(6))
+            if (::castRemoteOverlay.isInitialized) {
+                castRemoteOverlay.setPadding(dp(12), dp(8), dp(12), dp(8))
+            }
+        }
     }
 
     private fun readPayloadJson(): String {
@@ -650,6 +905,9 @@ class NativePlayerActivity : AppCompatActivity() {
         }
         videoStageContainer.addView(centerPlayBtn)
 
+        buildCastRemoteOverlay()
+        videoStageContainer.addView(castRemoteOverlay)
+
         mainColumn.addView(videoStageContainer)
 
         // ========== 下半屏：腾讯视频风紧凑详情/线路/选集/吐槽区 ==========
@@ -680,13 +938,13 @@ class NativePlayerActivity : AppCompatActivity() {
             )
         }
 
-        // Top Bar
+        // Top Bar（腾讯视频风：< 返回矢量图标 + 标题 + 线路胶囊，右侧仅去广告开关，彻底移除画中画）
         topBar = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             background = GradientDrawable(
                 GradientDrawable.Orientation.TOP_BOTTOM,
-                intArrayOf(Color.argb(205, 0, 0, 0), Color.TRANSPARENT)
+                intArrayOf(Color.argb(210, 0, 0, 0), Color.TRANSPARENT)
             )
             setPadding(dp(10), dp(10), dp(10), dp(16))
             layoutParams = FrameLayout.LayoutParams(
@@ -696,19 +954,23 @@ class NativePlayerActivity : AppCompatActivity() {
             )
         }
 
-        val backBtn = makeVideoChip("返回") { handleBackAction() }
+        val backBtn = PlayerGlyphView(this, PlayerGlyphType.BACK).apply {
+            contentDescription = "返回"
+            layoutParams = LinearLayout.LayoutParams(dp(34), dp(34)).apply { marginEnd = dp(4) }
+            setOnClickListener { handleBackAction() }
+        }
         topBar.addView(backBtn)
 
         val titleCol = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
-                marginStart = dp(6)
-                marginEnd = dp(6)
+                marginStart = dp(2)
+                marginEnd = dp(8)
             }
         }
         titleText = TextView(this).apply {
             setTextColor(Color.WHITE)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
             typeface = Typeface.DEFAULT_BOLD
             maxLines = 1
             ellipsize = TextUtils.TruncateAt.END
@@ -723,47 +985,53 @@ class NativePlayerActivity : AppCompatActivity() {
         titleCol.addView(subtitleText)
         topBar.addView(titleCol)
 
+        castBtn = PlayerGlyphView(this, PlayerGlyphType.TV_CAST).apply {
+            contentDescription = "投屏"
+            layoutParams = LinearLayout.LayoutParams(dp(34), dp(34)).apply { marginEnd = dp(6) }
+            setOnClickListener { openCastDeviceSheet() }
+        }
+        topBar.addView(castBtn)
+
         adFilterBtn = makeVideoChip("去广告:开") {
             adFilterOn = !adFilterOn
             updateTopBadges()
             val keepSec = lastKnownPositionSec
             showHud(if (adFilterOn) "已开启 HLS 智能去广告" else "已关闭去广告")
             playEpisode(activeLineIdx, activeEpIdx, keepSec, notifyDanmaku = false)
+        }.apply {
+            (layoutParams as? LinearLayout.LayoutParams)?.marginEnd = 0
         }
         topBar.addView(adFilterBtn)
-
-        pipBtn = makeVideoChip("画中画") { enterPipMode() }
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) pipBtn.visibility = View.GONE
-        topBar.addView(pipBtn)
-
-        epDrawerBtn = makeVideoChip("选集/线路") { openFullscreenEpisodeSheet() }
-        topBar.addView(epDrawerBtn)
         controlsOverlay.addView(topBar)
 
-        // Left Lock Button (Fullscreen only)
-        lockBtn = makeVideoChip("锁屏") {
-            screenLocked = !screenLocked
-            lockBtn.text = if (screenLocked) "解锁" else "锁屏"
-            topBar.visibility = if (screenLocked) View.GONE else View.VISIBLE
-            bottomBar.visibility = if (screenLocked) View.GONE else View.VISIBLE
-            updateCenterPlayIndicator()
-            showHud(if (screenLocked) "已锁定屏幕，点击左侧解锁" else "已解锁屏幕")
-            scheduleAutoHide()
-        }.apply {
+        // Left Lock Button (腾讯视频同款独立矢量挂锁图标，横屏仅靠左安全区显示，自动避开异形屏挖孔)
+        lockBtn = PlayerGlyphView(this, PlayerGlyphType.UNLOCK).apply {
+            contentDescription = "锁屏"
+            background = pillBg(Color.argb(140, 18, 20, 24), 20, Color.argb(75, 255, 255, 255))
             layoutParams = FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT,
+                dp(38),
+                dp(38),
                 Gravity.START or Gravity.CENTER_VERTICAL
-            ).apply { marginStart = dp(12) }
+            ).apply { marginStart = dp(22) }
+            setOnClickListener {
+                screenLocked = !screenLocked
+                setGlyph(if (screenLocked) PlayerGlyphType.LOCK else PlayerGlyphType.UNLOCK)
+                contentDescription = if (screenLocked) "解锁" else "锁屏"
+                topBar.visibility = if (screenLocked) View.GONE else View.VISIBLE
+                bottomBar.visibility = if (screenLocked) View.GONE else View.VISIBLE
+                updateCenterPlayIndicator()
+                showHud(if (screenLocked) "已锁定屏幕，点击左侧锁图标解锁" else "已解锁屏幕")
+                scheduleAutoHide()
+            }
         }
         controlsOverlay.addView(lockBtn)
 
-        // Bottom Bar
+        // Bottom Bar（对齐腾讯视频极简两行：第1行 播放+下一集+进度条+时间；第2行 左弹幕，右清晰度/倍速/选集或全屏）
         bottomBar = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             background = GradientDrawable(
                 GradientDrawable.Orientation.BOTTOM_TOP,
-                intArrayOf(Color.argb(215, 0, 0, 0), Color.TRANSPARENT)
+                intArrayOf(Color.argb(225, 0, 0, 0), Color.TRANSPARENT)
             )
             setPadding(dp(10), dp(14), dp(10), dp(8))
             layoutParams = FrameLayout.LayoutParams(
@@ -773,73 +1041,13 @@ class NativePlayerActivity : AppCompatActivity() {
             )
         }
 
-        // Progress Row
+        // 第 1 行：播控与进度条行
         val progressRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
         }
-        timeNowText = TextView(this).apply {
-            text = "00:00"
-            setTextColor(Color.WHITE)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f)
-            typeface = Typeface.MONOSPACE
-        }
-        timeTotalText = TextView(this).apply {
-            text = "00:00"
-            setTextColor(Color.argb(200, 230, 235, 230))
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f)
-            typeface = Typeface.MONOSPACE
-        }
-        seekBar = SeekBar(this).apply {
-            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
-                marginStart = dp(6)
-                marginEnd = dp(6)
-            }
-            thumbTintList = android.content.res.ColorStateList.valueOf(Color.parseColor("#22c55e"))
-            progressTintList = android.content.res.ColorStateList.valueOf(Color.parseColor("#16a34a"))
-            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
-                override fun onProgressChanged(sb: SeekBar?, progress: Int, fromUser: Boolean) {
-                    if (fromUser) timeNowText.text = formatTime(progress.toLong())
-                }
-                override fun onStartTrackingTouch(sb: SeekBar?) {
-                    isSeekingByBar = true
-                    mainHandler.removeCallbacks(hideControlsRunnable)
-                }
-                override fun onStopTrackingTouch(sb: SeekBar?) {
-                    isSeekingByBar = false
-                    val sec = sb?.progress?.toLong() ?: 0L
-                    exoPlayer?.seekTo(sec * 1000L)
-                    danmakuView.seekTo(sec.toDouble())
-                    scheduleAutoHide()
-                }
-            })
-        }
-        progressRow.addView(timeNowText)
-        progressRow.addView(seekBar)
-        progressRow.addView(timeTotalText)
-        bottomBar.addView(progressRow)
-
-        // Action Row: 左侧可横向滚动播控按钮 + 最右侧固定「全屏/退出全屏」按钮（位置恒定不漂移）
-        val actionBarContainer = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply { topMargin = dp(4) }
-        }
-        val actionScroll = HorizontalScrollView(this).apply {
-            isHorizontalScrollBarEnabled = false
-            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
-        }
-        val actionRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-        }
-
         playPauseBtn = PlayPauseIconView(this, isCenterBadge = false).apply {
-            background = pillBg(Color.argb(150, 24, 28, 32), 14, Color.argb(70, 255, 255, 255))
-            layoutParams = LinearLayout.LayoutParams(dp(40), dp(28)).apply { marginEnd = dp(6) }
+            layoutParams = LinearLayout.LayoutParams(dp(34), dp(32)).apply { marginEnd = dp(4) }
             setPlayingState(false)
             setOnClickListener {
                 val p = exoPlayer ?: return@setOnClickListener
@@ -855,39 +1063,107 @@ class NativePlayerActivity : AppCompatActivity() {
                 scheduleAutoHide()
             }
         }
-        rewindBtn = makeVideoChip("-${seekStepSec}s") { seekBySeconds(-seekStepSec) }
-        forwardBtn = makeVideoChip("+${seekStepSec}s") { seekBySeconds(seekStepSec) }
-        nextEpBtn = makeVideoChip("下一集") {
-            val curLine = lines.getOrNull(activeLineIdx)
-            if (curLine != null && activeEpIdx + 1 < curLine.episodes.size) {
-                playEpisode(activeLineIdx, activeEpIdx + 1, 0.0, notifyDanmaku = true)
-            } else {
-                showHud("已经是最后一集了")
+        nextEpBtn = PlayerGlyphView(this, PlayerGlyphType.NEXT).apply {
+            contentDescription = "下一集"
+            layoutParams = LinearLayout.LayoutParams(dp(34), dp(32)).apply { marginEnd = dp(4) }
+            setOnClickListener {
+                val curLine = lines.getOrNull(activeLineIdx)
+                if (curLine != null && activeEpIdx + 1 < curLine.episodes.size) {
+                    playEpisode(activeLineIdx, activeEpIdx + 1, 0.0, notifyDanmaku = true)
+                } else {
+                    showHud("已经是最后一集了")
+                }
             }
         }
-        danmakuToggleBtn = makeVideoChip("弹幕:开") { openDanmakuSheet() }
-        qualityBtn = makeVideoChip("清晰度") { openQualitySheet() }
-        speedBtn = makeVideoChip("倍速") { openSpeedSheet() }
-        fullscreenBtn = makeVideoChip("全屏") { toggleFullscreen() }.apply {
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply {
-                marginStart = dp(6)
-                marginEnd = 0
+        seekBar = SeekBar(this).apply {
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                marginStart = dp(4)
+                marginEnd = dp(6)
             }
+            thumbTintList = android.content.res.ColorStateList.valueOf(Color.parseColor("#22c55e"))
+            progressTintList = android.content.res.ColorStateList.valueOf(Color.parseColor("#16a34a"))
+            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(sb: SeekBar?, progress: Int, fromUser: Boolean) {
+                    if (fromUser) {
+                        val totalSec = ((exoPlayer?.duration ?: 0L).coerceAtLeast(0L)) / 1000L
+                        timeCombinedText.text = "${formatTime(progress.toLong())} / ${formatTime(totalSec)}"
+                    }
+                }
+                override fun onStartTrackingTouch(sb: SeekBar?) {
+                    isSeekingByBar = true
+                    mainHandler.removeCallbacks(hideControlsRunnable)
+                }
+                override fun onStopTrackingTouch(sb: SeekBar?) {
+                    isSeekingByBar = false
+                    val sec = sb?.progress?.toLong() ?: 0L
+                    exoPlayer?.seekTo(sec * 1000L)
+                    danmakuView.seekTo(sec.toDouble())
+                    scheduleAutoHide()
+                }
+            })
+        }
+        timeCombinedText = TextView(this).apply {
+            text = "00:00 / 00:00"
+            setTextColor(Color.WHITE)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
+            typeface = Typeface.MONOSPACE
+            maxLines = 1
+        }
+        progressRow.addView(playPauseBtn)
+        progressRow.addView(nextEpBtn)
+        progressRow.addView(seekBar)
+        progressRow.addView(timeCombinedText)
+        bottomBar.addView(progressRow)
+
+        // 第 2 行：左弹幕设置，右高频功能（清晰度 · 倍速 · 选集 / 竖屏全屏）
+        val actionBarContainer = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(4) }
         }
 
-        listOf(
-            playPauseBtn, rewindBtn, forwardBtn, nextEpBtn,
-            danmakuToggleBtn, qualityBtn, speedBtn
-        ).forEach { actionRow.addView(it) }
-        actionScroll.addView(actionRow)
-        actionBarContainer.addView(actionScroll)
+        danmakuToggleBtn = makeVideoChip("弹幕:开") { openDanmakuSheet() }
+        val spacer = View(this).apply {
+            layoutParams = LinearLayout.LayoutParams(0, 1, 1f)
+        }
+        qualityBtn = makeBottomTextAction("清晰度") { openQualitySheet() }
+        speedBtn = makeBottomTextAction("倍速") { openSpeedSheet() }
+        epDrawerBtn = makeBottomTextAction("选集") { openFullscreenEpisodeSheet() }
+        fullscreenBtn = PlayerGlyphView(this, PlayerGlyphType.FULLSCREEN).apply {
+            contentDescription = "全屏"
+            layoutParams = LinearLayout.LayoutParams(dp(34), dp(30)).apply { marginStart = dp(4) }
+            setOnClickListener { toggleFullscreen() }
+        }
+
+        actionBarContainer.addView(danmakuToggleBtn)
+        actionBarContainer.addView(spacer)
+        actionBarContainer.addView(qualityBtn)
+        actionBarContainer.addView(speedBtn)
+        actionBarContainer.addView(epDrawerBtn)
         actionBarContainer.addView(fullscreenBtn)
         bottomBar.addView(actionBarContainer)
 
         controlsOverlay.addView(bottomBar)
+    }
+
+    private fun makeBottomTextAction(label: String, onClick: () -> Unit): TextView {
+        return TextView(this).apply {
+            text = label
+            setTextColor(Color.WHITE)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
+            typeface = Typeface.DEFAULT_BOLD
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+            setPadding(dp(9), dp(5), dp(9), dp(5))
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            )
+            setOnClickListener { onClick() }
+        }
     }
 
     private fun buildPortraitDetailSection() {
@@ -1309,14 +1585,13 @@ class NativePlayerActivity : AppCompatActivity() {
             )
             lockBtn.visibility = View.VISIBLE
             epDrawerBtn.visibility = View.VISIBLE
-            rewindBtn.visibility = View.VISIBLE
-            forwardBtn.visibility = View.VISIBLE
             nextEpBtn.visibility = View.VISIBLE
-            fullscreenBtn.text = if (portraitDetailEnabled) "退出全屏" else "竖屏"
+            fullscreenBtn.visibility = View.GONE
             applySystemBars(immersive = true)
         } else {
             screenLocked = false
-            lockBtn.text = "锁屏"
+            lockBtn.setGlyph(PlayerGlyphType.UNLOCK)
+            lockBtn.contentDescription = "锁屏"
             lockBtn.visibility = View.GONE
             statusBarSpacer.visibility = View.VISIBLE
             detailSection.visibility = View.VISIBLE
@@ -1325,13 +1600,12 @@ class NativePlayerActivity : AppCompatActivity() {
                 computePortraitVideoHeight()
             )
             epDrawerBtn.visibility = View.GONE
-            rewindBtn.visibility = View.GONE
-            forwardBtn.visibility = View.GONE
             nextEpBtn.visibility = View.GONE
-            fullscreenBtn.text = "全屏"
+            fullscreenBtn.visibility = View.VISIBLE
             applySystemBars(immersive = false)
             mainHandler.postDelayed({ rebuildPortraitLinesAndEpisodes() }, 100)
         }
+        applySafeInsetsToControls()
         closeSheet()
         updateCenterPlayIndicator()
     }
@@ -1356,6 +1630,8 @@ class NativePlayerActivity : AppCompatActivity() {
                 computePortraitVideoHeight()
             )
         }
+        ViewCompat.requestApplyInsets(rootLayout)
+        applySafeInsetsToControls()
     }
 
     private fun applySystemBars(immersive: Boolean) {
@@ -1554,9 +1830,6 @@ class NativePlayerActivity : AppCompatActivity() {
         autoNextEpisode = obj.optBoolean("autoNextEpisode", true)
         currentPlayableUrl = obj.optString("playableUrl", "")
         currentReferer = obj.optString("referer", "")
-
-        rewindBtn.text = "-${seekStepSec}s"
-        forwardBtn.text = "+${seekStepSec}s"
 
         val skipObj = obj.optJSONObject("skipConfig")
         skipIntroSec = skipObj?.optInt("introSec", 0) ?: 0
@@ -2224,6 +2497,7 @@ class NativePlayerActivity : AppCompatActivity() {
             AndroidStreamSniffer.sniff(this, ep.url, ref, 13000L) { streamUrl, finalRef, err ->
                 if (isFinishing || isDestroyed) return@sniff
                 if (!streamUrl.isNullOrBlank()) {
+                    currentRawMediaUrl = streamUrl
                     startMediaUrl(wrapViaLocalProxy(streamUrl, finalRef), finalRef, seekSec)
                 } else {
                     hideLoading()
@@ -2247,8 +2521,30 @@ class NativePlayerActivity : AppCompatActivity() {
                 }
             }
         } else {
+            currentRawMediaUrl = ep.url
             startMediaUrl(wrapViaLocalProxy(ep.url, ref), ref, seekSec)
         }
+    }
+
+    private fun extractRawMediaUrl(url: String): String {
+        if (url.isBlank()) return ""
+        val lower = url.lowercase()
+        if (lower.startsWith("http://127.0.0.1:") && lower.contains("/proxy/")) {
+            val qIdx = url.indexOf('?')
+            if (qIdx >= 0) {
+                for (pair in url.substring(qIdx + 1).split("&")) {
+                    val eq = pair.indexOf('=')
+                    if (eq > 0 && pair.substring(0, eq) == "url") {
+                        return try {
+                            URLDecoder.decode(pair.substring(eq + 1), "UTF-8")
+                        } catch (_: Exception) {
+                            url
+                        }
+                    }
+                }
+            }
+        }
+        return url
     }
 
     private fun wrapViaLocalProxy(rawUrl: String, referer: String): String {
@@ -2263,7 +2559,19 @@ class NativePlayerActivity : AppCompatActivity() {
     private fun startMediaUrl(url: String, referer: String, seekSec: Double) {
         currentPlayableUrl = url
         currentReferer = referer
+        val extracted = extractRawMediaUrl(url)
+        if (extracted.isNotBlank()) currentRawMediaUrl = extracted
         pendingSeekSec = seekSec
+
+        // 若当前正处于电视投屏模式：本机保持静音暂停，直接将新集/新源无缝续推到同一台电视
+        val castDev = activeCastDevice
+        if (castDev != null) {
+            hideLoading()
+            pauseAndSilence()
+            pushCurrentMediaToTv(castDev, seekSec.toLong())
+            return
+        }
+
         showLoading("正在缓冲视频流...")
 
         val p = exoPlayer ?: return
@@ -2305,6 +2613,7 @@ class NativePlayerActivity : AppCompatActivity() {
     private fun forceStopAndFinish() {
         isInForeground = false
         enteredPipByUser = false
+        cleanupCastSession(sendStopToTv = true)
         clearStallWatcher()
         LocalStreamProxyServer.clearPrefetchCache()
         exoPlayer?.let { p ->
@@ -2326,25 +2635,6 @@ class NativePlayerActivity : AppCompatActivity() {
         danmakuView.seekTo(target / 1000.0)
         showHud(if (deltaSec > 0) "快进 ${deltaSec}s" else "后退 ${abs(deltaSec)}s")
         scheduleAutoHide()
-    }
-
-    private fun enterPipMode() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            enteredPipByUser = true
-            setControlsVisible(false)
-            closeSheet()
-            val aspect = Rational(16, 9)
-            val params = PictureInPictureParams.Builder().setAspectRatio(aspect).build()
-            val entered = try {
-                enterPictureInPictureMode(params)
-            } catch (_: Exception) {
-                false
-            }
-            if (!entered) {
-                enteredPipByUser = false
-                setControlsVisible(true)
-            }
-        }
     }
 
     override fun onPictureInPictureModeChanged(isInPictureInPictureMode: Boolean, newConfig: Configuration) {
@@ -2393,6 +2683,7 @@ class NativePlayerActivity : AppCompatActivity() {
             !p.isPlaying &&
             ((p.playbackState == Player.STATE_READY && !p.playWhenReady) || p.playbackState == Player.STATE_ENDED)
         val shouldShow = isPausedOrEnded &&
+            activeCastDevice == null &&
             loadingView.visibility != View.VISIBLE &&
             !screenLocked &&
             !inPip
@@ -2512,15 +2803,18 @@ class NativePlayerActivity : AppCompatActivity() {
         val titleColor = if (useDarkSheet) Color.WHITE else colorText
 
         if (isFullscreen) {
+            val extraRight = max(cutoutRightPx, 0)
             sheetContainer.background = GradientDrawable().apply { setColor(sheetBg) }
+            sheetContainer.setPadding(0, max(cutoutTopPx, dp(4)), extraRight, max(cutoutBottomPx, 0))
             sheetContainer.layoutParams = FrameLayout.LayoutParams(
-                dp(320),
+                dp(320) + extraRight,
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 Gravity.END
             )
         } else {
             val maxH = (resources.displayMetrics.heightPixels * 0.62f).toInt()
             sheetContainer.background = topRoundedBg(sheetBg, 18)
+            sheetContainer.setPadding(0, 0, 0, navBarBottomPx)
             sheetContainer.layoutParams = FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 maxH,
@@ -2545,6 +2839,7 @@ class NativePlayerActivity : AppCompatActivity() {
     }
 
     private fun closeSheet() {
+        dlnaDiscovery?.stopScan()
         sheetBackdrop.visibility = View.GONE
         sheetContainer.visibility = View.GONE
         scheduleAutoHide()
@@ -2665,170 +2960,841 @@ class NativePlayerActivity : AppCompatActivity() {
     private fun openPaginatedEpisodesSheet(initialGroupIdx: Int = -1) {
         val curLine = lines.getOrNull(activeLineIdx) ?: return
         val total = curLine.episodes.size
+        if (total <= 0) return
         val pageSize = 30
         val totalGroups = ((total - 1) / pageSize) + 1
         val selectedGroup = if (initialGroupIdx in 0 until totalGroups) {
             initialGroupIdx
         } else {
-            (activeEpIdx / pageSize).coerceIn(0, totalGroups - 1)
+            val displayIdx = if (episodesDescending) (total - 1 - activeEpIdx).coerceIn(0, total - 1) else activeEpIdx
+            (displayIdx / pageSize).coerceIn(0, totalGroups - 1)
         }
 
         openSheet("全部选集 · 共 $total 集（${curLine.sourceName}）") { box, dark ->
-            // 分组分页胶囊条（30集一组）
-            if (totalGroups > 1) {
-                val grpScroll = HorizontalScrollView(this).apply {
-                    isHorizontalScrollBarEnabled = false
+            buildUniformEpisodeGrid(
+                box = box,
+                dark = dark,
+                curLine = curLine,
+                selectedGroup = selectedGroup,
+                onRefresh = { nextGroup -> openPaginatedEpisodesSheet(nextGroup) }
+            )
+        }
+    }
+
+    /**
+     * 严格 4 列等宽等高紧凑选集网格（横屏右侧抽屉与竖屏底部选集抽屉统一复用）：
+     * - 顶部附「共 N 集」与「正序 / 倒序」一键切换；
+     * - 超过 30 集自动生成 1-30 / 31-60 分组页签；
+     * - 固定每行 4 列 + 固定高度 dp(44) + 不足 4 列的最后一行强制补透明占位格，确保每个按钮尺寸 100% 一致。
+     */
+    private fun buildUniformEpisodeGrid(
+        box: LinearLayout,
+        dark: Boolean,
+        curLine: NativeLine,
+        selectedGroup: Int,
+        onRefresh: (Int) -> Unit
+    ) {
+        val total = curLine.episodes.size
+        if (total <= 0) return
+        val pageSize = 30
+        val totalGroups = ((total - 1) / pageSize) + 1
+        val safeGroup = selectedGroup.coerceIn(0, totalGroups - 1)
+
+        // 顶部状态行：左侧共 N 集，右侧正序/倒序一键切换
+        val metaBar = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = dp(10) }
+        }
+        val countTv = TextView(this).apply {
+            text = "当前线路：${curLine.sourceName} · 共 $total 集"
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
+            setTextColor(if (dark) Color.argb(185, 220, 226, 224) else colorMuted)
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                marginEnd = dp(8)
+            }
+        }
+        val orderBtn = TextView(this).apply {
+            text = if (episodesDescending) "倒序" else "正序"
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(if (dark) Color.WHITE else colorText)
+            background = pillBg(
+                if (dark) Color.argb(46, 255, 255, 255) else colorCard,
+                12,
+                if (dark) Color.argb(65, 255, 255, 255) else colorBorder
+            )
+            setPadding(dp(10), dp(4), dp(10), dp(4))
+            setOnClickListener {
+                episodesDescending = !episodesDescending
+                onRefresh(0)
+            }
+        }
+        metaBar.addView(countTv)
+        metaBar.addView(orderBtn)
+        box.addView(metaBar)
+
+        val orderedIndices = if (episodesDescending) {
+            (total - 1 downTo 0).toList()
+        } else {
+            (0 until total).toList()
+        }
+
+        // 超过 30 集自动分组页签
+        if (totalGroups > 1) {
+            val grpScroll = HorizontalScrollView(this).apply {
+                isHorizontalScrollBarEnabled = false
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                ).apply { bottomMargin = dp(10) }
+            }
+            val grpRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+            for (g in 0 until totalGroups) {
+                val startPos = g * pageSize
+                val endPos = min(total, (g + 1) * pageSize) - 1
+                val startLabel = orderedIndices[startPos] + 1
+                val endLabel = orderedIndices[endPos] + 1
+                val activeGrp = g == safeGroup
+                val chip = TextView(this).apply {
+                    text = "$startLabel-$endLabel"
+                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+                    typeface = if (activeGrp) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
+                    setTextColor(if (activeGrp) Color.WHITE else if (dark) Color.WHITE else colorText)
+                    background = pillBg(
+                        if (activeGrp) colorBrand else if (dark) Color.argb(40, 255, 255, 255) else colorCard,
+                        14
+                    )
+                    setPadding(dp(12), dp(6), dp(12), dp(6))
+                    layoutParams = LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.WRAP_CONTENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT
+                    ).apply { marginEnd = dp(8) }
+                    setOnClickListener { onRefresh(g) }
+                }
+                grpRow.addView(chip)
+            }
+            grpScroll.addView(grpRow)
+            box.addView(grpScroll)
+        }
+
+        val startIdx = safeGroup * pageSize
+        val endIdx = min(total, startIdx + pageSize)
+        val cols = 4
+        val cellHeight = dp(44)
+        var row: LinearLayout? = null
+        val pageCount = endIdx - startIdx
+
+        for (offset in 0 until pageCount) {
+            val realIdx = orderedIndices[startIdx + offset]
+            val ep = curLine.episodes[realIdx]
+            if (offset % cols == 0) {
+                row = LinearLayout(this).apply {
+                    orientation = LinearLayout.HORIZONTAL
                     layoutParams = LinearLayout.LayoutParams(
                         ViewGroup.LayoutParams.MATCH_PARENT,
                         ViewGroup.LayoutParams.WRAP_CONTENT
-                    ).apply { bottomMargin = dp(10) }
+                    ).apply { bottomMargin = dp(8) }
                 }
-                val grpRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-                for (g in 0 until totalGroups) {
-                    val start = g * pageSize + 1
-                    val end = min(total, (g + 1) * pageSize)
-                    val activeGrp = g == selectedGroup
-                    val chip = TextView(this).apply {
-                        text = "$start-$end"
-                        setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
-                        typeface = if (activeGrp) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
-                        setTextColor(if (activeGrp) Color.WHITE else if (dark) Color.WHITE else colorText)
-                        background = pillBg(
-                            if (activeGrp) colorBrand else if (dark) Color.argb(40, 255, 255, 255) else colorCard,
-                            14
-                        )
-                        setPadding(dp(12), dp(6), dp(12), dp(6))
-                        layoutParams = LinearLayout.LayoutParams(
-                            ViewGroup.LayoutParams.WRAP_CONTENT,
-                            ViewGroup.LayoutParams.WRAP_CONTENT
-                        ).apply { marginEnd = dp(8) }
-                        setOnClickListener { openPaginatedEpisodesSheet(g) }
+                box.addView(row)
+            }
+            val isCur = realIdx == activeEpIdx
+            val cell = TextView(this).apply {
+                text = NativeEpisodeMatcher.shortEpisodeLabel(ep.name, realIdx)
+                gravity = Gravity.CENTER
+                maxLines = 1
+                ellipsize = TextUtils.TruncateAt.END
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
+                typeface = if (isCur) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
+                setTextColor(
+                    if (isCur) Color.WHITE
+                    else if (dark) Color.argb(235, 235, 240, 238)
+                    else colorText
+                )
+                background = pillBg(
+                    if (isCur) colorBrand else if (dark) Color.argb(42, 255, 255, 255) else colorCard,
+                    10,
+                    if (!isCur && !dark) colorBorder else 0
+                )
+                setPadding(dp(4), 0, dp(4), 0)
+                layoutParams = LinearLayout.LayoutParams(0, cellHeight, 1f).apply {
+                    marginEnd = if (offset % cols < cols - 1) dp(7) else 0
+                }
+                setOnClickListener {
+                    closeSheet()
+                    desiredEpisodeName = ep.name
+                    pendingResumeSecForMissingEp = 0.0
+                    playEpisode(activeLineIdx, realIdx, 0.0, notifyDanmaku = true)
+                }
+            }
+            row?.addView(cell)
+        }
+
+        // 不足 4 列的最后一行强制补齐透明占位格，确保所有选集按钮尺寸 100% 一致
+        val rem = pageCount % cols
+        if (rem != 0 && row != null) {
+            for (k in rem until cols) {
+                row.addView(View(this).apply {
+                    layoutParams = LinearLayout.LayoutParams(0, cellHeight, 1f).apply {
+                        marginEnd = if (k < cols - 1) dp(7) else 0
                     }
-                    grpRow.addView(chip)
-                }
-                grpScroll.addView(grpRow)
-                box.addView(grpScroll)
+                })
+            }
+        }
+    }
+
+    /**
+     * 横屏右侧抽屉：顶部双 Tab 分离（「选集」默认选中 | 「全部线路」），点选集第一眼直达等宽 4 列分集方格。
+     */
+    private fun openFullscreenEpisodeSheet(initialTab: Int = 0, selectedGroup: Int = -1) {
+        val curLine = lines.getOrNull(activeLineIdx)
+        val epTotal = curLine?.episodes?.size ?: 0
+        val sheetHeaderTitle = if (initialTab == 0) "选集" else "全部线路"
+
+        openSheet(sheetHeaderTitle) { box, dark ->
+            // 顶部等宽分段双 Tab 切换条
+            val segBar = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                background = pillBg(if (dark) Color.argb(36, 255, 255, 255) else colorCard, 12)
+                setPadding(dp(3), dp(3), dp(3), dp(3))
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                ).apply { bottomMargin = dp(12) }
             }
 
-            val startIdx = selectedGroup * pageSize
-            val endIdx = min(total, startIdx + pageSize)
-            val cols = if (isFullscreen) 4 else 5
-            var row: LinearLayout? = null
-            for (offset in 0 until (endIdx - startIdx)) {
-                val realIdx = startIdx + offset
-                val ep = curLine.episodes[realIdx]
-                if (offset % cols == 0) {
-                    row = LinearLayout(this).apply {
-                        orientation = LinearLayout.HORIZONTAL
-                        layoutParams = LinearLayout.LayoutParams(
-                            ViewGroup.LayoutParams.MATCH_PARENT,
-                            ViewGroup.LayoutParams.WRAP_CONTENT
-                        ).apply { bottomMargin = dp(8) }
-                    }
-                    box.addView(row)
-                }
-                val isCur = realIdx == activeEpIdx
-                val cell = TextView(this).apply {
-                    text = NativeEpisodeMatcher.shortEpisodeLabel(ep.name, realIdx)
+            fun makeSegTab(label: String, active: Boolean, onClick: () -> Unit): TextView {
+                return TextView(this).apply {
+                    text = label
                     gravity = Gravity.CENTER
                     maxLines = 1
-                    ellipsize = TextUtils.TruncateAt.END
                     setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
-                    typeface = if (isCur) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
+                    typeface = if (active) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
                     setTextColor(
-                        if (isCur) Color.WHITE
-                        else if (dark) Color.argb(235, 235, 240, 238)
-                        else colorText
+                        if (active) Color.WHITE
+                        else if (dark) Color.argb(200, 220, 226, 224)
+                        else colorMuted
                     )
-                    background = pillBg(
-                        if (isCur) colorBrand else if (dark) Color.argb(40, 255, 255, 255) else colorCard,
-                        10,
-                        if (!isCur && !dark) colorBorder else 0
-                    )
-                    setPadding(dp(4), dp(10), dp(4), dp(10))
-                    layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
-                        marginEnd = if (offset % cols < cols - 1) dp(6) else 0
-                    }
-                    setOnClickListener {
-                        closeSheet()
-                        desiredEpisodeName = ep.name
-                        pendingResumeSecForMissingEp = 0.0
-                        playEpisode(activeLineIdx, realIdx, 0.0, notifyDanmaku = true)
-                    }
+                    background = if (active) pillBg(colorBrand, 10) else null
+                    setPadding(dp(8), dp(8), dp(8), dp(8))
+                    layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+                    setOnClickListener { onClick() }
                 }
-                row?.addView(cell)
             }
-            // 补齐末尾空占位让网格对齐
-            val rem = (endIdx - startIdx) % cols
-            if (rem != 0 && row != null) {
-                for (k in rem until cols) {
-                    row.addView(View(this).apply {
-                        layoutParams = LinearLayout.LayoutParams(0, 1, 1f).apply {
-                            marginEnd = if (k < cols - 1) dp(6) else 0
+
+            segBar.addView(makeSegTab("选集 ($epTotal)", initialTab == 0) {
+                if (initialTab != 0) openFullscreenEpisodeSheet(0, -1)
+            })
+            segBar.addView(makeSegTab("全部线路 (${lines.size})", initialTab == 1) {
+                if (initialTab != 1) openFullscreenEpisodeSheet(1, -1)
+            })
+            box.addView(segBar)
+
+            if (initialTab == 0) {
+                if (curLine == null || curLine.episodes.isEmpty()) {
+                    box.addView(makeSheetSection("当前线路暂无分集数据", dark))
+                } else {
+                    val pageSize = 30
+                    val totalGroups = ((curLine.episodes.size - 1) / pageSize) + 1
+                    val grp = if (selectedGroup in 0 until totalGroups) {
+                        selectedGroup
+                    } else {
+                        val displayIdx = if (episodesDescending) {
+                            (curLine.episodes.size - 1 - activeEpIdx).coerceIn(0, curLine.episodes.size - 1)
+                        } else {
+                            activeEpIdx
                         }
+                        (displayIdx / pageSize).coerceIn(0, totalGroups - 1)
+                    }
+                    buildUniformEpisodeGrid(
+                        box = box,
+                        dark = dark,
+                        curLine = curLine,
+                        selectedGroup = grp,
+                        onRefresh = { nextGrp -> openFullscreenEpisodeSheet(0, nextGrp) }
+                    )
+                }
+            } else {
+                val curEp = curLine?.episodes?.getOrNull(activeEpIdx)
+                val ordered = NativeEpisodeMatcher.orderLinesForDisplay(
+                    lines,
+                    curEp?.name,
+                    curLine?.episodes?.size ?: 0
+                )
+                box.addView(makeSheetSection("播放线路（含当前集靠前，切换保持进度）", dark))
+                ordered.forEach { item ->
+                    val isCur = item.originalIndex == activeLineIdx
+                    val desc = if (item.hasCurrentEpisode) {
+                        "${item.line.sourceName} · ${item.line.episodes.size}集"
+                    } else {
+                        "${item.line.sourceName} · ${item.line.episodes.size}集 · 缺当前集"
+                    }
+                    box.addView(makeSheetRow(desc, isCur, dark, dimmed = !item.hasCurrentEpisode) {
+                        closeSheet()
+                        switchLineManually(item.originalIndex)
                     })
                 }
             }
         }
     }
 
-    private fun openFullscreenEpisodeSheet() {
-        openSheet("选集与线路") { box, dark ->
-            val curLine = lines.getOrNull(activeLineIdx)
-            val curEp = curLine?.episodes?.getOrNull(activeEpIdx)
-            val ordered = NativeEpisodeMatcher.orderLinesForDisplay(lines, curEp?.name, curLine?.episodes?.size ?: 0)
-            box.addView(makeSheetSection("播放线路（含当前集靠前）", dark))
-            ordered.forEach { item ->
-                val isCur = item.originalIndex == activeLineIdx
-                val desc = if (item.hasCurrentEpisode) {
-                    "${item.line.sourceName} · ${item.line.episodes.size}集"
-                } else {
-                    "${item.line.sourceName} · ${item.line.episodes.size}集 · 缺当前集"
+    // ========== 原生 DLNA / UPnP 电视投屏（设备发现 + 局域网代理/直连双模 + 原地遥控面板） ==========
+    private fun buildCastRemoteOverlay() {
+        castRemoteOverlay = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_HORIZONTAL
+            setBackgroundColor(Color.argb(242, 14, 17, 22))
+            visibility = View.GONE
+            isClickable = true
+            isFocusable = true
+            setPadding(dp(12), dp(8), dp(12), dp(8))
+            layoutParams = FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT
+            )
+        }
+
+        // 顶部栏：< 返回 + 已投屏设备状态 + 模式胶囊
+        val topRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            )
+        }
+        val backGlyph = PlayerGlyphView(this, PlayerGlyphType.BACK).apply {
+            contentDescription = "返回"
+            layoutParams = LinearLayout.LayoutParams(dp(32), dp(32)).apply { marginEnd = dp(4) }
+            setOnClickListener { handleBackAction() }
+        }
+        castRemoteDeviceText = TextView(this).apply {
+            text = "正在投屏"
+            setTextColor(Color.parseColor("#4ADE80"))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
+            typeface = Typeface.DEFAULT_BOLD
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                marginEnd = dp(6)
+            }
+        }
+        castRemoteModeBadge = TextView(this).apply {
+            text = "代理加速"
+            setTextColor(Color.WHITE)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f)
+            typeface = Typeface.DEFAULT_BOLD
+            background = pillBg(Color.argb(90, 22, 163, 74), 12, Color.argb(140, 74, 222, 128))
+            setPadding(dp(8), dp(3), dp(8), dp(3))
+            setOnClickListener { toggleCastProxyMode() }
+        }
+        topRow.addView(backGlyph)
+        topRow.addView(castRemoteDeviceText)
+        topRow.addView(castRemoteModeBadge)
+        castRemoteOverlay.addView(topRow)
+
+        // 中部片名与投屏播放状态
+        val centerBox = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                0,
+                1f
+            )
+        }
+        castRemoteTitleText = TextView(this).apply {
+            text = ""
+            gravity = Gravity.CENTER
+            setTextColor(Color.WHITE)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+            typeface = Typeface.DEFAULT_BOLD
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+        }
+        castRemoteStateText = TextView(this).apply {
+            text = "正在推送视频流到电视..."
+            gravity = Gravity.CENTER
+            setTextColor(Color.argb(200, 210, 218, 215))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(4) }
+        }
+        centerBox.addView(castRemoteTitleText)
+        centerBox.addView(castRemoteStateText)
+        castRemoteOverlay.addView(centerBox)
+
+        // 进度条行
+        val seekRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = dp(6) }
+        }
+        castRemoteSeekBar = SeekBar(this).apply {
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                marginEnd = dp(8)
+            }
+            thumbTintList = android.content.res.ColorStateList.valueOf(Color.parseColor("#22c55e"))
+            progressTintList = android.content.res.ColorStateList.valueOf(Color.parseColor("#16a34a"))
+            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(sb: SeekBar?, progress: Int, fromUser: Boolean) {
+                    if (fromUser) {
+                        castRemoteTimeText.text = "${formatTime(progress.toLong())} / ${formatTime(castDurationSec)}"
+                    }
                 }
-                box.addView(makeSheetRow(desc, isCur, dark, dimmed = !item.hasCurrentEpisode) {
-                    closeSheet()
-                    switchLineManually(item.originalIndex)
-                })
+                override fun onStartTrackingTouch(sb: SeekBar?) {
+                    castSeekingByBar = true
+                }
+                override fun onStopTrackingTouch(sb: SeekBar?) {
+                    castSeekingByBar = false
+                    val sec = sb?.progress?.toLong() ?: 0L
+                    castPositionSec = sec
+                    lastKnownPositionSec = sec.toDouble()
+                    val dev = activeCastDevice ?: return
+                    castExecutor.execute {
+                        DlnaController.seek(dev, sec)
+                    }
+                }
+            })
+        }
+        castRemoteTimeText = TextView(this).apply {
+            text = "00:00 / 00:00"
+            setTextColor(Color.WHITE)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f)
+            typeface = Typeface.MONOSPACE
+            maxLines = 1
+        }
+        seekRow.addView(castRemoteSeekBar)
+        seekRow.addView(castRemoteTimeText)
+        castRemoteOverlay.addView(seekRow)
+
+        // 底部遥控操作按钮行
+        val btnScroll = HorizontalScrollView(this).apply {
+            isHorizontalScrollBarEnabled = false
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            )
+        }
+        val btnRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+
+        fun makeCastChip(label: String, bgColor: Int, strokeColor: Int = 0, onClick: () -> Unit): TextView {
+            return TextView(this).apply {
+                text = label
+                setTextColor(Color.WHITE)
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
+                typeface = Typeface.DEFAULT_BOLD
+                background = pillBg(bgColor, 14, strokeColor)
+                setPadding(dp(11), dp(6), dp(11), dp(6))
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                ).apply { marginEnd = dp(7) }
+                setOnClickListener { onClick() }
+            }
+        }
+
+        castRemotePlayPauseBtn = makeCastChip("暂停", colorBrand) { toggleCastPlayPause() }
+        val volDownBtn = makeCastChip("音量-", Color.argb(55, 255, 255, 255), Color.argb(65, 255, 255, 255)) {
+            adjustCastVolume(-5)
+        }
+        castRemoteVolText = TextView(this).apply {
+            text = "50%"
+            setTextColor(Color.argb(215, 230, 235, 232))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { marginEnd = dp(7) }
+        }
+        val volUpBtn = makeCastChip("音量+", Color.argb(55, 255, 255, 255), Color.argb(65, 255, 255, 255)) {
+            adjustCastVolume(5)
+        }
+        val switchDevBtn = makeCastChip("换设备", Color.argb(55, 255, 255, 255), Color.argb(65, 255, 255, 255)) {
+            openCastDeviceSheet()
+        }
+        val exitCastBtn = makeCastChip(
+            "退出投屏",
+            Color.argb(110, 190, 24, 52),
+            Color.argb(145, 251, 113, 133)
+        ) {
+            stopCasting(resumeLocal = true)
+        }.apply {
+            (layoutParams as? LinearLayout.LayoutParams)?.marginEnd = 0
+        }
+
+        listOf(castRemotePlayPauseBtn, volDownBtn, castRemoteVolText, volUpBtn, switchDevBtn, exitCastBtn)
+            .forEach { btnRow.addView(it) }
+        btnScroll.addView(btnRow)
+        castRemoteOverlay.addView(btnScroll)
+    }
+
+    private fun openCastDeviceSheet() {
+        val discovered = mutableListOf<DlnaDevice>()
+        val lanIp = LocalStreamProxyServer.getLanIpAddress()
+
+        openSheet("投屏到电视（DLNA）") { box, dark ->
+            // 代理加速 vs 直连双模切换卡片
+            val modeCard = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                background = pillBg(
+                    if (dark) Color.argb(38, 255, 255, 255) else colorCard,
+                    12,
+                    if (dark) Color.argb(55, 255, 255, 255) else colorBorder
+                )
+                setPadding(dp(12), dp(10), dp(12), dp(10))
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                ).apply { bottomMargin = dp(10) }
+            }
+            val modeInfoCol = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                    marginEnd = dp(8)
+                }
+            }
+            val modeTitle = TextView(this).apply {
+                text = if (castUseProxy) "手机局域网代理投屏（推荐）" else "电视直连原始流"
+                setTextColor(if (dark) Color.WHITE else colorText)
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
+                typeface = Typeface.DEFAULT_BOLD
+            }
+            val modeSub = TextView(this).apply {
+                text = if (castUseProxy) {
+                    "通吃防盗链高清源 · 去广告 · 并发预取抗卡顿"
+                } else {
+                    "电视直接拉流，手机退出不中断（防盗链源可能无法起播）"
+                }
+                setTextColor(if (dark) Color.argb(175, 215, 222, 220) else colorMuted)
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                ).apply { topMargin = dp(2) }
+            }
+            modeInfoCol.addView(modeTitle)
+            modeInfoCol.addView(modeSub)
+
+            val modeToggleBtn = TextView(this).apply {
+                text = if (castUseProxy) "切直连" else "切代理"
+                setTextColor(Color.WHITE)
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
+                typeface = Typeface.DEFAULT_BOLD
+                background = pillBg(colorBrand, 12)
+                setPadding(dp(10), dp(5), dp(10), dp(5))
+                setOnClickListener {
+                    toggleCastProxyMode()
+                    openCastDeviceSheet()
+                }
+            }
+            modeCard.addView(modeInfoCol)
+            modeCard.addView(modeToggleBtn)
+            box.addView(modeCard)
+
+            // 状态栏与刷新扫描按钮
+            val scanRow = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                ).apply { bottomMargin = dp(8) }
+            }
+            val statusLabel = TextView(this).apply {
+                text = if (lanIp != null) "正在扫描同局域网电视（本机 $lanIp）..." else "未检测到 Wi-Fi 局域网，请确认手机与电视连接同一 Wi-Fi"
+                setTextColor(if (dark) Color.argb(190, 220, 228, 225) else colorMuted)
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
+                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                    marginEnd = dp(8)
+                }
+            }
+            val refreshBtn = TextView(this).apply {
+                text = "重新扫描"
+                setTextColor(colorBrand)
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+                typeface = Typeface.DEFAULT_BOLD
+                setPadding(dp(6), dp(4), dp(6), dp(4))
+                setOnClickListener { openCastDeviceSheet() }
+            }
+            scanRow.addView(statusLabel)
+            scanRow.addView(refreshBtn)
+            box.addView(scanRow)
+
+            val listHolder = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                )
+            }
+            box.addView(listHolder)
+
+            fun renderDevices(finished: Boolean) {
+                listHolder.removeAllViews()
+                if (discovered.isEmpty()) {
+                    val emptyTv = TextView(this).apply {
+                        text = if (finished) {
+                            "未发现支持 DLNA 投屏的电视/盒子。\n请确认手机与电视在同一 Wi-Fi 下，且电视已开启「无线投屏 / DLNA / 乐播投屏接收端」。"
+                        } else {
+                            "正在搜索局域网内电视与投影仪..."
+                        }
+                        setTextColor(if (dark) Color.argb(170, 210, 218, 216) else colorMuted)
+                        setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+                        setLineSpacing(dp(4).toFloat(), 1f)
+                        setPadding(dp(4), dp(14), dp(4), dp(14))
+                    }
+                    listHolder.addView(emptyTv)
+                    return
+                }
+                for (dev in discovered) {
+                    val isCurrent = activeCastDevice?.udn == dev.udn
+                    val sub = buildString {
+                        if (dev.manufacturer.isNotBlank()) append(dev.manufacturer).append(" · ")
+                        append(dev.hostIp)
+                        if (isCurrent) append(" · 已连接")
+                    }
+                    listHolder.addView(makeSheetRow("${dev.friendlyName}（$sub）", isCurrent, dark) {
+                        closeSheet()
+                        startCastingToDevice(dev)
+                    })
+                }
             }
 
-            if (curLine != null) {
-                box.addView(makeSheetSection("分集列表（共 ${curLine.episodes.size} 集）", dark))
-                var row: LinearLayout? = null
-                curLine.episodes.forEachIndexed { idx, ep ->
-                    if (idx % 3 == 0) {
-                        row = LinearLayout(this).apply {
-                            orientation = LinearLayout.HORIZONTAL
-                            layoutParams = LinearLayout.LayoutParams(
-                                ViewGroup.LayoutParams.MATCH_PARENT,
-                                ViewGroup.LayoutParams.WRAP_CONTENT
-                            ).apply { bottomMargin = dp(8) }
-                        }
-                        box.addView(row)
+            // 如果已有正在连接的设备，先立刻置顶展示
+            activeCastDevice?.let { cur -> discovered.add(cur) }
+            renderDevices(finished = false)
+
+            val disc = dlnaDiscovery ?: DlnaDiscovery(this).also { dlnaDiscovery = it }
+            disc.startScan(
+                timeoutMs = 3800L,
+                onDeviceFound = { dev ->
+                    if (sheetContainer.visibility != View.VISIBLE) return@startScan
+                    if (discovered.none { it.udn == dev.udn }) {
+                        discovered.add(dev)
+                        statusLabel.text = "已发现 ${discovered.size} 台可投屏设备（点击直接投屏）"
+                        renderDevices(finished = false)
                     }
-                    val active = idx == activeEpIdx
-                    val btn = TextView(this).apply {
-                        text = ep.name
-                        gravity = Gravity.CENTER
-                        maxLines = 1
-                        ellipsize = TextUtils.TruncateAt.END
-                        setTextColor(if (active) Color.WHITE else Color.argb(230, 230, 235, 232))
-                        setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
-                        typeface = if (active) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
-                        background = pillBg(
-                            if (active) colorBrand else Color.argb(45, 255, 255, 255),
-                            10
-                        )
-                        setPadding(dp(6), dp(9), dp(6), dp(9))
-                        layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
-                            marginEnd = if (idx % 3 < 2) dp(6) else 0
-                        }
-                        setOnClickListener {
-                            closeSheet()
-                            desiredEpisodeName = ep.name
-                            playEpisode(activeLineIdx, idx, 0.0, notifyDanmaku = true)
+                },
+                onFinished = { _ ->
+                    if (sheetContainer.visibility != View.VISIBLE) return@startScan
+                    statusLabel.text = if (discovered.isEmpty()) {
+                        "扫描完成，暂未发现局域网电视设备"
+                    } else {
+                        "扫描完成，共发现 ${discovered.size} 台可投屏设备"
+                    }
+                    renderDevices(finished = true)
+                }
+            )
+        }
+    }
+
+    private fun startCastingToDevice(device: DlnaDevice) {
+        activeCastDevice = device
+        val startSec = lastKnownPositionSec.toLong().coerceAtLeast(0L)
+        pauseAndSilence()
+        setControlsVisible(false)
+        updateCastRemoteUi(statusHint = "正在连接「${device.friendlyName}」并推送视频...")
+        castRemoteOverlay.visibility = View.VISIBLE
+        castBtn.background = pillBg(Color.argb(120, 22, 163, 74), 10)
+        CastKeepAliveService.onStopRequestedFromNotification = {
+            mainHandler.post { stopCasting(resumeLocal = false) }
+        }
+        pushCurrentMediaToTv(device, startSec)
+    }
+
+    private fun pushCurrentMediaToTv(device: DlnaDevice, seekSec: Long) {
+        val rawUrl = currentRawMediaUrl.ifBlank { extractRawMediaUrl(currentPlayableUrl) }
+        if (rawUrl.isBlank()) {
+            showHud("当前视频流尚未就绪，请稍后再试投屏")
+            return
+        }
+        val curLine = lines.getOrNull(activeLineIdx)
+        val curEp = curLine?.episodes?.getOrNull(activeEpIdx)
+        val castTitle = if (curEp != null) "$mediaTitle ${curEp.name}" else mediaTitle
+        val isHls = rawUrl.contains(".m3u8", ignoreCase = true) || rawUrl.contains("m3u8", ignoreCase = true)
+
+        updateCastRemoteUi(statusHint = "正在推送「$castTitle」至电视...")
+
+        castExecutor.execute {
+            val targetUrl = if (castUseProxy) {
+                LocalStreamProxyServer.buildLanProxyUrl(rawUrl, adFilterOn, currentReferer) ?: rawUrl
+            } else {
+                LocalStreamProxyServer.stopLanServer()
+                rawUrl
+            }
+
+            if (castUseProxy && targetUrl.contains("/proxy/")) {
+                CastKeepAliveService.start(this, device.friendlyName, castTitle)
+            } else {
+                CastKeepAliveService.stop(this)
+            }
+
+            val (ok, msg) = DlnaController.castMedia(
+                device = device,
+                mediaUrl = targetUrl,
+                title = castTitle,
+                isHls = isHls,
+                seekSec = seekSec
+            )
+            val vol = if (ok) DlnaController.getVolume(device) else null
+
+            mainHandler.post {
+                if (isFinishing || isDestroyed || activeCastDevice?.udn != device.udn) return@post
+                if (ok) {
+                    castIsPlaying = true
+                    castPositionSec = seekSec
+                    if (vol != null) castVolume = vol
+                    updateCastRemoteUi(statusHint = "正在电视播放")
+                    showHud("已投屏至「${device.friendlyName}」")
+                    mainHandler.removeCallbacks(castStatusPoller)
+                    mainHandler.postDelayed(castStatusPoller, 1500L)
+                } else {
+                    castIsPlaying = false
+                    updateCastRemoteUi(statusHint = "推送失败：$msg")
+                    showHud("投屏失败：$msg")
+                }
+            }
+        }
+    }
+
+    private fun toggleCastProxyMode() {
+        castUseProxy = !castUseProxy
+        val dev = activeCastDevice
+        if (dev != null) {
+            showHud(if (castUseProxy) "已切至「手机局域网代理投屏」" else "已切至「电视直连原始流」")
+            pushCurrentMediaToTv(dev, castPositionSec)
+        } else {
+            showHud(if (castUseProxy) "投屏模式：局域网代理加速" else "投屏模式：电视直连")
+        }
+    }
+
+    private fun toggleCastPlayPause() {
+        val dev = activeCastDevice ?: return
+        val wantPlay = !castIsPlaying
+        castExecutor.execute {
+            val ok = if (wantPlay) DlnaController.play(dev) else DlnaController.pause(dev)
+            mainHandler.post {
+                if (ok && activeCastDevice?.udn == dev.udn) {
+                    castIsPlaying = wantPlay
+                    updateCastRemoteUi(statusHint = if (wantPlay) "正在电视播放" else "电视已暂停")
+                }
+            }
+        }
+    }
+
+    private fun adjustCastVolume(delta: Int) {
+        val dev = activeCastDevice ?: return
+        val nextVol = (castVolume + delta).coerceIn(0, 100)
+        castVolume = nextVol
+        castRemoteVolText.text = "${castVolume}%"
+        castExecutor.execute {
+            DlnaController.setVolume(dev, nextVol)
+        }
+    }
+
+    private fun pollCastStatusFromTv() {
+        val dev = activeCastDevice ?: return
+        if (!isInForeground || isFinishing || isDestroyed) return
+        castExecutor.execute {
+            val status = DlnaController.queryPlaybackStatus(dev)
+            mainHandler.post {
+                if (activeCastDevice?.udn != dev.udn || isFinishing || isDestroyed) return@post
+                if (status != null) {
+                    if (status.durationSec > 0) {
+                        castDurationSec = status.durationSec
+                        lastKnownDurationSec = status.durationSec.toDouble()
+                    }
+                    if (!castSeekingByBar && status.positionSec >= 0) {
+                        castPositionSec = status.positionSec
+                        if (status.positionSec > 0) {
+                            lastKnownPositionSec = status.positionSec.toDouble()
                         }
                     }
-                    row?.addView(btn)
+                    castIsPlaying = status.transportState.equals("PLAYING", ignoreCase = true) ||
+                        status.transportState.equals("TRANSITIONING", ignoreCase = true)
+                    val hint = when (status.transportState.uppercase()) {
+                        "PLAYING" -> "正在电视播放"
+                        "PAUSED_PLAYBACK" -> "电视已暂停"
+                        "TRANSITIONING" -> "电视缓冲中..."
+                        "STOPPED" -> "电视已停止播放"
+                        else -> "已连接电视"
+                    }
+                    updateCastRemoteUi(statusHint = hint)
+                }
+                mainHandler.removeCallbacks(castStatusPoller)
+                mainHandler.postDelayed(castStatusPoller, 1500L)
+            }
+        }
+    }
+
+    private fun updateCastRemoteUi(statusHint: String? = null) {
+        val dev = activeCastDevice ?: return
+        val curLine = lines.getOrNull(activeLineIdx)
+        val curEp = curLine?.episodes?.getOrNull(activeEpIdx)
+        castRemoteDeviceText.text = "已投屏至 · ${dev.friendlyName}"
+        castRemoteModeBadge.text = if (castUseProxy) "代理加速" else "电视直连"
+        castRemoteTitleText.text = if (curEp != null) "$mediaTitle · ${curEp.name}" else mediaTitle
+        if (statusHint != null) castRemoteStateText.text = statusHint
+        castRemotePlayPauseBtn.text = if (castIsPlaying) "暂停" else "播放"
+        castRemoteVolText.text = "${castVolume}%"
+        if (!castSeekingByBar) {
+            if (castDurationSec > 0) {
+                castRemoteSeekBar.max = castDurationSec.toInt().coerceAtLeast(1)
+                castRemoteSeekBar.progress = castPositionSec.toInt().coerceIn(0, castRemoteSeekBar.max)
+            }
+            castRemoteTimeText.text = "${formatTime(castPositionSec)} / ${formatTime(castDurationSec)}"
+        }
+    }
+
+    private fun stopCasting(resumeLocal: Boolean) {
+        val resumeSec = castPositionSec.toDouble().coerceAtLeast(lastKnownPositionSec)
+        cleanupCastSession(sendStopToTv = true)
+        if (::castRemoteOverlay.isInitialized) {
+            castRemoteOverlay.visibility = View.GONE
+        }
+        if (::castBtn.isInitialized) {
+            castBtn.background = null
+        }
+        if (resumeLocal && !isFinishing && !isDestroyed) {
+            showHud("已退出投屏，恢复手机播放")
+            val url = currentPlayableUrl
+            if (url.isNotBlank()) {
+                startMediaUrl(url, currentReferer, resumeSec)
+            }
+            setControlsVisible(true)
+        }
+    }
+
+    private fun cleanupCastSession(sendStopToTv: Boolean) {
+        mainHandler.removeCallbacks(castStatusPoller)
+        dlnaDiscovery?.stopScan()
+        val dev = activeCastDevice
+        activeCastDevice = null
+        castIsPlaying = false
+        CastKeepAliveService.onStopRequestedFromNotification = null
+        CastKeepAliveService.stop(this)
+        LocalStreamProxyServer.stopLanServer()
+        if (sendStopToTv && dev != null) {
+            castExecutor.execute {
+                try {
+                    DlnaController.stop(dev)
+                } catch (_: Throwable) {
+                    // ignore
                 }
             }
         }
@@ -3036,6 +4002,13 @@ class NativePlayerActivity : AppCompatActivity() {
         if (!inPip) {
             enteredPipByUser = false
         }
+        if (activeCastDevice != null) {
+            wasPausedByBackground = false
+            pauseAndSilence()
+            mainHandler.removeCallbacks(castStatusPoller)
+            mainHandler.post(castStatusPoller)
+            return
+        }
         if (wasPausedByBackground) {
             // 切后台自动暂停后再切回播放页：保持暂停静音，显出控制栏让用户手动点「播放」继续
             wasPausedByBackground = false
@@ -3051,6 +4024,12 @@ class NativePlayerActivity : AppCompatActivity() {
             return
         }
         isInForeground = false
+        mainHandler.removeCallbacks(castStatusPoller)
+        if (activeCastDevice != null) {
+            // 投屏期间本机 ExoPlayer 已静音暂停，保留局域网代理与前台通知持续给电视供流
+            pauseAndSilence()
+            return
+        }
         wasPausedByBackground = true
         pauseAndSilence()
     }
@@ -3058,12 +4037,16 @@ class NativePlayerActivity : AppCompatActivity() {
     override fun onStop() {
         super.onStop()
         isInForeground = false
+        mainHandler.removeCallbacks(castStatusPoller)
+        if (activeCastDevice != null) {
+            pauseAndSilence()
+            return
+        }
         wasPausedByBackground = true
-        // 无论普通切后台还是用户关闭画中画小窗（点 × / 拖走），onStop 一律无条件强制停播静音
+        // 无论普通切后台还是关闭小窗，非投屏态 onStop 一律无条件强制停播静音
         pauseAndSilence()
         val inPip = Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && isInPictureInPictureMode
         if (enteredPipByUser && !inPip && !isChangingConfigurations) {
-            // 画中画小窗已被关闭，彻底释放播放器并保存进度，绝不留幽灵后台实例
             enteredPipByUser = false
             forceStopAndFinish()
         }
@@ -3071,6 +4054,7 @@ class NativePlayerActivity : AppCompatActivity() {
 
     override fun onDestroy() {
         isInForeground = false
+        cleanupCastSession(sendStopToTv = true)
         clearStallWatcher()
         LocalStreamProxyServer.clearPrefetchCache()
         mainHandler.removeCallbacksAndMessages(null)

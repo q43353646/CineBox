@@ -2,6 +2,7 @@ import crypto from 'crypto'
 import fs from 'fs'
 import path from 'path'
 import { app } from 'electron'
+import { stripLocalImageProxyUrl } from '../../shared/posterUrl'
 import type {
   AppSettings,
   DanmakuItem,
@@ -307,11 +308,17 @@ export class LocalStore {
   }
 
   upsertHistory(item: WatchHistoryItem): WatchHistoryItem[] {
+    const cleanPoster = stripLocalImageProxyUrl(item.poster)
     const idx = this.history.findIndex((h) => h.key === item.key)
     if (idx >= 0) {
-      this.history[idx] = { ...this.history[idx], ...item, updatedAt: Date.now() }
+      this.history[idx] = {
+        ...this.history[idx],
+        ...item,
+        poster: cleanPoster || stripLocalImageProxyUrl(this.history[idx].poster),
+        updatedAt: Date.now()
+      }
     } else {
-      this.history.unshift({ ...item, updatedAt: Date.now() })
+      this.history.unshift({ ...item, poster: cleanPoster, updatedAt: Date.now() })
     }
     if (this.history.length > 300) {
       this.history = this.history.slice(0, 300)
@@ -333,7 +340,10 @@ export class LocalStore {
   }
 
   replaceHistory(list: WatchHistoryItem[]): WatchHistoryItem[] {
-    this.history = [...list].sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0)).slice(0, 300)
+    this.history = [...list]
+      .map((h) => ({ ...h, poster: stripLocalImageProxyUrl(h.poster) }))
+      .sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0))
+      .slice(0, 300)
     this.writeJson('history', this.history)
     return this.getHistory()
   }
@@ -344,7 +354,9 @@ export class LocalStore {
   }
 
   replaceFavorites(list: FavoriteItem[]): FavoriteItem[] {
-    this.favorites = [...list].sort((a, b) => (b.addedAt || 0) - (a.addedAt || 0))
+    this.favorites = [...list]
+      .map((f) => ({ ...f, poster: stripLocalImageProxyUrl(f.poster) }))
+      .sort((a, b) => (b.addedAt || 0) - (a.addedAt || 0))
     this.writeJson('favorites', this.favorites)
     return this.getFavorites()
   }
@@ -356,7 +368,7 @@ export class LocalStore {
       this.writeJson('favorites', this.favorites)
       return { favorited: false, list: this.getFavorites() }
     }
-    this.favorites.unshift({ ...item, addedAt: Date.now() })
+    this.favorites.unshift({ ...item, poster: stripLocalImageProxyUrl(item.poster), addedAt: Date.now() })
     this.writeJson('favorites', this.favorites)
     return { favorited: true, list: this.getFavorites() }
   }

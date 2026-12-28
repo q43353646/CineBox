@@ -18,6 +18,7 @@ import type {
   WebSiteRule
 } from '../../shared/types'
 import type { HttpTransport } from '../../core/httpClient'
+import { resolveRenderablePosterUrl } from '../../shared/posterUrl'
 import {
   performWebDavSync,
   testWebDavConnection,
@@ -851,9 +852,22 @@ export function registerIpcHandlers(ctx: IpcContext): void {
   )
 
   // ---- History, Search History, Favorites, Skip & Settings ----
-  ipcMain.handle('history:get', () => store.getHistory())
-  ipcMain.handle('history:upsert', (_e, item: WatchHistoryItem) => store.upsertHistory(item))
-  ipcMain.handle('history:remove', (_e, key: string) => store.removeHistory(key))
+  const mapHistoryPosters = (list: WatchHistoryItem[]) =>
+    list.map((h) => ({
+      ...h,
+      poster: resolveRenderablePosterUrl(h.poster, proxy.getBaseUrl(), { forceProxyAll: true })
+    }))
+  const mapFavoritePosters = (list: FavoriteItem[]) =>
+    list.map((f) => ({
+      ...f,
+      poster: resolveRenderablePosterUrl(f.poster, proxy.getBaseUrl(), { forceProxyAll: true })
+    }))
+
+  ipcMain.handle('history:get', () => mapHistoryPosters(store.getHistory()))
+  ipcMain.handle('history:upsert', (_e, item: WatchHistoryItem) =>
+    mapHistoryPosters(store.upsertHistory(item))
+  )
+  ipcMain.handle('history:remove', (_e, key: string) => mapHistoryPosters(store.removeHistory(key)))
   ipcMain.handle('history:clear', () => store.clearHistory())
 
   ipcMain.handle('searchHistory:get', () => store.getSearchHistory())
@@ -861,10 +875,11 @@ export function registerIpcHandlers(ctx: IpcContext): void {
   ipcMain.handle('searchHistory:remove', (_e, keyword: string) => store.removeSearchHistory(keyword))
   ipcMain.handle('searchHistory:clear', () => store.clearSearchHistory())
 
-  ipcMain.handle('favorites:get', () => store.getFavorites())
-  ipcMain.handle('favorites:toggle', (_e, item: Omit<FavoriteItem, 'addedAt'>) =>
-    store.toggleFavorite(item)
-  )
+  ipcMain.handle('favorites:get', () => mapFavoritePosters(store.getFavorites()))
+  ipcMain.handle('favorites:toggle', (_e, item: Omit<FavoriteItem, 'addedAt'>) => {
+    const res = store.toggleFavorite(item)
+    return { favorited: res.favorited, list: mapFavoritePosters(res.list) }
+  })
 
   ipcMain.handle('skip:get', (_e, mediaKey: string) => store.getSkipConfig(mediaKey))
   ipcMain.handle('skip:save', (_e, payload: { mediaKey: string; config: SkipConfig }) =>

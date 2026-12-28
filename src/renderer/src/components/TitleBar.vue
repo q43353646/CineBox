@@ -111,34 +111,36 @@ function closeWindow() {
     class="shrink-0 bg-surface-bg border-b border-surface-border select-none"
     style="padding-top: env(safe-area-inset-top)"
   >
-    <div v-if="isDiscoverPage" class="px-3.5 sm:px-5 pt-2 pb-1 space-y-1.5">
+    <div v-if="isDiscoverPage" class="px-3.5 sm:px-5 pt-2 pb-1 space-y-1">
       <div class="flex items-center justify-between gap-2.5">
         <div class="flex items-center gap-2 shrink-0">
           <img :src="logoImg" alt="CineBox" class="w-7 h-7 rounded-lg object-cover" />
           <span class="font-bold tracking-tight text-brand text-[16px]">CineBox</span>
         </div>
 
-        <button
-          type="button"
-          class="flex-1 max-w-md h-9 px-3.5 rounded-full bg-surface-subtle text-ink-faint text-xs flex items-center gap-2"
-          @click="router.push('/search')"
-        >
-          <Search class="w-3.5 h-3.5 shrink-0" />
-          <span class="truncate">搜索全网剧集、电影、动漫...</span>
-        </button>
+        <div class="flex items-center gap-1.5 shrink-0">
+          <button
+            v-if="
+              appStore.updateState.status === 'available' ||
+              appStore.updateState.status === 'downloading' ||
+              appStore.updateState.status === 'downloaded'
+            "
+            type="button"
+            class="p-2 rounded-full bg-brand-soft text-brand shrink-0"
+            @click="appStore.showUpdateModal = true"
+          >
+            <ArrowDownCircle class="w-4 h-4 animate-pulse" />
+          </button>
 
-        <button
-          v-if="
-            appStore.updateState.status === 'available' ||
-            appStore.updateState.status === 'downloading' ||
-            appStore.updateState.status === 'downloaded'
-          "
-          type="button"
-          class="p-2 rounded-full bg-brand-soft text-brand shrink-0"
-          @click="appStore.showUpdateModal = true"
-        >
-          <ArrowDownCircle class="w-4 h-4 animate-pulse" />
-        </button>
+          <button
+            type="button"
+            class="w-8 h-8 rounded-full flex items-center justify-center text-ink-muted active:bg-surface-subtle"
+            @click="appStore.toggleTheme()"
+          >
+            <Sun v-if="appStore.themeMode === 'dark'" class="w-4 h-4 text-brand-gold" />
+            <Moon v-else class="w-4 h-4" />
+          </button>
+        </div>
       </div>
 
       <nav class="flex items-center gap-1 overflow-x-auto no-scrollbar">

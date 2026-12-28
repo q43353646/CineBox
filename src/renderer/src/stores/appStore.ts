@@ -13,7 +13,7 @@ export type DiscoverTabId = 'tv' | 'movie' | 'anime' | 'show' | 'source'
 
 export const useAppStore = defineStore('app', {
   state: () => ({
-    version: '1.3.1',
+    version: '1.3.2',
     proxyBaseUrl: '',
     dataDir: '',
     isPortable: false,
@@ -26,7 +26,7 @@ export const useAppStore = defineStore('app', {
     settings: null as AppSettings | null,
     updateState: {
       status: 'idle',
-      currentVersion: '1.3.1'
+      currentVersion: '1.3.2'
     } as UpdateState,
     showUpdateModal: false,
     toastMessage: '',

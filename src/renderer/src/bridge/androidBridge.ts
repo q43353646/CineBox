@@ -30,6 +30,7 @@ import type {
   WebSiteRule
 } from '@shared/types'
 import { buildUrlWithParams, type HttpTransport } from '@core/httpClient'
+import { resolveRenderablePosterUrl, stripLocalImageProxyUrl } from '@shared/posterUrl'
 import { MobileDanmakuEngine, parseBilibiliXmlDanmaku } from '@core/mobileDanmakuCore'
 import {
   MobileMediaEngine,
@@ -107,7 +108,7 @@ const CineSniffer = registerPlugin<CineSnifferPlugin>('CineSniffer')
 const CineUpdater = registerPlugin<CineUpdaterPlugin>('CineUpdater')
 const CinePlayer = registerPlugin<CinePlayerPlugin>('CinePlayer')
 
-const APP_VERSION = '1.3.1'
+const APP_VERSION = '1.3.2'
 const REPO_OWNER = 'q43353646'
 const REPO_NAME = 'CineBox'
 const RELEASES_API = `https://api.github.com/repos/${REPO_OWNER}/${REPO_NAME}/releases/latest`
@@ -287,10 +288,7 @@ export function createAndroidCineBoxApi(): Window['cinebox'] {
   }
 
   const wrapImage = (url: string): string => {
-    if (!url) return ''
-    if (!proxyBaseUrl || !/doubanio\.com|douban\.com/i.test(url)) return url
-    const params = new URLSearchParams({ url, referer: 'https://movie.douban.com/' })
-    return `${proxyBaseUrl}/proxy/image?${params.toString()}`
+    return resolveRenderablePosterUrl(url, proxyBaseUrl)
   }
 
   // Native OkHttp transport (falls back to fetch when previewing in browser)
@@ -389,13 +387,25 @@ export function createAndroidCineBoxApi(): Window['cinebox'] {
   }
 
   const loadHistory = async (): Promise<WatchHistoryItem[]> => {
+    await ensureProxyStarted()
     if (!historyCache) historyCache = await prefGet<WatchHistoryItem[]>('history', [])
-    return [...historyCache].sort((a, b) => b.updatedAt - a.updatedAt)
+    return [...historyCache]
+      .sort((a, b) => b.updatedAt - a.updatedAt)
+      .map((item) => ({
+        ...item,
+        poster: wrapImage(item.poster)
+      }))
   }
 
   const loadFavorites = async (): Promise<FavoriteItem[]> => {
+    await ensureProxyStarted()
     if (!favoritesCache) favoritesCache = await prefGet<FavoriteItem[]>('favorites', [])
-    return [...favoritesCache].sort((a, b) => b.addedAt - a.addedAt)
+    return [...favoritesCache]
+      .sort((a, b) => b.addedAt - a.addedAt)
+      .map((item) => ({
+        ...item,
+        poster: wrapImage(item.poster)
+      }))
   }
 
   const loadSearchHistory = async (): Promise<string[]> => {
@@ -898,17 +908,30 @@ export function createAndroidCineBoxApi(): Window['cinebox'] {
     // ---- History, Search History, Favorites, Skip & Settings ----
     getHistory: loadHistory,
     upsertHistory: async (item: WatchHistoryItem) => {
-      const list = await loadHistory()
-      const idx = list.findIndex((h) => h.key === item.key)
-      if (idx >= 0) list[idx] = { ...list[idx], ...item, updatedAt: Date.now() }
-      else list.unshift({ ...item, updatedAt: Date.now() })
+      if (!historyCache) historyCache = await prefGet<WatchHistoryItem[]>('history', [])
+      const cleanItem: WatchHistoryItem = {
+        ...item,
+        poster: stripLocalImageProxyUrl(item.poster)
+      }
+      const list = [...historyCache]
+      const idx = list.findIndex((h) => h.key === cleanItem.key)
+      if (idx >= 0) {
+        list[idx] = {
+          ...list[idx],
+          ...cleanItem,
+          poster: cleanItem.poster || stripLocalImageProxyUrl(list[idx].poster),
+          updatedAt: Date.now()
+        }
+      } else {
+        list.unshift({ ...cleanItem, updatedAt: Date.now() })
+      }
       historyCache = list.slice(0, 300)
       await prefSet('history', historyCache)
       return loadHistory()
     },
     removeHistory: async (key: string) => {
-      const list = await loadHistory()
-      historyCache = list.filter((h) => h.key !== key)
+      if (!historyCache) historyCache = await prefGet<WatchHistoryItem[]>('history', [])
+      historyCache = historyCache.filter((h) => h.key !== key)
       await prefSet('history', historyCache)
       return loadHistory()
     },
@@ -941,14 +964,19 @@ export function createAndroidCineBoxApi(): Window['cinebox'] {
 
     getFavorites: loadFavorites,
     toggleFavorite: async (item: Omit<FavoriteItem, 'addedAt'>) => {
-      const list = await loadFavorites()
-      const exists = list.some((f) => f.key === item.key)
+      if (!favoritesCache) favoritesCache = await prefGet<FavoriteItem[]>('favorites', [])
+      const exists = favoritesCache.some((f) => f.key === item.key)
       if (exists) {
-        favoritesCache = list.filter((f) => f.key !== item.key)
+        favoritesCache = favoritesCache.filter((f) => f.key !== item.key)
         await prefSet('favorites', favoritesCache)
         return { favorited: false, list: await loadFavorites() }
       }
-      favoritesCache = [{ ...item, addedAt: Date.now() }, ...list]
+      const cleanItem: FavoriteItem = {
+        ...item,
+        poster: stripLocalImageProxyUrl(item.poster),
+        addedAt: Date.now()
+      }
+      favoritesCache = [cleanItem, ...favoritesCache]
       await prefSet('favorites', favoritesCache)
       return { favorited: true, list: await loadFavorites() }
     },
@@ -1019,11 +1047,17 @@ export function createAndroidCineBoxApi(): Window['cinebox'] {
         const wantWatch = scope === 'all' || scope === 'watch'
         const wantRules = scope === 'all' || scope === 'rules'
         if (wantWatch && s.webdav.syncHistory) {
-          historyCache = merged.history
+          historyCache = merged.history.map((h) => ({
+            ...h,
+            poster: stripLocalImageProxyUrl(h.poster)
+          }))
           await prefSet('history', historyCache)
         }
         if (wantWatch && s.webdav.syncFavorites) {
-          favoritesCache = merged.favorites
+          favoritesCache = merged.favorites.map((f) => ({
+            ...f,
+            poster: stripLocalImageProxyUrl(f.poster)
+          }))
           await prefSet('favorites', favoritesCache)
         }
         if (wantRules && s.webdav.syncSources) {

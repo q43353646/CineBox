@@ -20,8 +20,29 @@ const searching = ref(false)
 const searchedOnce = ref(false)
 const progress = ref({ done: 0, total: 0 })
 const searchHistory = ref<string[]>([])
+const failedPosters = ref<Record<string, boolean>>({})
 
 const hotKeywords = ['庆余年', '狂飙', '凡人修仙传', '三体', '唐朝诡事录', '莲花楼', '流浪地球', '漫长的季节']
+
+function getMaxEpisodeCount(item: AggregatedSearchResult): number {
+  let maxCount = 0
+  for (const line of item.lines || []) {
+    const n = line.episodes?.length || 0
+    if (n > maxCount) maxCount = n
+  }
+  return maxCount
+}
+
+function getMobileEpisodeBadge(item: AggregatedSearchResult): string {
+  const maxEp = getMaxEpisodeCount(item)
+  if (maxEp > 1) return `最多 ${maxEp} 集`
+  if (item.remarks) return item.remarks
+  return maxEp === 1 ? '全 1 集' : ''
+}
+
+function markPosterFailed(key: string) {
+  failedPosters.value = { ...failedPosters.value, [key]: true }
+}
 
 let unsubProgress: (() => void) | null = null
 let unsubChunk: (() => void) | null = null
@@ -156,29 +177,45 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div class="h-full overflow-y-auto px-3.5 md:px-6 py-4 md:py-5 space-y-4 md:space-y-5">
-    <div class="rounded-3xl bg-surface-panel border border-surface-border/75 p-3.5 md:p-5 space-y-3 shadow-soft">
-      <form class="flex gap-2.5" @submit.prevent="runSearch()">
-        <div class="relative flex-1">
-          <Search class="w-4 h-4 text-ink-faint absolute left-4 top-1/2 -translate-y-1/2" />
+  <div
+    class="h-full overflow-y-auto"
+    :class="isMobileApp ? 'px-3 py-3 space-y-3' : 'px-3.5 md:px-6 py-4 md:py-5 space-y-4 md:space-y-5'"
+  >
+    <div
+      class="bg-surface-panel border border-surface-border/75 shadow-soft"
+      :class="isMobileApp ? 'rounded-2xl p-3 space-y-2.5' : 'rounded-3xl p-3.5 md:p-5 space-y-3'"
+    >
+      <form class="flex gap-2" @submit.prevent="runSearch()">
+        <div class="relative flex-1 min-w-0">
+          <Search
+            class="w-4 h-4 text-ink-faint absolute top-1/2 -translate-y-1/2"
+            :class="isMobileApp ? 'left-3.5' : 'left-4'"
+          />
           <input
             v-model="queryInput"
             type="text"
-            placeholder="输入剧名、电影名、番剧名或关键词，双轨并发聚合并自动合并线路..."
-            class="w-full h-11 pl-11 pr-4 rounded-full bg-surface-subtle/90 border border-surface-border text-sm text-ink placeholder-ink-faint focus:outline-none focus:bg-surface-panel focus:border-brand transition"
+            :placeholder="
+              isMobileApp
+                ? '搜索剧名、电影、动漫...'
+                : '输入剧名、电影名、番剧名或关键词，双轨并发聚合并自动合并线路...'
+            "
+            class="w-full rounded-full bg-surface-subtle/90 border border-surface-border text-ink placeholder-ink-faint focus:outline-none focus:bg-surface-panel focus:border-brand transition"
+            :class="isMobileApp ? 'h-10 pl-10 pr-3.5 text-[13px]' : 'h-11 pl-11 pr-4 text-sm'"
           />
         </div>
         <button
           type="submit"
           :disabled="searching"
-          class="px-6 h-11 rounded-full bg-brand hover:bg-brand-hover text-xs font-semibold text-white transition disabled:opacity-50 inline-flex items-center gap-1.5 shadow-soft"
+          class="rounded-full bg-brand hover:bg-brand-hover text-xs font-semibold text-white transition disabled:opacity-50 inline-flex items-center gap-1.5 shadow-soft shrink-0"
+          :class="isMobileApp ? 'px-4 h-10' : 'px-6 h-11'"
         >
           <Loader2 v-if="searching" class="w-4 h-4 animate-spin" />
-          <span>{{ searching ? '聚合搜索中' : '全网搜片' }}</span>
+          <span>{{ searching ? '搜索中' : isMobileApp ? '搜索' : '全网搜片' }}</span>
         </button>
       </form>
 
-      <div class="flex flex-wrap items-center gap-2">
+      <!-- 热门搜索仅桌面端展示，移动端取消热门搜索 -->
+      <div v-if="!isMobileApp" class="flex flex-wrap items-center gap-2">
         <span class="inline-flex items-center gap-1 text-[11px] text-ink-faint">
           <Sparkles class="w-3 h-3 text-brand" />
           热门搜索：
@@ -233,30 +270,90 @@ onBeforeUnmount(() => {
       </div>
     </div>
 
-    <div v-if="results.length > 0" class="space-y-3 pb-8">
-      <div class="flex items-center justify-between text-xs text-ink-muted px-1">
+    <div v-if="results.length > 0" class="space-y-2.5 pb-8">
+      <div class="flex items-center justify-between text-xs text-ink-muted px-0.5">
         <span>
-          共聚合整理出 <strong class="text-ink">{{ results.length }}</strong> 部相关影视作品
-          <span v-if="searching" class="ml-1.5 text-brand">（仍有更多网页/番剧源正在流式补齐...）</span>
+          共找到 <strong class="text-ink">{{ results.length }}</strong> 部相关作品
+          <span v-if="searching" class="ml-1.5 text-brand">（正在流式补齐线路...）</span>
         </span>
-        <span>点击封面或片名先看评分/简介/吐槽，也可一键直播</span>
+        <span v-if="!isMobileApp">点击封面或片名先看评分/简介/吐槽，也可一键直播</span>
       </div>
 
-      <div class="grid grid-cols-1 xl:grid-cols-2 gap-4">
+      <!-- 移动端：紧凑横卡，固定 2:3 海报比例不拉伸裁切，去冗余按钮，仅留最多集数，整卡直进 -->
+      <div v-if="isMobileApp" class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
         <div
           v-for="item in results"
           :key="item.key"
-          class="flex gap-4 p-4 rounded-2xl bg-surface-panel border border-surface-border/75 hover:border-brand/50 transition shadow-soft"
+          class="flex items-start gap-3 p-2.5 rounded-xl bg-surface-panel border border-surface-border/75 active:border-brand/60 active:scale-[0.99] transition shadow-soft cursor-pointer"
+          @click="openDetail(item)"
+        >
+          <div class="w-[78px] aspect-[2/3] self-start rounded-lg overflow-hidden bg-surface-subtle shrink-0">
+            <img
+              v-if="item.poster && !failedPosters[item.key]"
+              :src="item.poster"
+              :alt="item.title"
+              loading="lazy"
+              class="w-full h-full object-cover"
+              @error="markPosterFailed(item.key)"
+            />
+            <div
+              v-else
+              class="w-full h-full flex items-center justify-center p-1.5 text-center text-[11px] font-semibold text-ink-muted bg-gradient-to-br from-emerald-500/15 to-teal-500/10"
+            >
+              <span class="line-clamp-3">{{ item.title }}</span>
+            </div>
+          </div>
+
+          <div class="flex-1 min-w-0 flex flex-col justify-between min-h-[117px]">
+            <div>
+              <div class="flex items-center justify-between gap-2">
+                <h3 class="text-[13.5px] font-bold text-ink truncate">
+                  {{ item.title }}
+                </h3>
+                <span
+                  class="shrink-0 px-2 py-0.5 rounded-full bg-brand-soft text-brand-softText text-[10.5px] font-semibold whitespace-nowrap"
+                >
+                  {{ item.lines.length }} 条线路
+                </span>
+              </div>
+
+              <p class="mt-1 text-[11.5px] text-ink-muted flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                <span v-if="item.year">{{ item.year }}</span>
+                <span v-if="item.area">{{ item.area }}</span>
+                <span v-if="item.typeName">{{ item.typeName }}</span>
+                <span v-if="getMobileEpisodeBadge(item)" class="text-brand font-semibold">
+                  {{ getMobileEpisodeBadge(item) }}
+                </span>
+              </p>
+
+              <p v-if="item.actors" class="mt-1 text-[11px] text-ink-faint line-clamp-1">
+                主演：{{ item.actors }}
+              </p>
+              <p v-if="item.description" class="mt-1 text-[11.5px] text-ink-muted line-clamp-2 leading-snug">
+                {{ item.description }}
+              </p>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- 桌面端：原有大屏聚合搜索卡片 -->
+      <div v-else class="grid grid-cols-1 xl:grid-cols-2 gap-4">
+        <div
+          v-for="item in results"
+          :key="item.key"
+          class="flex items-start gap-4 p-4 rounded-2xl bg-surface-panel border border-surface-border/75 hover:border-brand/50 transition shadow-soft"
         >
           <div
-            class="w-28 aspect-[2/3] rounded-xl overflow-hidden bg-surface-subtle shrink-0 cursor-pointer relative group"
+            class="w-28 aspect-[2/3] self-start rounded-xl overflow-hidden bg-surface-subtle shrink-0 cursor-pointer relative group"
             @click="openDetail(item)"
           >
             <img
-              v-if="item.poster"
+              v-if="item.poster && !failedPosters[item.key]"
               :src="item.poster"
               :alt="item.title"
               class="w-full h-full object-cover group-hover:scale-105 transition duration-300"
+              @error="markPosterFailed(item.key)"
             />
             <div
               v-else

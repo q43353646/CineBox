@@ -5,7 +5,9 @@ import java.io.BufferedInputStream
 import java.io.BufferedReader
 import java.io.InputStreamReader
 import java.io.OutputStream
+import java.net.Inet4Address
 import java.net.InetAddress
+import java.net.NetworkInterface
 import java.net.ServerSocket
 import java.net.Socket
 import java.net.URI
@@ -103,9 +105,135 @@ object LocalStreamProxyServer {
     var port: Int = 0
         private set
 
+    @Volatile
+    private var lanServerSocket: ServerSocket? = null
+
+    @Volatile
+    var lanPort: Int = 0
+        private set
+
+    @Volatile
+    private var lanBaseUrl: String = ""
+
     fun getBaseUrl(): String = if (port > 0) "http://127.0.0.1:$port" else ""
 
+    fun getLanBaseUrl(): String = lanBaseUrl
+
     fun getAdStats(url: String): AdFilterStats? = adStatsMap[url]
+
+    /**
+     * 查找当前设备可用的局域网私有 IPv4 地址（优先 Wi-Fi / 有线网卡，跳过回环、蜂窝与 VPN 虚拟网卡）。
+     */
+    fun getLanIpAddress(): String? {
+        return try {
+            var bestIp: String? = null
+            var bestScore = -1
+            val ifaces = NetworkInterface.getNetworkInterfaces() ?: return null
+            while (ifaces.hasMoreElements()) {
+                val iface = ifaces.nextElement()
+                if (!iface.isUp || iface.isLoopback || iface.isVirtual) continue
+                val name = iface.name.lowercase()
+                if (
+                    name.startsWith("tun") ||
+                    name.startsWith("tap") ||
+                    name.startsWith("ppp") ||
+                    name.startsWith("rmnet") ||
+                    name.startsWith("ccmni") ||
+                    name.startsWith("pdp") ||
+                    name.startsWith("dummy")
+                ) continue
+
+                val addrs = iface.inetAddresses
+                while (addrs.hasMoreElements()) {
+                    val addr = addrs.nextElement()
+                    if (addr.isLoopbackAddress || addr !is Inet4Address) continue
+                    val ip = addr.hostAddress ?: continue
+                    var score = 10
+                    if (name.startsWith("wlan") || name.startsWith("wifi")) score += 50
+                    else if (name.startsWith("eth") || name.startsWith("en")) score += 35
+                    if (ip.startsWith("192.168.")) score += 30
+                    else if (ip.startsWith("10.")) score += 20
+                    else if (ip.startsWith("172.")) score += 15
+                    if (score > bestScore) {
+                        bestScore = score
+                        bestIp = ip
+                    }
+                }
+            }
+            bestIp
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    /**
+     * 仅在 DLNA 代理投屏时按需开启局域网 0.0.0.0 临时中转端口，退出投屏后立即关闭。
+     */
+    @Synchronized
+    fun startLanServer(): String? {
+        val ip = getLanIpAddress() ?: return null
+        val existing = lanServerSocket
+        if (existing != null && !existing.isClosed && lanPort > 0) {
+            lanBaseUrl = "http://$ip:$lanPort"
+            return lanBaseUrl
+        }
+        return try {
+            val sock = ServerSocket(0, 50, InetAddress.getByName("0.0.0.0"))
+            lanServerSocket = sock
+            lanPort = sock.localPort
+            val base = "http://$ip:$lanPort"
+            lanBaseUrl = base
+            executor.execute {
+                while (!sock.isClosed) {
+                    try {
+                        val client = sock.accept()
+                        val reqBase = lanBaseUrl.ifBlank { base }
+                        executor.execute {
+                            try {
+                                handleClient(client, reqBase)
+                            } catch (_: Throwable) {
+                                // ignore TV disconnect / broken pipe
+                            }
+                        }
+                    } catch (_: Throwable) {
+                        if (sock.isClosed) break
+                    }
+                }
+            }
+            base
+        } catch (_: Throwable) {
+            stopLanServer()
+            null
+        }
+    }
+
+    @Synchronized
+    fun stopLanServer() {
+        try {
+            lanServerSocket?.close()
+        } catch (_: Throwable) {
+            // ignore
+        } finally {
+            lanServerSocket = null
+            lanPort = 0
+            lanBaseUrl = ""
+        }
+    }
+
+    /**
+     * 构造供同局域网电视拉流的代理地址（自动区分 HLS 索引去广告预取与 MP4 直连 Range 中转）。
+     */
+    fun buildLanProxyUrl(rawUrl: String, adFilter: Boolean, referer: String): String? {
+        val base = startLanServer() ?: return null
+        val encUrl = URLEncoder.encode(rawUrl, "UTF-8")
+        val refPart = if (referer.isNotBlank()) "&referer=${URLEncoder.encode(referer, "UTF-8")}" else ""
+        val isHls = rawUrl.contains(".m3u8", ignoreCase = true) || rawUrl.contains("m3u8", ignoreCase = true)
+        return if (isHls) {
+            "$base/proxy/index.m3u8?url=$encUrl&adFilter=${if (adFilter) "1" else "0"}$refPart"
+        } else {
+            "$base/proxy/media?url=$encUrl$refPart"
+        }
+    }
 
     fun clearPrefetchCache() {
         playlistSessionId.incrementAndGet()
@@ -323,7 +451,7 @@ object LocalStreamProxyServer {
         }
     }
 
-    private fun handleClient(socket: Socket) {
+    private fun handleClient(socket: Socket, publicBaseUrl: String = getBaseUrl()) {
         socket.use { sock ->
             sock.soTimeout = 25000
             val input = BufferedInputStream(sock.getInputStream())
@@ -363,10 +491,24 @@ object LocalStreamProxyServer {
             val referer = query["referer"] ?: ""
             val adFilter = query["adFilter"] != "0"
 
+            // 国产电视 DLNA 播放器在正式拉流前经常发送 HEAD 探测 Content-Type
+            if (method == "HEAD") {
+                val headCt = when (path) {
+                    "/proxy/m3u8", "/proxy/index.m3u8" -> "application/vnd.apple.mpegurl; charset=utf-8"
+                    "/proxy/ts" -> "video/mp2t"
+                    "/proxy/media" -> "video/mp4"
+                    else -> "application/octet-stream"
+                }
+                writeHeaders(output, 200, "OK", headCt, -1)
+                output.flush()
+                return
+            }
+
             try {
                 when (path) {
-                    "/proxy/m3u8", "/proxy/index.m3u8" -> handleM3u8(output, targetUrl, adFilter, referer)
+                    "/proxy/m3u8", "/proxy/index.m3u8" -> handleM3u8(output, targetUrl, adFilter, referer, publicBaseUrl)
                     "/proxy/image" -> handleBinary(output, targetUrl, referer.ifBlank { "https://movie.douban.com/" }, reqHeaders["range"])
+                    "/proxy/media" -> handleBinary(output, targetUrl, referer, reqHeaders["range"])
                     "/proxy/ts" -> {
                         val range = reqHeaders["range"]
                         if (range.isNullOrBlank()) {
@@ -379,14 +521,20 @@ object LocalStreamProxyServer {
                     else -> writeText(output, 404, "Not Found", "Unknown proxy endpoint")
                 }
             } catch (_: java.io.IOException) {
-                // Client closed socket (e.g. ExoPlayer stopped/seeked) - exit silently
+                // Client closed socket (e.g. ExoPlayer/TV stopped/seeked) - exit silently
             } catch (e: Exception) {
                 writeText(output, 502, "Bad Gateway", "Proxy error: ${e.message}")
             }
         }
     }
 
-    private fun handleM3u8(output: OutputStream, targetUrl: String, adFilter: Boolean, referer: String) {
+    private fun handleM3u8(
+        output: OutputStream,
+        targetUrl: String,
+        adFilter: Boolean,
+        referer: String,
+        publicBaseUrl: String
+    ) {
         val reqBuilder = Request.Builder()
             .url(targetUrl)
             .header("User-Agent", DEFAULT_UA)
@@ -399,7 +547,7 @@ object LocalStreamProxyServer {
                 return
             }
             val finalUrl = resp.request.url.toString()
-            val result = filterM3u8(raw, finalUrl, adFilter, referer)
+            val result = filterM3u8(raw, finalUrl, adFilter, referer, publicBaseUrl)
             adStatsMap[targetUrl] = result.stats
             if (result.segmentUrls.isNotEmpty()) {
                 registerPlaylist(result.segmentUrls)
@@ -482,7 +630,8 @@ object LocalStreamProxyServer {
         content: String,
         baseUrl: String,
         adFilter: Boolean,
-        referer: String
+        referer: String,
+        publicBaseUrl: String
     ): FilteredM3u8Result {
         val lines = content.replace("\r\n", "\n").split("\n")
         val isMaster = lines.any { it.startsWith("#EXT-X-STREAM-INF") }
@@ -497,7 +646,8 @@ object LocalStreamProxyServer {
             val encUrl = URLEncoder.encode(url, "UTF-8")
             val refPart = if (referer.isNotBlank()) "&referer=${URLEncoder.encode(referer, "UTF-8")}" else ""
             val route = if (kind == "m3u8") "index.m3u8" else kind
-            return "${getBaseUrl()}/proxy/$route?url=$encUrl&adFilter=${if (adFilter) "1" else "0"}$refPart"
+            val effectiveBase = publicBaseUrl.ifBlank { getBaseUrl() }
+            return "$effectiveBase/proxy/$route?url=$encUrl&adFilter=${if (adFilter) "1" else "0"}$refPart"
         }
 
         if (isMaster) {

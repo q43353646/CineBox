@@ -57,10 +57,16 @@ const genres = ['全部', '剧情', '喜剧', '动作', '爱情', '科幻', '悬
 const regions = ['全部', '中国大陆', '中国香港', '中国台湾', '美国', '韩国', '日本', '英国', '泰国']
 const years = ['全部', '2026', '2025', '2024', '2023', '2022', '2021', '2020', '2010,2019']
 const sorts = [
-  { id: 'U', label: '综合排序' },
-  { id: 'R', label: '最新上线' },
-  { id: 'S', label: '最高评分' }
+  { id: 'U', label: '综合排序', shortLabel: '最热' },
+  { id: 'R', label: '最新上线', shortLabel: '最新' },
+  { id: 'S', label: '最高评分', shortLabel: '高分' }
 ] as const
+
+function formatMobileRegion(r: string): string {
+  if (r === '全部') return '全部'
+  if (r === '中国大陆') return '内地'
+  return r
+}
 
 const currentQuickTags = computed(() => quickTagsMap[mediaType.value] || ['热门'])
 const enabledSources = computed(() => appStore.sources.filter((s) => s.enabled))
@@ -189,9 +195,204 @@ onMounted(() => {
 </script>
 
 <template>
-  <div class="relative h-full overflow-y-auto px-3.5 md:px-7 py-3.5 md:py-5 space-y-4 md:space-y-5 bg-surface-bg">
-    <!-- B站追番同款扁平多行标签筛选区（无厚重卡片边框与下拉框） -->
-    <section v-if="browseMode === 'douban'" class="space-y-2.5 text-[13px]">
+  <div
+    class="relative h-full overflow-y-auto bg-surface-bg"
+    :class="isMobileApp ? 'px-3 py-2.5 space-y-2.5' : 'px-3.5 md:px-7 py-3.5 md:py-5 space-y-4 md:space-y-5'"
+  >
+    <!-- 移动端：爱奇艺风单行横滑紧凑筛选区（绝不折行撑爆首屏） -->
+    <section v-if="isMobileApp && browseMode === 'douban'" class="space-y-2 text-[12.5px]">
+      <!-- 第 1 行：类型单行横滑 -->
+      <div class="flex items-center gap-2">
+        <span class="shrink-0 px-2.5 py-0.5 rounded-full bg-brand-soft text-brand text-[11px] font-semibold">
+          类型
+        </span>
+        <div class="flex-1 min-w-0 flex items-center gap-1 overflow-x-auto no-scrollbar">
+          <button
+            v-for="tag in currentQuickTags"
+            :key="tag"
+            type="button"
+            class="shrink-0 whitespace-nowrap px-2.5 py-0.5 rounded-full transition"
+            :class="
+              selectedTag === tag ? 'text-brand font-semibold bg-brand-soft/60' : 'text-ink-muted'
+            "
+            @click="
+              selectedTag = tag;
+              loadData(true)
+            "
+          >
+            {{ tag }}
+          </button>
+        </div>
+      </div>
+
+      <!-- 第 2 行：地区单行横滑 -->
+      <div class="flex items-center gap-2">
+        <span class="shrink-0 px-2.5 py-0.5 rounded-full bg-brand-soft text-brand text-[11px] font-semibold">
+          地区
+        </span>
+        <div class="flex-1 min-w-0 flex items-center gap-1 overflow-x-auto no-scrollbar">
+          <button
+            v-for="r in regions"
+            :key="r"
+            type="button"
+            class="shrink-0 whitespace-nowrap px-2.5 py-0.5 rounded-full transition"
+            :class="
+              selectedRegion === r ? 'text-brand font-semibold bg-brand-soft/60' : 'text-ink-muted'
+            "
+            @click="
+              selectedRegion = r;
+              loadData(true)
+            "
+          >
+            {{ formatMobileRegion(r) }}
+          </button>
+        </div>
+      </div>
+
+      <!-- 折叠展开：风格 + 年份单行横滑 -->
+      <template v-if="showMoreFilters">
+        <div class="flex items-center gap-2">
+          <span class="shrink-0 px-2.5 py-0.5 rounded-full bg-brand-soft text-brand text-[11px] font-semibold">
+            风格
+          </span>
+          <div class="flex-1 min-w-0 flex items-center gap-1 overflow-x-auto no-scrollbar">
+            <button
+              v-for="g in genres"
+              :key="g"
+              type="button"
+              class="shrink-0 whitespace-nowrap px-2.5 py-0.5 rounded-full transition"
+              :class="
+                selectedGenre === g ? 'text-brand font-semibold bg-brand-soft/60' : 'text-ink-muted'
+              "
+              @click="
+                selectedGenre = g;
+                loadData(true)
+              "
+            >
+              {{ g }}
+            </button>
+          </div>
+        </div>
+
+        <div class="flex items-center gap-2">
+          <span class="shrink-0 px-2.5 py-0.5 rounded-full bg-brand-soft text-brand text-[11px] font-semibold">
+            年代
+          </span>
+          <div class="flex-1 min-w-0 flex items-center gap-1 overflow-x-auto no-scrollbar">
+            <button
+              v-for="y in years"
+              :key="y"
+              type="button"
+              class="shrink-0 whitespace-nowrap px-2.5 py-0.5 rounded-full transition"
+              :class="
+                selectedYear === y ? 'text-brand font-semibold bg-brand-soft/60' : 'text-ink-muted'
+              "
+              @click="
+                selectedYear = y;
+                loadData(true)
+              "
+            >
+              {{ y === '2010,2019' ? '2010-2019' : y }}
+            </button>
+          </div>
+        </div>
+      </template>
+
+      <!-- 第 3 行：最热 | 最新 | 高分 + 更多筛选 -->
+      <div class="flex items-center justify-between pt-0.5">
+        <div class="flex items-center">
+          <template v-for="(s, idx) in sorts" :key="s.id">
+            <span v-if="idx > 0" class="mx-2 text-surface-border text-[11px] select-none">|</span>
+            <button
+              type="button"
+              class="py-0.5 text-[13px] transition"
+              :class="selectedSort === s.id ? 'text-ink font-bold' : 'text-ink-muted'"
+              @click="
+                selectedSort = s.id;
+                loadData(true)
+              "
+            >
+              {{ s.shortLabel }}
+            </button>
+          </template>
+        </div>
+
+        <button
+          type="button"
+          class="inline-flex items-center gap-0.5 text-[12px] text-ink-muted active:text-brand transition shrink-0"
+          @click="showMoreFilters = !showMoreFilters"
+        >
+          <span>{{ showMoreFilters ? '收起筛选' : '更多筛选' }}</span>
+          <ChevronUp v-if="showMoreFilters" class="w-3.5 h-3.5" />
+          <ChevronDown v-else class="w-3.5 h-3.5" />
+        </button>
+      </div>
+    </section>
+
+    <!-- 移动端：源站直览单行横滑筛选区 -->
+    <section v-else-if="isMobileApp" class="space-y-2 text-[12.5px]">
+      <div class="flex items-center gap-2">
+        <span class="shrink-0 px-2.5 py-0.5 rounded-full bg-brand-soft text-brand text-[11px] font-semibold">
+          片源
+        </span>
+        <div class="flex-1 min-w-0 flex items-center gap-1 overflow-x-auto no-scrollbar">
+          <button
+            v-for="src in enabledSources"
+            :key="src.id"
+            type="button"
+            class="shrink-0 whitespace-nowrap px-2.5 py-0.5 rounded-full transition"
+            :class="
+              selectedSourceId === src.id ? 'text-brand font-semibold bg-brand-soft/60' : 'text-ink-muted'
+            "
+            @click="
+              selectedSourceId = src.id;
+              selectedTypeId = 'all';
+              sourceCategories = [];
+              loadData(true)
+            "
+          >
+            {{ src.name }}
+          </button>
+        </div>
+      </div>
+
+      <div v-if="sourceCategories.length > 0" class="flex items-center gap-2">
+        <span class="shrink-0 px-2.5 py-0.5 rounded-full bg-brand-soft text-brand text-[11px] font-semibold">
+          分类
+        </span>
+        <div class="flex-1 min-w-0 flex items-center gap-1 overflow-x-auto no-scrollbar">
+          <button
+            type="button"
+            class="shrink-0 whitespace-nowrap px-2.5 py-0.5 rounded-full transition"
+            :class="selectedTypeId === 'all' ? 'text-brand font-semibold bg-brand-soft/60' : 'text-ink-muted'"
+            @click="
+              selectedTypeId = 'all';
+              loadData(true)
+            "
+          >
+            全部
+          </button>
+          <button
+            v-for="cat in sourceCategories"
+            :key="cat.id"
+            type="button"
+            class="shrink-0 whitespace-nowrap px-2.5 py-0.5 rounded-full transition"
+            :class="
+              selectedTypeId === cat.id ? 'text-brand font-semibold bg-brand-soft/60' : 'text-ink-muted'
+            "
+            @click="
+              selectedTypeId = cat.id;
+              loadData(true)
+            "
+          >
+            {{ cat.name }}
+          </button>
+        </div>
+      </div>
+    </section>
+
+    <!-- 桌面端：B站追番同款扁平多行标签筛选区（无厚重卡片边框与下拉框） -->
+    <section v-else-if="browseMode === 'douban'" class="space-y-2.5 text-[13px]">
       <!-- 第 1 行：排序 + 右侧“更多筛选”折叠开关 -->
       <div class="flex items-center justify-between gap-4">
         <div class="flex flex-wrap items-center gap-1.5">
@@ -375,9 +576,10 @@ onMounted(() => {
     <!-- 轻量化单行“继续观看”条 -->
     <div
       v-if="latestHistory.length > 0"
-      class="flex items-center gap-2.5 overflow-x-auto pb-1 border-t border-surface-border/70 pt-3"
+      class="flex items-center gap-2 overflow-x-auto no-scrollbar border-t border-surface-border/70"
+      :class="isMobileApp ? 'pt-2 pb-0.5' : 'pt-3 pb-1 gap-2.5'"
     >
-      <span class="inline-flex items-center gap-1.5 text-xs font-semibold text-ink-muted shrink-0">
+      <span class="inline-flex items-center gap-1 text-xs font-semibold text-ink-muted shrink-0">
         <Clock class="w-3.5 h-3.5 text-brand" />
         继续观看
       </span>
@@ -385,7 +587,8 @@ onMounted(() => {
         v-for="h in latestHistory"
         :key="h.key"
         type="button"
-        class="flex items-center gap-2 px-3 py-1.5 rounded-lg bg-surface-panel hover:bg-surface-subtle transition shrink-0 max-w-[240px] cursor-pointer"
+        class="flex items-center gap-1.5 rounded-lg bg-surface-panel hover:bg-surface-subtle transition shrink-0 cursor-pointer"
+        :class="isMobileApp ? 'px-2.5 py-1 max-w-[200px]' : 'px-3 py-1.5 gap-2 max-w-[240px]'"
         @click="resumeHistory(h)"
       >
         <span class="text-xs font-medium text-ink truncate">{{ h.title }}</span>
@@ -418,12 +621,20 @@ onMounted(() => {
     <!-- 骨架屏 -->
     <div
       v-if="loading"
-      class="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-x-4 gap-y-6"
+      class="grid"
+      :class="
+        isMobileApp
+          ? 'grid-cols-3 sm:grid-cols-4 md:grid-cols-5 lg:grid-cols-6 gap-x-2.5 gap-y-3.5'
+          : 'grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-x-4 gap-y-6'
+      "
     >
       <div v-for="n in 12" :key="n" class="animate-pulse">
-        <div class="aspect-[3/4] rounded-xl bg-surface-subtle" />
-        <div class="pt-2.5 space-y-1.5">
-          <div class="h-3.5 bg-surface-subtle rounded w-4/5" />
+        <div
+          class="bg-surface-subtle"
+          :class="isMobileApp ? 'aspect-[2/3] rounded-lg' : 'aspect-[3/4] rounded-xl'"
+        />
+        <div class="pt-2 space-y-1.5">
+          <div class="h-3 bg-surface-subtle rounded w-4/5" />
           <div class="h-2.5 bg-surface-subtle/70 rounded w-1/2" />
         </div>
       </div>
@@ -432,12 +643,18 @@ onMounted(() => {
     <!-- 高密度海报网格 -->
     <div
       v-else-if="items.length > 0"
-      class="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-x-4 gap-y-6"
+      class="grid"
+      :class="
+        isMobileApp
+          ? 'grid-cols-3 sm:grid-cols-4 md:grid-cols-5 lg:grid-cols-6 gap-x-2.5 gap-y-3.5'
+          : 'grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-x-4 gap-y-6'
+      "
     >
       <MediaCard
         v-for="it in items"
         :key="it.id"
         :item="it"
+        :compact="isMobileApp"
         @select="openDetail"
         @play="quickPlay"
       />

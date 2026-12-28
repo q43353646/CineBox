@@ -5,6 +5,7 @@ import type { MediaSummary } from '@shared/types'
 
 defineProps<{
   item: MediaSummary
+  compact?: boolean
 }>()
 
 defineEmits<{
@@ -22,7 +23,8 @@ const imgError = ref(false)
     @click="$emit('select', item)"
   >
     <div
-      class="relative aspect-[3/4] w-full rounded-xl bg-surface-subtle overflow-hidden transition-shadow duration-200 group-hover:shadow-elevated"
+      class="relative w-full bg-surface-subtle overflow-hidden transition-shadow duration-200 group-hover:shadow-elevated"
+      :class="compact ? 'aspect-[2/3] rounded-lg' : 'aspect-[3/4] rounded-xl'"
     >
       <img
         v-if="item.poster && !imgError"
@@ -34,24 +36,28 @@ const imgError = ref(false)
       />
       <div
         v-else
-        class="w-full h-full flex flex-col items-center justify-center bg-surface-subtle p-3 text-center"
+        class="w-full h-full flex flex-col items-center justify-center bg-surface-subtle p-2 text-center"
       >
-        <span class="text-xs font-medium text-ink-muted line-clamp-3">{{ item.title }}</span>
+        <span class="font-medium text-ink-muted line-clamp-3" :class="compact ? 'text-[11px]' : 'text-xs'">
+          {{ item.title }}
+        </span>
       </div>
 
       <!-- 右上角评分 / 线路角标 -->
-      <div class="absolute top-2 right-2 flex items-center gap-1">
+      <div class="absolute flex items-center gap-1" :class="compact ? 'top-1.5 right-1.5' : 'top-2 right-2'">
         <span
           v-if="item.sourceCount && item.sourceCount > 0"
-          class="px-2 py-0.5 rounded-md bg-brand text-[10px] font-semibold text-white shadow-sm"
+          class="rounded bg-brand font-semibold text-white shadow-sm"
+          :class="compact ? 'px-1.5 py-0.5 text-[9px]' : 'px-2 py-0.5 rounded-md text-[10px]'"
         >
           {{ item.sourceCount }} 线路
         </span>
         <span
           v-else-if="item.rating && item.rating !== '0'"
-          class="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-md bg-black/60 backdrop-blur-sm text-[11px] font-semibold text-amber-300"
+          class="inline-flex items-center gap-0.5 rounded bg-black/60 backdrop-blur-sm font-semibold text-amber-300"
+          :class="compact ? 'px-1 py-0.5 text-[10px]' : 'px-1.5 py-0.5 rounded-md text-[11px]'"
         >
-          <Star class="w-2.5 h-2.5 fill-amber-300" />
+          <Star :class="compact ? 'w-2 h-2 fill-amber-300' : 'w-2.5 h-2.5 fill-amber-300'" />
           {{ item.rating }}
         </span>
       </div>
@@ -59,15 +65,17 @@ const imgError = ref(false)
       <!-- 底部备注微渐变 -->
       <div
         v-if="item.remarks || item.year"
-        class="absolute bottom-0 inset-x-0 px-2.5 pt-6 pb-2 bg-gradient-to-t from-black/75 via-black/30 to-transparent"
+        class="absolute bottom-0 inset-x-0 bg-gradient-to-t from-black/75 via-black/30 to-transparent"
+        :class="compact ? 'px-1.5 pt-4 pb-1' : 'px-2.5 pt-6 pb-2'"
       >
-        <p class="text-[11px] text-white/95 truncate font-medium">
+        <p class="text-white/95 truncate font-medium" :class="compact ? 'text-[10px]' : 'text-[11px]'">
           {{ item.remarks || item.year }}
         </p>
       </div>
 
-      <!-- 悬浮快捷播放按钮 -->
+      <!-- 悬浮快捷播放按钮（仅桌面端） -->
       <div
+        v-if="!compact"
         class="absolute inset-0 bg-black/15 opacity-0 group-hover:opacity-100 transition-opacity duration-200 flex items-end justify-end p-2.5"
       >
         <button
@@ -81,16 +89,26 @@ const imgError = ref(false)
       </div>
     </div>
 
-    <div class="pt-2.5 px-0.5">
+    <div :class="compact ? 'pt-1.5 px-0.5' : 'pt-2.5 px-0.5'">
       <h3
-        class="text-[13px] font-medium text-ink group-hover:text-brand transition line-clamp-1 leading-snug"
+        class="font-medium text-ink group-hover:text-brand transition line-clamp-1 leading-snug"
+        :class="compact ? 'text-[12px]' : 'text-[13px]'"
         :title="item.title"
       >
         {{ item.title }}
       </h3>
-      <p class="mt-0.5 text-[11px] text-ink-faint truncate">
+      <p
+        v-if="!compact"
+        class="mt-0.5 text-[11px] text-ink-faint truncate"
+      >
         {{ item.typeName || item.area || (item.year ? `${item.year}年` : '高清正片') }}
         <span v-if="item.sourceName"> · {{ item.sourceName }}</span>
+      </p>
+      <p
+        v-else-if="item.typeName || item.area"
+        class="mt-0.5 text-[10px] text-ink-faint truncate"
+      >
+        {{ item.typeName || item.area }}
       </p>
     </div>
   </div>
