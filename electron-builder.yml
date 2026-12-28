@@ -16,6 +16,7 @@ files:
   - '!dist-mobile/**'
   - '!capacitor.config.ts'
   - '!vite.mobile.config.ts'
+  - '!node_modules/@capacitor/**'
   - 'out/**'
   - 'resources/default-sources.json'
   - 'resources/default-web-rules.json'
@@ -42,6 +43,7 @@ win:
       arch:
         - x64
 nsis:
+  include: scripts/installer.nsh
   artifactName: ${productName}-Setup-${version}.${ext}
   shortcutName: ${productName}
   uninstallDisplayName: ${productName}
