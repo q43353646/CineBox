@@ -341,10 +341,7 @@ onMounted(() => {
   <div class="h-full overflow-y-auto px-3.5 sm:px-6 py-4 sm:py-5 pb-10 space-y-4 sm:space-y-5">
     <div class="flex flex-wrap items-center justify-between gap-3">
       <div v-if="!isMobileApp">
-        <h1 class="text-base font-bold text-ink">片源与网页规则管理中心</h1>
-        <p class="text-xs text-ink-muted mt-0.5">
-          双轨并行：标准高速采集 API + 全量实测在线影视网页规则（按类型智能路由、不卡顿）
-        </p>
+        <h1 class="text-base font-bold text-ink">片源管理</h1>
       </div>
 
       <div
@@ -639,10 +636,10 @@ onMounted(() => {
         <div class="space-y-0.5">
           <div class="flex items-center gap-2 text-xs font-semibold text-ink">
             <ShieldAlert class="w-4 h-4 text-brand" />
-            显示并加载「需代理站点」分类（默认关闭）
+            需代理站点
           </div>
           <p class="text-[11px] text-ink-muted">
-            当前代理状态：{{ proxyStatusText }} · 仅需代理站点走代理，直连源与弹幕永不消耗代理流量
+            {{ proxyStatusText }}
           </p>
         </div>
 
@@ -771,9 +768,9 @@ onMounted(() => {
       <div v-if="showWebProbeBox" class="rounded-2xl bg-surface-panel border border-brand/45 p-4 space-y-3 shadow-soft">
         <div class="flex flex-wrap items-center justify-between gap-2">
           <div>
-            <div class="text-xs font-semibold text-ink">批量粘贴网址 · 自动探测并添加</div>
+            <div class="text-xs font-semibold text-ink">网址探测添加</div>
             <p class="text-[11px] text-ink-muted mt-0.5">
-              每行一个站点，支持「名称：网址」或纯网址；程序将直连探测搜索与选集，自动跳过无法直连或带验证码站点
+              每行一个站点，支持「名称：网址」或纯网址
             </p>
           </div>
           <div class="flex items-center gap-1.5 text-xs">
@@ -846,7 +843,7 @@ onMounted(() => {
       <div v-if="showWebImportBox" class="rounded-2xl bg-surface-panel border border-brand/40 p-4 space-y-2.5">
         <div class="flex flex-wrap items-center justify-between gap-2">
           <div class="text-[11px] text-ink-muted">
-            支持直接粘贴或选择本地规则 JSON 文件导入（自动识别 CSS、XPath 与 API 规则格式）
+            粘贴 JSON 或选择本地文件
           </div>
           <label
             class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-emerald-500/10 border border-emerald-500/35 hover:border-brand text-xs font-medium text-emerald-700 dark:text-emerald-300 cursor-pointer transition"
@@ -859,7 +856,7 @@ onMounted(() => {
         <textarea
           v-model="webImportText"
           rows="5"
-          placeholder='支持粘贴规则 JSON 数组或选择本地规则 JSON 文件（自动识别 CSS / XPath / API 模式，需验证码源默认关闭）'
+          placeholder="粘贴规则 JSON 数组"
           class="w-full p-3 rounded-xl bg-surface-subtle border border-surface-border text-xs font-mono text-ink focus:outline-none focus:border-brand"
         />
         <div class="flex justify-end gap-2">

@@ -66,6 +66,7 @@ object DlnaProtocolUtils {
         val safeTitle = xmlEscape(title.ifBlank { "CineBox" })
         val safeUrl = xmlEscape(mediaUrl)
         val mime = if (isHls) "application/vnd.apple.mpegurl" else "video/mp4"
+        val dlnaFlags = "DLNA.ORG_OP=01;DLNA.ORG_CI=0;DLNA.ORG_FLAGS=01700000000000000000000000000000"
         val didl = buildString {
             append("""<DIDL-Lite xmlns="urn:schemas-upnp-org:metadata-1-0/DIDL-Lite/" """)
             append("""xmlns:dc="http://purl.org/dc/elements/1.1/" """)
@@ -73,7 +74,7 @@ object DlnaProtocolUtils {
             append("""<item id="cinebox-1" parentID="0" restricted="1">""")
             append("""<dc:title>$safeTitle</dc:title>""")
             append("""<upnp:class>object.item.videoItem</upnp:class>""")
-            append("""<res protocolInfo="http-get:*:$mime:*">$safeUrl</res>""")
+            append("""<res protocolInfo="http-get:*:$mime:$dlnaFlags">$safeUrl</res>""")
             append("""</item></DIDL-Lite>""")
         }
         return xmlEscape(didl)

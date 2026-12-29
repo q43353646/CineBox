@@ -52,17 +52,65 @@ class DanmakuCanvasView @JvmOverloads constructor(
         }
 
     var isPlaying: Boolean = false
+        set(value) {
+            val changed = field != value
+            field = value
+            if (value) {
+                lastFrameNs = System.nanoTime()
+                postInvalidateOnAnimation()
+            } else if (changed) {
+                invalidate()
+            }
+        }
     var playbackSpeed: Float = 1.0f
     var offsetSec: Float = 0.0f
     var opacity: Float = 0.85f
         set(value) {
-            field = value.coerceIn(0.2f, 1.0f)
+            field = value.coerceIn(0.10f, 1.0f)
             updatePaints()
+            invalidate()
         }
     var fontSizeSp: Float = 18f
         set(value) {
             field = value.coerceIn(12f, 32f)
             updatePaints()
+            invalidate()
+        }
+    var displayAreaRatio: Float = 0.75f
+        set(value) {
+            field = value.coerceIn(0.25f, 1.0f)
+            pruneOutOfBoundsActive()
+            invalidate()
+        }
+    var lineHeightScale: Float = 1.35f
+        set(value) {
+            field = value.coerceIn(1.05f, 2.2f)
+            invalidate()
+        }
+    var speedFactor: Float = 1.0f
+        set(value) {
+            field = value.coerceIn(0.5f, 1.8f)
+            invalidate()
+        }
+    var showScroll: Boolean = true
+        set(value) {
+            field = value
+            applyFilterImmediately()
+        }
+    var showTop: Boolean = true
+        set(value) {
+            field = value
+            applyFilterImmediately()
+        }
+    var showBottom: Boolean = true
+        set(value) {
+            field = value
+            applyFilterImmediately()
+        }
+    var colorEnabled: Boolean = true
+        set(value) {
+            field = value
+            invalidate()
         }
 
     var currentPositionProvider: (() -> Double)? = null
@@ -87,9 +135,28 @@ class DanmakuCanvasView @JvmOverloads constructor(
         fillPaint.textSize = px
         strokePaint.textSize = px
         strokePaint.strokeWidth = max(2.5f, px * 0.11f)
-        val alphaInt = (opacity * 255).toInt().coerceIn(40, 255)
+        val alphaInt = (opacity * 255).toInt().coerceIn(25, 255)
         fillPaint.alpha = alphaInt
         strokePaint.alpha = alphaInt
+    }
+
+    private fun isModeAllowed(mode: Int): Boolean = when (mode) {
+        0 -> showScroll
+        1 -> showTop
+        2 -> showBottom
+        else -> showScroll
+    }
+
+    private fun applyFilterImmediately() {
+        activeList.removeAll { !isModeAllowed(it.item.mode) }
+        invalidate()
+    }
+
+    private fun pruneOutOfBoundsActive() {
+        val h = height.toFloat()
+        if (h <= 0f) return
+        val maxY = h * displayAreaRatio + fillPaint.textSize
+        activeList.removeAll { it.item.mode != 2 && it.y > maxY }
     }
 
     fun setItemsFromJson(jsonStr: String) {
@@ -163,15 +230,17 @@ class DanmakuCanvasView @JvmOverloads constructor(
         val h = height.toFloat()
         if (w <= 0f || h <= 0f) return
 
-        val lineHeight = fillPaint.textSize * 1.38f
-        val topMargin = max(lineHeight, h * 0.06f)
-        val maxTracks = max(3, ((h * 0.72f) / lineHeight).toInt())
+        val lineHeight = fillPaint.textSize * lineHeightScale
+        val topMargin = max(lineHeight, h * 0.05f)
+        val areaBudget = max(lineHeight * 2f, (h - topMargin) * displayAreaRatio)
+        val maxTracks = max(2, (areaBudget / lineHeight).toInt())
 
         if (isPlaying) {
             val shiftedNow = videoSec - offsetSec
             var spawnedThisFrame = 0
             while (nextCursor < allItems.size && allItems[nextCursor].timeSec <= shiftedNow) {
                 val item = allItems[nextCursor++]
+                if (!isModeAllowed(item.mode)) continue
                 // 丢弃超过 2.5 秒的过期弹幕，避免卡顿或刚起播时刷屏
                 if (shiftedNow - item.timeSec > 2.5) continue
                 if (activeList.size >= 60 || spawnedThisFrame >= 6) continue
@@ -181,12 +250,12 @@ class DanmakuCanvasView @JvmOverloads constructor(
                 if (track < 0) continue
 
                 val y = if (item.mode == 2) {
-                    h - lineHeight * (track + 1) - h * 0.10f
+                    h - lineHeight * (track + 1) - h * 0.08f
                 } else {
                     topMargin + lineHeight * track
                 }
 
-                val duration = 7.5f
+                val duration = 7.5f / speedFactor.coerceIn(0.5f, 1.8f)
                 val speed = (w + tw) / duration
                 val startX = if (item.mode == 0) w + 12f else (w - tw) / 2f
                 activeList.add(
@@ -204,10 +273,14 @@ class DanmakuCanvasView @JvmOverloads constructor(
             }
         }
 
-        val alphaInt = (opacity * 255).toInt().coerceIn(40, 255)
+        val alphaInt = (opacity * 255).toInt().coerceIn(25, 255)
         val iter = activeList.iterator()
         while (iter.hasNext()) {
             val dm = iter.next()
+            if (!isModeAllowed(dm.item.mode)) {
+                iter.remove()
+                continue
+            }
             if (isPlaying) {
                 if (dm.item.mode == 0) {
                     dm.x -= dm.speedPxPerSec * dtSec * playbackSpeed.coerceIn(0.5f, 3.0f)
@@ -225,7 +298,7 @@ class DanmakuCanvasView @JvmOverloads constructor(
             }
 
             strokePaint.alpha = alphaInt
-            fillPaint.color = dm.item.color
+            fillPaint.color = if (colorEnabled) dm.item.color else Color.WHITE
             fillPaint.alpha = alphaInt
             canvas.drawText(dm.item.text, dm.x, dm.y, strokePaint)
             canvas.drawText(dm.item.text, dm.x, dm.y, fillPaint)

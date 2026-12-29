@@ -4,14 +4,15 @@
 
 # CineBox
 
-**CineBox · v1.3.3 (Windows + Android)**
+**CineBox · v1.4.0 (Windows + Android + Android TV)**
 
 <br>
 
 <div>
   <img src="https://img.shields.io/badge/Electron-35-47848F?style=flat-square&logo=electron&logoColor=white" alt="Electron" />
   <img src="https://img.shields.io/badge/Android-Capacitor%207%20%2B%20Media3-3DDC84?style=flat-square&logo=android&logoColor=white" alt="Android" />
-  <img src="https://img.shields.io/badge/Platform-Windows%20%7C%20Android-0078D4?style=flat-square" alt="Platform" />
+  <img src="https://img.shields.io/badge/Android%20TV-Pure%20Native%20Media3-22C55E?style=flat-square&logo=android&logoColor=white" alt="Android TV" />
+  <img src="https://img.shields.io/badge/Platform-Windows%20%7C%20Android%20%7C%20TV-0078D4?style=flat-square" alt="Platform" />
   <img src="https://img.shields.io/badge/UI-Vue%203%20%2B%20TypeScript-42B883?style=flat-square" alt="UI" />
   <img src="https://img.shields.io/badge/Sync-WebDAV-16A34A?style=flat-square" alt="WebDAV Sync" />
 </div>
@@ -30,9 +31,9 @@
 
 <br>
 
-莫兰迪森林绿双主题美学 · 集**全网双轨聚合搜片、多通道弹幕、智能流代理去广告、WebDAV 多端云同步与客户端内自动更新**于一体的 Windows & Android 跨平台本地影音工作台
+莫兰迪森林绿双主题美学 · 集**全网双轨聚合搜片、多通道弹幕、本地单源加速去广告、原生大屏电视投屏（CineBox TV / DLNA）、WebDAV 云同步与三端自动更新**于一体的 Windows / Android / Android TV 跨平台本地影音工作台
 
-### [前往 Releases 下载最新 Windows 安装版 / 便携版 / Android APK](https://github.com/q43353646/CineBox/releases/latest)
+### [前往 Releases 下载最新 Windows 安装版 / 便携版 / Android 手机与 TV APK](https://github.com/q43353646/CineBox/releases/latest)
 
 项目仓库：[https://github.com/q43353646/CineBox](https://github.com/q43353646/CineBox)
 
@@ -42,7 +43,7 @@
 
 ---
 
-**CineBox** 是一款基于 **Electron + Vue 3 + TypeScript + ArtPlayer（Windows 桌面端）** 与 **Capacitor 7 + Kotlin 原生插件 + Media3 ExoPlayer（Android 移动端）** 构建的跨平台影视聚合与弹幕客户端。采用 **标准采集源（MacCMS）+ 在线影视/番剧网页规则（CSS / XPath / REST API）** 双轨并发架构，内置本地 m3u8 代理与广告切片剥离、多通道弹幕聚合、智能集数匹配、WebDAV 多设备进度同步，并支持 **Windows 与 Android 双端对接 GitHub Releases 自动检测更新**。
+**CineBox** 是一款覆盖 **Windows 桌面端（Electron + Vue 3 + TypeScript + ArtPlayer）**、**Android 移动端（Capacitor 7 + Kotlin 原生插件 + Media3 ExoPlayer）** 与 **Android TV 电视接收端（纯原生 Kotlin + Media3 ExoPlayer，零 WebView）** 的跨平台影视聚合与弹幕客户端。采用 **标准采集源（MacCMS）+ 在线影视/番剧网页规则（CSS / XPath / REST API）** 双轨并发架构，内置本地流代理（DoH 多边缘竞速、206 分块并发、广告切片剥离与自洁磁盘环形缓存）、多通道弹幕聚合、WebDAV 多端云同步，三端均支持对接 GitHub Releases 自动更新。
 
 ---
 
@@ -68,7 +69,29 @@
 
 ---
 
-## v1.3.3 更新亮点 What's New
+## v1.4.0 更新亮点 What's New
+
+### 1. 全新 CineBox TV 原生电视接收端 + 传统 DLNA 投屏重构
+- **独立纯原生电视 APK（`CineBox-TV-1.4.0.apk`）**：零 WebView 轻量体积（约 7 MB），内置 Media3 ExoPlayer 与 60fps 大屏弹幕，支持手机局域网自动发现（UDP 19896）与手动 IP 直连（HTTP 19898）。电视端自主拉流播放并独立连播下一集，手机息屏或退出不影响观看；自带开机待命、遥控器全功能菜单、低内存盒子防护与独立应用内更新。
+- **传统 DLNA 投屏修复**：采用短路径伪静态代理（`/dlna/<token>/...`）、首段同步预热与 `PLAYING` 态续播定位，显著缩短起播等待并提升老旧电视/盒子兼容性。
+- **移动端精简遥控面板**：移除投屏遥控栏多余音量按钮，保留核心 5 键（播放/暂停、倍速、弹幕、换设备、退出投屏）单行居中布局。
+
+### 2. 三端纯客户端单源加速内核（Windows + Android + TV）
+- **异步零阻塞 DoH 多边缘 IP 竞速**：首包零阻塞直发，后台并发查询阿里/腾讯 DoH 与系统 DNS 并对公网 IPv4 边缘节点做 TCP 竞速缓存 10 分钟，自动跳过私网/回环与代理 Fake-IP 段，失败节点自动剔除。
+- **Strict-206 Range 分块并发**：MP4 与 `>= 2 MB` 大分片在严格验证 `206 Partial Content` 后启用多连接并发拉取，遇限速或 `200/429/503` 自动降级单连接并共享单域名并发上限。
+- **前台暂停偷缓冲与自洁磁盘环形缓存**：支持本地磁盘环形缓冲（PC 180 MB / 手机 80 MB / TV 低内存 40 MB、标准 80 MB），冷启动清理残留、切集换源或退出即刻回收；暂停时低并发多攒前向缓冲，移动蜂窝网与切后台自动禁停。
+
+### 3. 全端交互精修与极简界面
+- **PC 端体验修复**：右侧选集改为默认直达「选集 | 线路」双标签；修复影片详情与播放页反复返回死循环；弹幕热力图改为仅随底部进度控制栏显隐并消除画面底部多余留白。
+- **后台持久搜片**：搜索未完成时提前点进影片后后台继续检索，返回搜索页自动恢复完整最新结果与进度。
+- **移动端弹幕设置与信息净化**：视频内弹幕设置支持调节显示区域、行高、字体大小、不透明度与速度；统一净化片源名称并解析真实分辨率（`720P / 1080P / 4K`）；综艺等长标题剧集自动切换双列完整显示；全端清理多余提示文案与后台自动弹窗。
+
+---
+
+## 历史版本记录
+
+<details>
+<summary><b>展开查看 v1.3.3 更新记录（双端全链路防卡顿引擎重构与本地流代理内核升级）</b></summary>
 
 ### 1. 双端全链路防卡顿引擎重构（Windows + Android，专治「5 秒一卡顿」）
 - **流畅度优先排序 + 30 分钟慢源惩罚记忆**：重构双端选源打分体系，取消网页源过度固定偏置，改为以实测吞吐与低延迟为主、清晰度仅作同速微调；凡发生反复卡顿或低速淘汰的采集源与视频 CDN 域名自动记入 30 分钟降权惩罚表，切集或换剧自动绕开。
@@ -82,9 +105,7 @@
 - **IPv4 优先 DNS 与 MP4 分片预读**：双端网络层启用 IPv4 优先解析（绕开国内双栈 IPv6 黑洞等待，纯 IPv6 自动兜底）；MP4 直链统一接入 `/proxy/media` 享 1MB Range 块预取缓存与实时吞吐采样。
 - **抗抖动缓冲调优**：Android ExoPlayer 重缓冲起播水位提升至 `6s`（`minBufferMs = 30s` / `maxBufferMs = 120s`），桌面端 `hls.js` 缓冲扩容至 `120s ~ 240s` 并优化分片重试间隔，根治半片起播导致的周期性二次停顿。
 
----
-
-## 历史版本记录
+</details>
 
 <details>
 <summary><b>展开查看 v1.3.2 更新记录（Android 原生 DLNA 电视投屏、移动端全面视觉重构、网页规则对齐与封面修复）</b></summary>
@@ -155,13 +176,13 @@
 
 | 特性模块 | 说明 |
 | :--- | :--- |
-| **双端分发与自动更新** | GitHub Releases 同时提供 **Windows 安装版（应用内静默更新）**、**Windows 单文件便携版** 与 **Android 签名 APK（应用内下载一键覆盖安装）**。 |
+| **三端分发与自动更新** | GitHub Releases 同时提供 **Windows 安装版（应用内静默更新）**、**Windows 单文件便携版**、**Android 移动端 APK** 与 **Android TV 接收端 APK**，三端严格隔离资产、自动检测更新互不串装。 |
 | **WebDAV 多端云同步** | Windows 与 Android 通过标准 WebDAV 双向同步观看历史、追剧收藏、弹幕屏蔽词及片源规则，多设备无缝接续。 |
-| **双轨流式聚合搜片** | 并发检索标准采集 API 与在线网页/番剧规则，自动按片名聚合线路并综合评分排序，严格相关性过滤。 |
-| **智能集数匹配与防错切** | 精准解析集号、剔除预告片并兼容倒序；后台自动优选与报错容灾绝不降级切集；清晰度菜单严格隐藏缺当前集的线路。 |
-| **多通道弹幕聚合** | Windows 端支持 15 平台全通道弹幕聚合，Android 端支持 5 大国内视频站直连弹幕；均支持屏蔽词、时间轴偏移、字号透明度与本地 XML 导入。 |
-| **本地流代理、去广告与抗卡顿加速** | 双端内置 `127.0.0.1` 流代理，支持 IPv4 优先 DNS、HLS 广告剥离、Cache-MISS 流式直通、4 路后 6 片并发预取、MP4 1MB Range 预读、后台真实流探针与锯齿卡顿智能切源；PC 端支持一键拉起 PotPlayer / MPV / VLC。 |
-| **原生移动端影院与 DLNA 投屏** | Android 端内置腾讯视频风竖屏一体化详情播放页、异形屏避让、4 列等宽双 Tab 选集、Media3 ExoPlayer 硬件解码、全手势操控与**原生 DLNA 电视投屏（局域网去广告代理加速 / 直连双模）**。 |
+| **双轨后台持久搜片** | 并发检索标准采集 API 与在线网页/番剧规则，提前点进影片后后台仍持续检索，返回即得完整结果。 |
+| **智能集数匹配与真实分辨率** | 精准解析集号与真实视频分辨率（`720P / 1080P / 4K`），长标题剧集自动双列完整展示；换源与容灾绝不降级错集。 |
+| **多通道弹幕聚合** | Windows 端支持 15 平台全通道弹幕聚合，Android 端支持 5 大国内视频站直连弹幕及播放内区域/行高/字号/透明度细调，TV 端支持 60fps 大屏弹幕。 |
+| **单源加速与去广告代理** | 三端内置本地流代理，集成 DoH 多边缘 IP 竞速、Strict-206 分块并发、自洁磁盘环形缓存、前台暂停偷缓冲、HLS 去广告与锯齿卡顿智能切源；PC 端支持一键拉起 PotPlayer / MPV / VLC。 |
+| **移动端影院与双模电视投屏** | Android 端内置腾讯视频风竖屏一体化播放页与横屏全手势操控；支持 **CineBox TV 专属直连投屏（零手机中转、支持弹幕与息屏续播）** 与 **传统 DLNA 投屏（短路径预热代理 / 直连双模）**。 |
 | **双主题与隐私保护** | 莫兰迪森林绿浅色主题与暗夜护眼深色模式一键切换；支持纯净过滤与无痕模式（不留观看与搜索痕迹）。 |
 
 ---
@@ -174,9 +195,10 @@
 
 | 平台与版本 | 文件名示例 | 特点与自动更新支持 |
 | :--- | :--- | :--- |
-| **Windows 安装版（推荐）** | `CineBox-Setup-1.3.3.exe` | 支持自定义安装路径与桌面快捷方式；**完整支持应用内自动检测、进度下载与一键重启安装更新**（依赖同 Release 中的 `latest.yml` 与 `.blockmap`）。 |
-| **Windows 便携版** | `CineBox-Portable-1.3.3.exe` | 单文件免安装，适合随身携带；检测到新版本时弹窗展示更新日志并引导前往 Releases 手动下载替换。 |
-| **Android 移动端 APK** | `CineBox-Android-1.3.3.apk` | 支持 Android 6.0+ 手机、平板与模拟器；内置原生 ExoPlayer、60fps Canvas 弹幕、DLNA 电视投屏、WebDAV 同步，**支持应用内自动检测并一键下载覆盖安装更新**。 |
+| **Windows 安装版（推荐）** | `CineBox-Setup-1.4.0.exe` | 支持自定义安装路径与桌面快捷方式；**完整支持应用内自动检测、进度下载与一键重启安装更新**（依赖同 Release 中的 `latest.yml` 与 `.blockmap`）。 |
+| **Windows 便携版** | `CineBox-Portable-1.4.0.exe` | 单文件免安装，适合随身携带；检测到新版本时弹窗展示更新日志并引导前往 Releases 手动下载替换。 |
+| **Android 移动端 APK** | `CineBox-Android-1.4.0.apk` | 支持 Android 6.0+ 手机与平板；内置原生 ExoPlayer、60fps 弹幕、CineBox TV / DLNA 双模投屏、WebDAV 同步，**支持应用内自动更新（仅匹配手机端包）**。 |
+| **Android TV 电视接收端 APK** | `CineBox-TV-1.4.0.apk` | 专供智能电视与机顶盒安装，纯原生轻量化、支持手机局域网直连投屏、60fps 大屏弹幕、遥控器选集换源与低内存防护，**支持应用内独立更新（仅匹配 TV 包）**。 |
 
 ### 方式二：源码开发与本地打包（开发者）
 
@@ -204,11 +226,12 @@
   npm run build:win
   ```
   产物输出在 `dist/`：`CineBox-Setup-<版本>.exe`、`CineBox-Setup-<版本>.exe.blockmap`、`latest.yml`、`CineBox-Portable-<版本>.exe`。
-- **打包 Android 正式签名 APK**：
+- **打包 Android 手机端与 TV 端正式签名 APK**：
   ```powershell
   npm run build:android
+  npm run build:tv
   ```
-  产物输出为 `dist/CineBox-Android-<版本>.apk`。固定签名密钥位于本地 `android/keystore/cinebox-release.jks` 与 `android/keystore.properties`（已加入 `.gitignore`，切勿提交公开仓库，请做好本地备份以保证后续版本可覆盖安装）。
+  产物分别输出为 `dist/CineBox-Android-<版本>.apk` 与 `dist/CineBox-TV-<版本>.apk`。固定签名密钥位于本地 `android/keystore/cinebox-release.jks` 与 `android/keystore.properties`（已加入 `.gitignore`，切勿提交公开仓库，请做好本地备份以保证后续版本可覆盖安装）。
 - **说明**：公开源码仓库默认忽略本地第三方弹幕引擎目录（`vendor/danmu-engine/`），如需 Windows 端完整内置 15 平台弹幕引擎请在本地放置后再执行 `npm run build:win`。
 
 </details>
@@ -231,19 +254,20 @@
 
 ---
 
-## GitHub Releases 发布与双端自动更新说明
+## GitHub Releases 发布与三端自动更新说明
 
-CineBox 的 **Windows 安装版**（`electron-updater`）与 **Android APK**（内置 `CineUpdater` 插件）均直接读取 GitHub Releases 最新正式版本（`https://github.com/q43353646/CineBox/releases/latest`）。
+CineBox 的 **Windows 安装版**（`electron-updater`）、**Android 移动端 APK** 与 **Android TV APK** 均直接读取 GitHub Releases 最新正式版本（`https://github.com/q43353646/CineBox/releases/latest`），其中移动端严格匹配 `CineBox-Android-*.apk`、电视端严格匹配 `CineBox-TV-*.apk`，互不误装。
 
-每次发版时，将以下 **5 个本地构建产物**从 `dist/` 原名上传至同一个 Release（**不要改文件名，不要勾选 Pre-release，必须勾选 Set as the latest release**）：
+每次发版时，将以下 **6 个本地构建产物**从 `dist/` 原名上传至同一个 Release（**不要改文件名，不要勾选 Pre-release，必须勾选 Set as the latest release**）：
 
 | 文件名 | 用途 | 是否必传 |
 | :--- | :--- | :--- |
 | `latest.yml` | Windows 安装版检测新版本与校验文件哈希的核心清单 | 必传（PC 自动更新必需） |
-| `CineBox-Setup-1.3.3.exe` | Windows NSIS 安装包（支持应用内静默更新） | 必传 |
-| `CineBox-Setup-1.3.3.exe.blockmap` | Windows 安装版差分增量更新索引 | 必传 |
-| `CineBox-Portable-1.3.3.exe` | Windows 单文件免安装便携版 | 推荐上传 |
-| `CineBox-Android-1.3.3.apk` | Android 正式签名 APK（Android 端自动更新直接抓取最新 Release 中以 `.apk` 结尾的资产下载并覆盖安装） | 必传（Android 自动更新必需） |
+| `CineBox-Setup-1.4.0.exe` | Windows NSIS 安装包（支持应用内静默更新） | 必传 |
+| `CineBox-Setup-1.4.0.exe.blockmap` | Windows 安装版差分增量更新索引 | 必传 |
+| `CineBox-Portable-1.4.0.exe` | Windows 单文件免安装便携版 | 推荐上传 |
+| `CineBox-Android-1.4.0.apk` | Android 手机/平板端正式签名 APK | 必传（移动端自动更新必需） |
+| `CineBox-TV-1.4.0.apk` | Android TV 电视接收端正式签名 APK | 必传（TV 端自动更新必需） |
 
 ---
 
@@ -257,9 +281,9 @@ CineBox 的 **Windows 安装版**（`electron-updater`）与 **Android APK**（�
 ## 常见问题 FAQ
 
 <details>
-<summary><b>1. Android APK 如何实现自动更新？需要额外传配置文件吗？</b></summary>
+<summary><b>1. Android 手机端与 TV 端 APK 如何实现自动更新？会串装吗？</b></summary>
 
-不需要额外清单文件。Android 端启动静默检查或手动点击「检查更新」时，会自动请求 GitHub Releases Latest API，比对 `tag_name`（如 `v1.3.1` > `1.3.0`）并自动找到该 Release 资产列表中以 `.apk` 结尾的文件；用户确认后在应用内流式下载（支持配置的 GitHub 加速前缀），下载完毕直接通过系统 `FileProvider` 拉起安装器一键覆盖升级。只要每次发版都使用同一套本地签名证书（`cinebox-release.jks`）打包并把 `.apk` 传到同一次 Release，旧版用户就能无缝升级且不丢数据。
+不需要额外清单文件，也不会串装。两端均直接读取 GitHub Releases Latest API：手机端只匹配含 `CineBox-Android` 的 `.apk`（严格排除 `-TV`），TV 端只匹配含 `CineBox-TV` 的 `.apk`；支持配置的 GitHub 加速前缀，下载完成后拉起系统安装器一键覆盖升级且完整保留本地数据。
 
 </details>
 

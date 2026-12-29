@@ -37,3 +37,22 @@ if (fs.existsSync(icBgXml)) {
 }
 
 console.log(`[sync-android-icons] Synced custom resources/icon.png to ${count} Android mipmap entries.`)
+
+// 同步 CineBox TV 纯原生模块图标与 Logo
+const tvResDir = path.join(root, 'android', 'tv', 'src', 'main', 'res')
+if (fs.existsSync(tvResDir)) {
+  let tvCount = 0
+  for (const dir of mipmaps) {
+    const targetDir = path.join(tvResDir, dir)
+    fs.mkdirSync(targetDir, { recursive: true })
+    for (const name of ['ic_launcher.png', 'ic_launcher_round.png']) {
+      fs.copyFileSync(srcIcon, path.join(targetDir, name))
+      tvCount++
+    }
+  }
+  const drawableDir = path.join(tvResDir, 'drawable')
+  fs.mkdirSync(drawableDir, { recursive: true })
+  fs.copyFileSync(srcIcon, path.join(drawableDir, 'ic_tv_logo.png'))
+  tvCount++
+  console.log(`[sync-android-icons] Synced custom resources/icon.png to ${tvCount} Android TV entries.`)
+}

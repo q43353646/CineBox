@@ -11,6 +11,7 @@ ANTIGRAVITY_CHANGELOG.md
 dist-mobile/
 android/.gradle/
 android/app/build/
+android/tv/build/
 android/build/
 android/capacitor-cordova-android-plugins/build/
 android/local.properties

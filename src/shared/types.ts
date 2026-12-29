@@ -106,6 +106,7 @@ export interface SourceLine {
   episodes: EpisodeItem[]
   latencyMs?: number
   measuredKbps?: number
+  detectedHeight?: number
   remarks?: string
   kind?: 'maccms' | 'web'
   category?: WebRuleCategory
@@ -129,6 +130,7 @@ export interface StreamProbeResult {
   ttfbMs: number
   kbps: number
   sampleHost?: string
+  videoHeight?: number
 }
 
 export interface StreamRuntimeStats {
@@ -430,12 +432,20 @@ export interface NativePlayerOpenPayload {
   danmakuEnabled: boolean
   danmakuOpacity: number
   danmakuFontSize: number
+  danmakuAreaPercent?: number
+  danmakuLineHeight?: number
+  danmakuSpeed?: number
+  danmakuShowTop?: boolean
+  danmakuShowBottom?: boolean
+  danmakuShowScroll?: boolean
+  danmakuColorEnabled?: boolean
   danmakuOffsetSec: number
   danmakuItems: DanmakuItem[]
   playableUrl: string
   referer?: string
   isHls: boolean
   proxyBaseUrl?: string
+  githubProxyPrefix?: string
 }
 
 export interface NativePlayerResult {
@@ -453,6 +463,15 @@ export interface NativePlayerResult {
   skipConfig: SkipConfig
   danmakuEnabled: boolean
   danmakuOffsetSec: number
+  danmakuOpacity?: number
+  danmakuFontSize?: number
+  danmakuAreaPercent?: number
+  danmakuLineHeight?: number
+  danmakuSpeed?: number
+  danmakuShowTop?: boolean
+  danmakuShowBottom?: boolean
+  danmakuShowScroll?: boolean
+  danmakuColorEnabled?: boolean
   isFavorited?: boolean
 }
 

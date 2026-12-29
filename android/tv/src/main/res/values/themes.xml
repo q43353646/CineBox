@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="Theme.CineBoxTv" parent="Theme.AppCompat.NoActionBar">
+        <item name="android:windowBackground">@color/tv_bg_dark</item>
+        <item name="android:colorBackground">@color/tv_bg_dark</item>
+        <item name="android:windowFullscreen">true</item>
+        <item name="android:windowContentOverlay">@null</item>
+    </style>
+
+    <style name="Theme.CineBoxTv.Player" parent="Theme.CineBoxTv">
+        <item name="android:windowBackground">#000000</item>
+        <item name="android:colorBackground">#000000</item>
+        <item name="android:keepScreenOn">true</item>
+    </style>
+
+    <color name="tv_bg_dark">#0D1613</color>
+    <color name="tv_card_dark">#16231F</color>
+    <color name="tv_accent">#34B37A</color>
+</resources>

@@ -101,6 +101,26 @@ html.no-anim *::after {
   line-height: var(--cb-dm-line-height, 1.4) !important;
 }
 
+/* 高能弹幕波形图严格跟随底部控制条显隐，且压低高度防遮挡字幕与正片 */
+.artplayer-app .art-video-player .art-control-heatmap {
+  height: 44px !important;
+  top: -44px !important;
+  opacity: 0 !important;
+  visibility: hidden !important;
+  pointer-events: none !important;
+  transition: opacity 0.2s ease, visibility 0.2s ease !important;
+}
+
+.artplayer-app .art-video-player[data-cb-controls-visible='true'] .art-control-heatmap {
+  opacity: 1 !important;
+  visibility: visible !important;
+}
+
+/* 防止 artplayer-plugin-danmuku 给禁用内置发送条的播放器强加 40px 底部外边距导致控制栏裁切 */
+.artplayer-app .art-video-player:has(> .artplayer-plugin-danmuku) {
+  margin-bottom: 0 !important;
+}
+
 .artplayer-app .art-control-cinebox-pill {
   padding: 0 8px !important;
   font-size: 12px !important;

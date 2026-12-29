@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, toRaw, watch } from 'vue'
 import { useRouter } from 'vue-router'
+import { exitMediaView } from '../router'
 import {
   ArrowLeft,
   ChevronRight,
@@ -226,7 +227,7 @@ async function refreshLines() {
     if (webLines.length > 0) {
       lines.value = [...lines.value, ...webLines]
     }
-    appStore.showToast(`已刷新：匹配到 ${lines.value.length} 条播放线路`, 'success')
+    appStore.showToast('已刷新', 'success')
   } finally {
     linesLoading.value = false
     webLinesLoading.value = false
@@ -246,7 +247,7 @@ async function loadMoreReviews() {
     if (res.reviews.length > 0) {
       detail.value.reviews.push(...res.reviews)
     } else {
-      appStore.showToast('已经没有更多热门短评了')
+      appStore.showToast('没有更多短评')
     }
   } finally {
     loadingMoreReviews.value = false
@@ -263,7 +264,7 @@ async function submitLocalNote() {
   })
   noteText.value = ''
   showNoteComposer.value = false
-  appStore.showToast('已记录本地短评笔记', 'success')
+  appStore.showToast('已保存', 'success')
 }
 
 async function toggleFav() {
@@ -321,7 +322,7 @@ function startWatch(lineIdx?: number, epIdx?: number) {
   }
 
   playerStore.openFromMedia(media, opts)
-  router.push('/player')
+  router.replace('/player')
 }
 
 function openRecommendation(item: MediaSummary) {
@@ -377,7 +378,7 @@ onMounted(() => {
         <button
           class="w-9 h-9 rounded-full bg-surface-panel/70 backdrop-blur-md border border-surface-border/60 flex items-center justify-center text-ink hover:bg-surface-panel transition shadow-soft"
           title="返回"
-          @click="router.back()"
+          @click="exitMediaView(router)"
         >
           <ArrowLeft class="w-4 h-4" />
         </button>
@@ -480,13 +481,12 @@ onMounted(() => {
               </button>
 
               <span class="text-xs text-ink-muted">
-                <template v-if="linesLoading">正在聚合高速线路...</template>
+                <template v-if="linesLoading">加载线路中...</template>
                 <template v-else-if="lines.length > 0">
-                  已就绪 {{ lines.length }} 条线路
-                  <span v-if="webLinesLoading" class="text-brand">（后台补充网页高清源...）</span>
+                  {{ lines.length }} 条线路
                 </template>
-                <template v-else-if="webLinesLoading">正在检索网页高清源...</template>
-                <template v-else>暂未自动匹配到线路</template>
+                <template v-else-if="webLinesLoading">加载线路中...</template>
+                <template v-else>暂无线路</template>
               </span>
             </div>
           </div>
@@ -555,7 +555,7 @@ onMounted(() => {
     <div class="max-w-5xl mx-auto px-6 py-7 pb-28">
       <div v-if="detailLoading && !detail" class="py-16 flex items-center justify-center gap-2 text-sm text-ink-muted">
         <Loader2 class="w-4 h-4 animate-spin text-brand" />
-        正在加载影片档案、评分透视与热门短评...
+        加载中...
       </div>
 
       <!-- Tab 1: 概览 -->
@@ -598,7 +598,7 @@ onMounted(() => {
       <div v-else-if="activeTab === 'episodes'" class="space-y-6">
         <div v-if="linesLoading" class="py-14 flex flex-col items-center justify-center gap-2.5 text-ink-muted">
           <Loader2 class="w-6 h-6 animate-spin text-brand" />
-          <p class="text-xs">正在并发聚合全网高速采集站与在线影视规则源...</p>
+          <p class="text-xs">加载线路中...</p>
         </div>
 
         <div v-else-if="lines.length === 0" class="py-16 text-center space-y-3">
@@ -608,13 +608,13 @@ onMounted(() => {
               class="px-4 py-2 rounded-full bg-brand text-white text-xs font-medium"
               @click="refreshLines"
             >
-              重新搜索匹配
+              重新搜索
             </button>
             <button
               class="px-4 py-2 rounded-full bg-surface-panel border border-surface-border text-xs text-ink"
               @click="router.push({ path: '/search', query: { q: detail?.title || target.title } })"
             >
-              去全网聚合搜索手动挑源
+              去搜索页
             </button>
           </div>
         </div>
@@ -624,12 +624,8 @@ onMounted(() => {
           <div class="space-y-2.5">
             <div class="flex items-center justify-between">
               <h2 class="text-sm font-semibold text-ink">
-                可用播放线路（{{ lines.length }}）
-                <span v-if="webLinesLoading" class="ml-2 text-xs font-normal text-brand">
-                  后台正在追加网页高清源...
-                </span>
+                播放线路（{{ lines.length }}）
               </h2>
-              <span class="text-xs text-ink-muted">点击下方任意分集直接开播</span>
             </div>
             <div class="flex flex-wrap gap-2">
               <button
@@ -669,10 +665,7 @@ onMounted(() => {
           <!-- 选集网格 -->
           <div v-if="activeLine" class="space-y-3">
             <div class="flex items-center justify-between text-xs text-ink-muted">
-              <span>当前线路共 {{ activeLine.episodes.length }} 集</span>
-              <span v-if="activeLine.needsSniff" class="text-brand">
-                网页流智能嗅探线路（点击后自动捕获高清直链）
-              </span>
+              <span>共 {{ activeLine.episodes.length }} 集</span>
             </div>
             <div class="grid grid-cols-3 sm:grid-cols-5 md:grid-cols-7 lg:grid-cols-8 gap-2.5">
               <button

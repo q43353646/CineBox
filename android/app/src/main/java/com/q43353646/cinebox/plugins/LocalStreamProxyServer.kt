@@ -4,6 +4,7 @@ import okhttp3.Request
 import java.io.BufferedInputStream
 import java.io.BufferedReader
 import java.io.ByteArrayOutputStream
+import java.io.File
 import java.io.InputStreamReader
 import java.io.OutputStream
 import java.net.Inet4Address
@@ -15,7 +16,10 @@ import java.net.SocketTimeoutException
 import java.net.URI
 import java.net.URLDecoder
 import java.net.URLEncoder
+import java.security.MessageDigest
 import java.util.LinkedHashMap
+import java.util.Locale
+import java.util.concurrent.Callable
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
@@ -50,13 +54,28 @@ data class StreamProbeOutcome(
     val ok: Boolean,
     val ttfbMs: Int,
     val kbps: Double,
-    val sampleHost: String
+    val sampleHost: String,
+    val videoHeight: Int = 0
 )
 
 private data class FilteredM3u8Result(
     val content: String,
     val stats: AdFilterStats,
-    val segmentUrls: List<String>
+    val segmentUrls: List<String>,
+    val keyUrls: List<String> = emptyList()
+)
+
+private data class DlnaShortSession(
+    val token: String,
+    val rawUrl: String,
+    val referer: String,
+    val adFilter: Boolean,
+    val isHls: Boolean,
+    val playlistBytes: ByteArray?,
+    val segmentUrls: List<String>,
+    val keyUrls: List<String>,
+    val contentType: String,
+    val contentLength: Long
 )
 
 private data class CachedTsSegment(
@@ -71,6 +90,13 @@ private data class CachedRangeChunk(
     val totalLength: Long,
     val contentType: String,
     val data: ByteArray
+)
+
+private data class DiskRingSegmentEntry(
+    val file: File,
+    val sizeBytes: Long,
+    val contentType: String,
+    val code: Int
 )
 
 private class InflightSegmentSlot {
@@ -109,14 +135,29 @@ object LocalStreamProxyServer {
         "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
 
     private const val MAX_CACHE_BYTES = 48L * 1024L * 1024L
+    private const val DEFAULT_DISK_CACHE_BYTES = 80L * 1024L * 1024L
     private const val MAX_SINGLE_SEGMENT_BYTES = 16L * 1024L * 1024L
     private const val PREFETCH_AHEAD = 6
+    private const val CELLULAR_PREFETCH_AHEAD = 3
+    private const val CELLULAR_MAX_CONCURRENCY = 2
+    private const val PAUSE_STEAL_MAX_AHEAD = 24
+    private const val PAUSE_STEAL_CONCURRENCY = 2
+    private const val MAX_HOST_TOTAL_CONCURRENCY = 4
+    private const val LARGE_TS_RANGE_MIN_BYTES = 2L * 1024L * 1024L
     private const val DEFAULT_MAX_CONCURRENCY = 4
     private const val THROTTLE_COOLDOWN_MS = 120_000L
 
     private const val MP4_CHUNK_BYTES = 1024L * 1024L
     private const val MP4_CACHE_MAX_BYTES = 16L * 1024L * 1024L
     private const val PROBE_MAX_BYTES = 256 * 1024
+    private const val LAN_DLNA_PREFETCH_AHEAD = 3
+    private const val LAN_DLNA_MAX_CONCURRENCY = 2
+    private const val DLNA_CONTENT_FEATURES = "DLNA.ORG_OP=01;DLNA.ORG_CI=0;DLNA.ORG_FLAGS=01700000000000000000000000000000"
+
+    private val dlnaSessions = object : LinkedHashMap<String, DlnaShortSession>(8, 0.75f, true) {}
+    private val dlnaSessionLock = Any()
+    private val dlnaTokenSeq = AtomicLong(1L)
+    private val dlnaPathRegex = Regex("""^/dlna/([a-zA-Z0-9_-]+)/([a-zA-Z0-9_.-]+)$""")
 
     private val executor = Executors.newCachedThreadPool()
     private val prefetchPool = Executors.newFixedThreadPool(DEFAULT_MAX_CONCURRENCY)
@@ -126,10 +167,32 @@ object LocalStreamProxyServer {
     private val rangeHeaderRegex = Regex("""^bytes=(\d+)-(\d*)$""", RegexOption.IGNORE_CASE)
     private val contentRangeRegex = Regex("""^bytes\s+(\d+)-(\d+)/(\d+|\*)$""", RegexOption.IGNORE_CASE)
 
-    // LRU 内存缓存与预取状态（全部 API 23 安全）
+    // LRU 内存缓存 + 自洁磁盘环形缓存（默认 80 MB）与蜂窝流量/暂停偷缓冲护栏
     private val cacheLock = Any()
     private val tsCache = object : LinkedHashMap<String, CachedTsSegment>(48, 0.75f, true) {}
     private var cacheTotalBytes = 0L
+    private val diskLock = Any()
+    private val diskRingCache = object : LinkedHashMap<String, DiskRingSegmentEntry>(64, 0.75f, true) {}
+    private var diskCacheBytes = 0L
+    @Volatile
+    private var diskCacheDir: File? = null
+    @Volatile
+    private var maxDiskCacheBytes: Long = DEFAULT_DISK_CACHE_BYTES
+    @Volatile
+    private var isMeteredCellular: Boolean = false
+    @Volatile
+    private var pauseStealEnabled: Boolean = false
+    @Volatile
+    private var lastAccessedSegmentIdx: Int = 0
+    @Volatile
+    private var lastActiveReferer: String = ""
+    private val pauseStealErrorStreak = AtomicInteger(0)
+    private val pauseStealFetchedCount = AtomicInteger(0)
+    private val pauseStealPool = Executors.newFixedThreadPool(PAUSE_STEAL_CONCURRENCY)
+    private val rangePartPool = Executors.newCachedThreadPool()
+    private val hostRangeSupport = ConcurrentHashMap<String, Boolean>()
+    private val hostLargeTsObserved = ConcurrentHashMap.newKeySet<String>()
+    private val hostActiveConns = ConcurrentHashMap<String, AtomicInteger>()
     private val inflightSlots = ConcurrentHashMap<String, InflightSegmentSlot>()
 
     // MP4 1MB Range 分片预取 LRU
@@ -301,28 +364,345 @@ object LocalStreamProxyServer {
     }
 
     /**
-     * 构造供同局域网电视拉流的代理地址（自动区分 HLS 索引去广告预取与 MP4 直连 Range 中转）。
+     * 构造供同局域网电视拉流的短路径伪静态代理地址（根治国产电视不认超长 ?url= 串导致的数分钟加载）：
+     * - HLS：预展开双层 Master m3u8 并去广告，切片全部重写为 /dlna/<token>/s0000.ts，同步预热前 3 片进缓存；
+     * - MP4：探测真实 Content-Length 并映射为 /dlna/<token>/video.mp4。
      */
     fun buildLanProxyUrl(rawUrl: String, adFilter: Boolean, referer: String): String? {
         val base = startLanServer() ?: return null
-        val encUrl = URLEncoder.encode(rawUrl, "UTF-8")
-        val refPart = if (referer.isNotBlank()) "&referer=${URLEncoder.encode(referer, "UTF-8")}" else ""
         val isHls = rawUrl.contains(".m3u8", ignoreCase = true) || rawUrl.contains("m3u8", ignoreCase = true)
-        return if (isHls) {
-            "$base/proxy/index.m3u8?url=$encUrl&adFilter=${if (adFilter) "1" else "0"}$refPart"
-        } else {
-            "$base/proxy/media?url=$encUrl$refPart"
+        val token = "c${dlnaTokenSeq.getAndIncrement()}_${(System.currentTimeMillis() and 0xFFFF).toString(16)}"
+
+        if (isHls) {
+            val prepared = prepareShortDlnaHlsSession(token, rawUrl, adFilter, referer, base)
+            if (prepared != null) {
+                putDlnaSession(prepared)
+                warmUpDlnaFirstSegments(prepared)
+                return "$base/dlna/$token/playlist.m3u8"
+            }
+            // 预展开失败时仍回退标准路由兜底
+            val encUrl = URLEncoder.encode(rawUrl, "UTF-8")
+            val refPart = if (referer.isNotBlank()) "&referer=${URLEncoder.encode(referer, "UTF-8")}" else ""
+            return "$base/proxy/index.m3u8?url=$encUrl&adFilter=${if (adFilter) "1" else "0"}$refPart"
+        }
+
+        // MP4 / 直链流：快速探测长度并映射为干净短路径 /dlna/<token>/video.mp4
+        var probedLen = -1L
+        var probedCt = "video/mp4"
+        try {
+            val probeClient = SharedOkHttp.client.newBuilder()
+                .callTimeout(2500L, TimeUnit.MILLISECONDS)
+                .connectTimeout(2000L, TimeUnit.MILLISECONDS)
+                .build()
+            val req = Request.Builder()
+                .url(rawUrl)
+                .head()
+                .header("User-Agent", DEFAULT_UA)
+                .apply { if (referer.isNotBlank()) header("Referer", referer) }
+                .build()
+            probeClient.newCall(req).execute().use { resp ->
+                if (resp.isSuccessful) {
+                    probedLen = resp.header("Content-Length")?.toLongOrNull() ?: -1L
+                    probedCt = resp.header("Content-Type")?.takeIf { it.isNotBlank() } ?: "video/mp4"
+                }
+            }
+        } catch (_: Throwable) {
+            // ignore optional HEAD probe timeout
+        }
+
+        val mp4Session = DlnaShortSession(
+            token = token,
+            rawUrl = rawUrl,
+            referer = referer,
+            adFilter = false,
+            isHls = false,
+            playlistBytes = null,
+            segmentUrls = emptyList(),
+            keyUrls = emptyList(),
+            contentType = probedCt,
+            contentLength = probedLen
+        )
+        putDlnaSession(mp4Session)
+        // 提前预热首块 1MB 帮助电视瞬时解析 moov/起播
+        scheduleMp4ChunkPrefetch(rawUrl, referer, 0L, probedLen)
+        return "$base/dlna/$token/video.mp4"
+    }
+
+    private fun putDlnaSession(session: DlnaShortSession) {
+        synchronized(dlnaSessionLock) {
+            dlnaSessions[session.token] = session
+            while (dlnaSessions.size > 6) {
+                val oldestKey = dlnaSessions.entries.firstOrNull()?.key ?: break
+                dlnaSessions.remove(oldestKey)
+            }
+        }
+    }
+
+    private fun getDlnaSession(token: String): DlnaShortSession? = synchronized(dlnaSessionLock) {
+        dlnaSessions[token]
+    }
+
+    private fun prepareShortDlnaHlsSession(
+        token: String,
+        rawUrl: String,
+        adFilter: Boolean,
+        referer: String,
+        lanBase: String
+    ): DlnaShortSession? {
+        return try {
+            val client = SharedOkHttp.client.newBuilder()
+                .callTimeout(8000L, TimeUnit.MILLISECONDS)
+                .build()
+            var currentUrl = rawUrl
+            var finalText = ""
+            var finalUrl = rawUrl
+
+            // 最多展开两层 Master Playlist，直接给电视最终媒体分片列表，减少二次跳转等待
+            for (depth in 0 until 3) {
+                val req = Request.Builder()
+                    .url(currentUrl)
+                    .header("User-Agent", DEFAULT_UA)
+                    .apply { if (referer.isNotBlank()) header("Referer", referer) }
+                    .build()
+                client.newCall(req).execute().use { resp ->
+                    val text = resp.body?.string().orEmpty()
+                    if (!resp.isSuccessful || !text.contains("#EXTM3U", ignoreCase = true)) {
+                        return null
+                    }
+                    finalUrl = resp.request.url.toString()
+                    val lines = text.replace("\r\n", "\n").split("\n").map { it.trim() }.filter { it.isNotEmpty() }
+                    val isMaster = lines.any { it.startsWith("#EXT-X-STREAM-INF") }
+                    if (isMaster && depth < 2) {
+                        val sub = lines.firstOrNull { !it.startsWith("#") } ?: return null
+                        currentUrl = try { URI(finalUrl).resolve(sub).toString() } catch (_: Exception) { sub }
+                    } else {
+                        finalText = text
+                        return@use
+                    }
+                }
+                if (finalText.isNotEmpty()) break
+            }
+            if (finalText.isEmpty()) return null
+
+            val segList = mutableListOf<String>()
+            val keyList = mutableListOf<String>()
+            val res = filterM3u8(
+                content = finalText,
+                baseUrl = finalUrl,
+                adFilter = adFilter,
+                referer = referer,
+                publicBaseUrl = lanBase,
+                shortUrlBuilder = { absUrl, kind ->
+                    when (kind) {
+                        "ts" -> {
+                            val idx = segList.size
+                            segList.add(absUrl)
+                            String.format(java.util.Locale.US, "%s/dlna/%s/s%04d.ts", lanBase, token, idx)
+                        }
+                        "key" -> {
+                            val idx = keyList.size
+                            keyList.add(absUrl)
+                            String.format(java.util.Locale.US, "%s/dlna/%s/k%03d.key", lanBase, token, idx)
+                        }
+                        else -> absUrl
+                    }
+                }
+            )
+            adStatsMap[rawUrl] = res.stats
+            if (res.segmentUrls.isNotEmpty()) {
+                registerPlaylist(res.segmentUrls)
+            }
+            val bytes = res.content.toByteArray(Charsets.UTF_8)
+            DlnaShortSession(
+                token = token,
+                rawUrl = rawUrl,
+                referer = referer,
+                adFilter = adFilter,
+                isHls = true,
+                playlistBytes = bytes,
+                segmentUrls = segList,
+                keyUrls = keyList,
+                contentType = "application/vnd.apple.mpegurl; charset=utf-8",
+                contentLength = bytes.size.toLong()
+            )
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    private fun warmUpDlnaFirstSegments(session: DlnaShortSession) {
+        if (session.segmentUrls.isEmpty()) return
+        val mySession = playlistSessionId.get()
+        val warmCount = min(3, session.segmentUrls.size)
+        for (i in 0 until warmCount) {
+            val segUrl = session.segmentUrls[i]
+            if (getCachedSegment(segUrl) != null || inflightSlots.containsKey(segUrl)) continue
+            val slot = InflightSegmentSlot()
+            if (inflightSlots.putIfAbsent(segUrl, slot) != null) continue
+            activePrefetchCount.incrementAndGet()
+            prefetchPool.execute {
+                try {
+                    if (mySession != playlistSessionId.get()) {
+                        slot.fail(RuntimeException("Cancelled stale warm-up"))
+                        return@execute
+                    }
+                    val seg = fetchSegmentWithRetry(segUrl, session.referer)
+                    if (mySession == playlistSessionId.get()) {
+                        putCachedSegment(segUrl, seg)
+                    }
+                    slot.complete(seg)
+                } catch (e: Throwable) {
+                    slot.fail(e)
+                } finally {
+                    inflightSlots.remove(segUrl, slot)
+                    activePrefetchCount.decrementAndGet()
+                }
+            }
+        }
+    }
+
+    fun configureDiskCache(baseCacheDir: File?, maxBytes: Long = DEFAULT_DISK_CACHE_BYTES) {
+        clearDiskRingFiles()
+        if (baseCacheDir == null || maxBytes <= 0L) {
+            diskCacheDir = null
+            maxDiskCacheBytes = 0L
+            return
+        }
+        val dir = File(baseCacheDir, "stream_ring")
+        if (!dir.exists()) dir.mkdirs()
+        // 冷启动清扫历史强杀/异常退出残留分片
+        dir.listFiles()?.forEach { f ->
+            if (f.isFile && f.name.endsWith(".seg")) {
+                try { f.delete() } catch (_: Exception) {}
+            }
+        }
+        diskCacheDir = dir
+        maxDiskCacheBytes = maxBytes
+    }
+
+    fun setMeteredNetwork(metered: Boolean) {
+        isMeteredCellular = metered
+        if (metered) {
+            pauseStealEnabled = false
+        }
+    }
+
+    fun setPausedStealMode(paused: Boolean) {
+        if (!paused || isMeteredCellular) {
+            pauseStealEnabled = false
+            return
+        }
+        if (activePlaylistSegments.isEmpty()) return
+        pauseStealEnabled = true
+        pauseStealErrorStreak.set(0)
+        pauseStealFetchedCount.set(0)
+        schedulePauseStealBurst()
+    }
+
+    private fun clearDiskRingFiles() {
+        synchronized(diskLock) {
+            for (entry in diskRingCache.values) {
+                try { entry.file.delete() } catch (_: Exception) {}
+            }
+            diskRingCache.clear()
+            diskCacheBytes = 0L
+        }
+        diskCacheDir?.listFiles()?.forEach { f ->
+            if (f.isFile && f.name.endsWith(".seg")) {
+                try { f.delete() } catch (_: Exception) {}
+            }
+        }
+    }
+
+    private fun sha1Hex(text: String): String {
+        val md = MessageDigest.getInstance("SHA-1")
+        val digest = md.digest(text.toByteArray(Charsets.UTF_8))
+        val sb = StringBuilder(digest.size * 2)
+        for (b in digest) sb.append(String.format(Locale.US, "%02x", b))
+        return sb.toString()
+    }
+
+    private fun tryAcquireHostSlots(host: String, count: Int): Boolean {
+        if (host.isEmpty()) return true
+        val counter = hostActiveConns.getOrPut(host) { AtomicInteger(0) }
+        while (true) {
+            val cur = counter.get()
+            if (cur + count > MAX_HOST_TOTAL_CONCURRENCY) return false
+            if (counter.compareAndSet(cur, cur + count)) return true
+        }
+    }
+
+    private fun releaseHostSlots(host: String, count: Int) {
+        if (host.isEmpty()) return
+        val counter = hostActiveConns[host] ?: return
+        counter.addAndGet(-count)
+        if (counter.get() < 0) counter.set(0)
+    }
+
+    private fun schedulePauseStealBurst() {
+        val mySession = playlistSessionId.get()
+        val segs = activePlaylistSegments
+        val referer = lastActiveReferer
+        if (segs.isEmpty()) return
+        val startIdx = lastAccessedSegmentIdx.coerceAtLeast(0)
+        val endIdx = min(segs.lastIndex, startIdx + PAUSE_STEAL_MAX_AHEAD)
+
+        for (worker in 0 until PAUSE_STEAL_CONCURRENCY) {
+            pauseStealPool.execute {
+                for (i in (startIdx + 1 + worker)..endIdx step PAUSE_STEAL_CONCURRENCY) {
+                    if (!pauseStealEnabled || isMeteredCellular) return@execute
+                    if (mySession != playlistSessionId.get()) return@execute
+                    if (pauseStealErrorStreak.get() >= 3) {
+                        pauseStealEnabled = false
+                        return@execute
+                    }
+                    if (pauseStealFetchedCount.get() >= PAUSE_STEAL_MAX_AHEAD) {
+                        pauseStealEnabled = false
+                        return@execute
+                    }
+                    val diskLimit = maxDiskCacheBytes
+                    if (diskLimit > 0L && diskCacheBytes >= (diskLimit * 92L) / 100L) {
+                        pauseStealEnabled = false
+                        return@execute
+                    }
+                    val segUrl = segs.getOrNull(i) ?: break
+                    if (getCachedSegment(segUrl) != null) continue
+                    val slot = InflightSegmentSlot()
+                    if (inflightSlots.putIfAbsent(segUrl, slot) != null) continue
+                    try {
+                        val seg = fetchSegmentWithRetry(segUrl, referer)
+                        if (mySession == playlistSessionId.get()) {
+                            putCachedSegment(segUrl, seg)
+                            pauseStealErrorStreak.set(0)
+                            pauseStealFetchedCount.incrementAndGet()
+                        }
+                        slot.complete(seg)
+                    } catch (e: Throwable) {
+                        slot.fail(e)
+                        if (pauseStealErrorStreak.incrementAndGet() >= 3) {
+                            pauseStealEnabled = false
+                        }
+                    } finally {
+                        inflightSlots.remove(segUrl, slot)
+                    }
+                }
+            }
         }
     }
 
     fun clearPrefetchCache() {
         playlistSessionId.incrementAndGet()
+        pauseStealEnabled = false
+        pauseStealErrorStreak.set(0)
+        pauseStealFetchedCount.set(0)
         activePlaylistSegments = emptyList()
         urlToSegmentIndex.clear()
+        lastAccessedSegmentIdx = 0
         synchronized(cacheLock) {
             tsCache.clear()
             cacheTotalBytes = 0L
         }
+        clearDiskRingFiles()
         synchronized(mp4CacheLock) {
             mp4ChunkCache.clear()
             mp4CacheBytes = 0L
@@ -397,18 +777,65 @@ object LocalStreamProxyServer {
             return
         }
         playlistSessionId.incrementAndGet()
+        pauseStealEnabled = false
+        pauseStealErrorStreak.set(0)
+        pauseStealFetchedCount.set(0)
+        clearDiskRingFiles()
         activePlaylistSegments = segmentUrls
         urlToSegmentIndex.clear()
+        lastAccessedSegmentIdx = 0
         segmentUrls.forEachIndexed { idx, u -> urlToSegmentIndex[u] = idx }
     }
 
-    private fun getCachedSegment(url: String): CachedTsSegment? = synchronized(cacheLock) {
-        tsCache[url]
+    private fun getCachedSegment(url: String): CachedTsSegment? {
+        synchronized(cacheLock) {
+            tsCache[url]?.let { return it }
+        }
+        val diskHit = synchronized(diskLock) { diskRingCache[url] }
+        if (diskHit != null && diskHit.file.exists()) {
+            try {
+                val bytes = diskHit.file.readBytes()
+                if (bytes.isNotEmpty()) {
+                    return CachedTsSegment(bytes, diskHit.contentType, diskHit.code)
+                }
+            } catch (_: Exception) {
+                // ignore corrupt disk entry
+            }
+        }
+        return null
+    }
+
+    private fun putDiskRingSegment(url: String, seg: CachedTsSegment) {
+        val dir = diskCacheDir ?: return
+        val maxBytes = maxDiskCacheBytes
+        if (maxBytes <= 0L || seg.code != 200 || seg.data.isEmpty() || seg.data.size > MAX_SINGLE_SEGMENT_BYTES) return
+        val file = File(dir, "${sha1Hex(url)}.seg")
+        try {
+            file.writeBytes(seg.data)
+            synchronized(diskLock) {
+                diskRingCache.remove(url)?.let { old ->
+                    diskCacheBytes -= old.sizeBytes
+                    if (old.file != file) old.file.delete()
+                }
+                diskRingCache[url] = DiskRingSegmentEntry(file, seg.data.size.toLong(), seg.contentType, seg.code)
+                diskCacheBytes += seg.data.size.toLong()
+                val it = diskRingCache.entries.iterator()
+                while (diskCacheBytes > maxBytes && diskRingCache.size > 1 && it.hasNext()) {
+                    val oldest = it.next().value
+                    diskCacheBytes -= oldest.sizeBytes
+                    try { oldest.file.delete() } catch (_: Exception) {}
+                    it.remove()
+                }
+            }
+        } catch (_: Exception) {
+            // ignore disk I/O error
+        }
     }
 
     private fun putCachedSegment(url: String, seg: CachedTsSegment) {
         val sz = seg.data.size.toLong()
         if (sz <= 0L || sz > MAX_SINGLE_SEGMENT_BYTES) return
+        putDiskRingSegment(url, seg)
         synchronized(cacheLock) {
             tsCache.remove(url)?.let { old -> cacheTotalBytes -= old.data.size.toLong() }
             tsCache[url] = seg
@@ -422,7 +849,112 @@ object LocalStreamProxyServer {
         }
     }
 
+    private fun tryFetchLargeSegmentRanged(targetUrl: String, referer: String): CachedTsSegment? {
+        val host = extractHost(targetUrl)
+        if (host.isEmpty()) return null
+        if (hostRangeSupport[host] == false) return null
+        if (host !in hostLargeTsObserved) return null
+        if (effectiveConcurrencyFor(targetUrl) <= 1) return null
+
+        val headReq = Request.Builder()
+            .url(targetUrl)
+            .header("User-Agent", DEFAULT_UA)
+            .header("Accept", "*/*")
+            .apply { if (referer.isNotBlank()) header("Referer", referer) }
+            .head()
+            .build()
+        var totalLength = 0L
+        var contentType = "video/mp2t"
+        try {
+            SharedOkHttp.client.newCall(headReq).execute().use { resp ->
+                if (!resp.isSuccessful) return null
+                val acceptRanges = resp.header("Accept-Ranges").orEmpty().lowercase(Locale.US)
+                if (acceptRanges == "none") {
+                    hostRangeSupport[host] = false
+                    return null
+                }
+                totalLength = resp.header("Content-Length")?.toLongOrNull() ?: 0L
+                contentType = resp.header("Content-Type") ?: "video/mp2t"
+            }
+        } catch (_: Throwable) {
+            return null
+        }
+
+        if (totalLength < LARGE_TS_RANGE_MIN_BYTES || totalLength > MAX_SINGLE_SEGMENT_BYTES) return null
+        val parts = if (totalLength >= 4L * 1024L * 1024L) 3 else 2
+        if (!tryAcquireHostSlots(host, parts)) return null
+
+        val t0 = System.nanoTime()
+        return try {
+            val partSize = (totalLength + parts - 1L) / parts
+            val ranges = (0 until parts).mapNotNull { i ->
+                val s = i * partSize
+                val e = min(totalLength - 1L, (i + 1) * partSize - 1L)
+                if (s <= e) s to e else null
+            }
+            if (ranges.size < 2) return null
+
+            fun fetchPart(range: Pair<Long, Long>): Pair<Int, ByteArray?> {
+                val req = Request.Builder()
+                    .url(targetUrl)
+                    .header("User-Agent", DEFAULT_UA)
+                    .header("Accept", "*/*")
+                    .header("Range", "bytes=${range.first}-${range.second}")
+                    .apply { if (referer.isNotBlank()) header("Referer", referer) }
+                    .get()
+                    .build()
+                SharedOkHttp.client.newCall(req).execute().use { resp ->
+                    val code = resp.code
+                    if (code == 429 || code == 503) {
+                        recordHostOutcome(targetUrl, ok = false, httpCode = code)
+                        hostRangeSupport[host] = false
+                        return code to null
+                    }
+                    val bytes = resp.body?.bytes()
+                    return code to bytes
+                }
+            }
+
+            // 先验首块 206，若上游无视 Range 返回 200 立即标记不支持并直接复用整片数据
+            val (firstCode, firstBytes) = fetchPart(ranges[0])
+            if (firstCode != 206) {
+                hostRangeSupport[host] = false
+                if (firstCode == 200 && firstBytes != null && firstBytes.size >= totalLength) {
+                    val elapsedMs = ((System.nanoTime() - t0) / 1_000_000L).coerceAtLeast(1L)
+                    recordThroughput(targetUrl, firstBytes.size.toLong(), elapsedMs)
+                    return CachedTsSegment(firstBytes, contentType, 200)
+                }
+                return null
+            }
+            if (firstBytes == null) return null
+            hostRangeSupport[host] = true
+
+            val futures = ranges.drop(1).map { r ->
+                rangePartPool.submit(Callable { fetchPart(r) })
+            }
+            val out = ByteArrayOutputStream(totalLength.toInt())
+            out.write(firstBytes)
+            for (f in futures) {
+                val (c, b) = f.get(16, TimeUnit.SECONDS)
+                if (c != 206 || b == null) return null
+                out.write(b)
+            }
+            val merged = out.toByteArray()
+            if (merged.size < totalLength) return null
+            val elapsedMs = ((System.nanoTime() - t0) / 1_000_000L).coerceAtLeast(1L)
+            recordHostOutcome(targetUrl, ok = true, httpCode = 200)
+            recordThroughput(targetUrl, merged.size.toLong(), elapsedMs)
+            CachedTsSegment(merged, contentType, 200)
+        } catch (_: Throwable) {
+            null
+        } finally {
+            releaseHostSlots(host, parts)
+        }
+    }
+
     private fun fetchSegmentWithRetry(targetUrl: String, referer: String): CachedTsSegment {
+        tryFetchLargeSegmentRanged(targetUrl, referer)?.let { return it }
+        val host = extractHost(targetUrl)
         var lastError: Throwable? = null
         for (attempt in 0 until 3) {
             try {
@@ -451,12 +983,16 @@ object LocalStreamProxyServer {
                     val bytes = resp.body?.bytes() ?: ByteArray(0)
                     val elapsedMs = ((System.nanoTime() - startAt) / 1_000_000L).coerceAtLeast(1L)
                     val contentType = resp.header("Content-Type") ?: "video/mp2t"
+                    if (bytes.size >= LARGE_TS_RANGE_MIN_BYTES && host.isNotEmpty()) {
+                        hostLargeTsObserved.add(host)
+                    }
                     recordHostOutcome(targetUrl, ok = true, httpCode = code)
                     recordThroughput(targetUrl, bytes.size.toLong(), elapsedMs)
                     return CachedTsSegment(bytes, contentType, code)
                 }
             } catch (e: Throwable) {
                 lastError = e
+                if (host.isNotEmpty()) SharedDohEdgeDns.instance.reportFailure(host)
                 recordHostOutcome(targetUrl, ok = false)
                 if (attempt < 2) {
                     try {
@@ -502,13 +1038,26 @@ object LocalStreamProxyServer {
         }
     }
 
-    private fun schedulePrefetchAfter(currentUrl: String, referer: String) {
+    private fun schedulePrefetchAfter(currentUrl: String, referer: String, isLanDlna: Boolean = false) {
         val idx = urlToSegmentIndex[currentUrl] ?: return
+        lastAccessedSegmentIdx = idx
+        lastActiveReferer = referer
         val segments = activePlaylistSegments
         if (segments.isEmpty()) return
 
-        val limit = effectiveConcurrencyFor(currentUrl)
-        val ahead = if (limit <= 1) 2 else PREFETCH_AHEAD
+        val baseLimit = effectiveConcurrencyFor(currentUrl)
+        // 局域网 DLNA 投屏或 4G/5G 蜂窝流量下收敛为 2 路后 3 片
+        val limit = when {
+            isLanDlna -> min(baseLimit, LAN_DLNA_MAX_CONCURRENCY)
+            isMeteredCellular -> min(baseLimit, CELLULAR_MAX_CONCURRENCY)
+            else -> baseLimit
+        }
+        val ahead = when {
+            limit <= 1 -> 2
+            isLanDlna -> LAN_DLNA_PREFETCH_AHEAD
+            isMeteredCellular -> CELLULAR_PREFETCH_AHEAD
+            else -> PREFETCH_AHEAD
+        }
         val mySession = playlistSessionId.get()
 
         for (step in 1..ahead) {
@@ -596,6 +1145,29 @@ object LocalStreamProxyServer {
 
                 val qIdx = rawTarget.indexOf('?')
                 val path = if (qIdx >= 0) rawTarget.substring(0, qIdx) else rawTarget
+
+                // 短路径伪静态 DLNA 路由：/dlna/<token>/playlist.m3u8 | s0000.ts | k000.key | video.mp4
+                val dlnaMatch = dlnaPathRegex.matchEntire(path)
+                if (dlnaMatch != null) {
+                    val token = dlnaMatch.groupValues[1]
+                    val fileName = dlnaMatch.groupValues[2]
+                    val session = getDlnaSession(token)
+                    if (session == null) {
+                        writeText(output, 404, "Not Found", "DLNA session expired", keepAlive = false)
+                        break
+                    }
+                    val okKeep = try {
+                        handleDlnaShortRequest(output, method, session, fileName, reqHeaders["range"], wantKeepAlive)
+                    } catch (_: java.io.IOException) {
+                        false
+                    } catch (e: Exception) {
+                        writeText(output, 502, "Bad Gateway", "DLNA proxy error: ${e.message}", keepAlive = false)
+                        false
+                    }
+                    if (!okKeep || !wantKeepAlive) break
+                    continue
+                }
+
                 val query = parseQuery(if (qIdx >= 0) rawTarget.substring(qIdx + 1) else "")
 
                 val targetUrl = query["url"] ?: ""
@@ -614,7 +1186,7 @@ object LocalStreamProxyServer {
                         "/proxy/media" -> "video/mp4"
                         else -> "application/octet-stream"
                     }
-                    writeHeaders(output, 200, "OK", headCt, -1, keepAlive = false)
+                    writeDlnaHeaders(output, 200, "OK", headCt, -1, acceptRanges = path == "/proxy/media", keepAlive = false)
                     output.flush()
                     break
                 }
@@ -626,11 +1198,11 @@ object LocalStreamProxyServer {
                         "/proxy/image" ->
                             handleBinary(output, targetUrl, referer.ifBlank { "https://movie.douban.com/" }, reqHeaders["range"], wantKeepAlive, measureSpeed = false)
                         "/proxy/media" ->
-                            handleMediaRange(output, targetUrl, referer, reqHeaders["range"], wantKeepAlive, allowChunkCache = isLocalLoopback)
+                            handleMediaRange(output, targetUrl, referer, reqHeaders["range"], wantKeepAlive, allowChunkCache = true)
                         "/proxy/ts" -> {
                             val range = reqHeaders["range"]
                             if (range.isNullOrBlank()) {
-                                handleCachedTs(output, targetUrl, referer, wantKeepAlive)
+                                handleCachedTs(output, targetUrl, referer, wantKeepAlive, isLanDlna = !isLocalLoopback)
                             } else {
                                 handleBinary(output, targetUrl, referer, range, wantKeepAlive, measureSpeed = true)
                             }
@@ -703,25 +1275,117 @@ object LocalStreamProxyServer {
         return keepAlive
     }
 
-    private fun handleCachedTs(output: OutputStream, targetUrl: String, referer: String, keepAlive: Boolean): Boolean {
-        // 1. LRU 内存缓存命中：零延迟直接下发，同时调度后 6 片并发预取
+    private fun handleDlnaShortRequest(
+        output: OutputStream,
+        method: String,
+        session: DlnaShortSession,
+        fileName: String,
+        rangeHeader: String?,
+        wantKeepAlive: Boolean
+    ): Boolean {
+        if (fileName == "playlist.m3u8") {
+            val bytes = session.playlistBytes ?: run {
+                writeText(output, 404, "Not Found", "Playlist unavailable", keepAlive = false)
+                return false
+            }
+            writeDlnaHeaders(
+                output = output,
+                code = 200,
+                reason = "OK",
+                contentType = session.contentType,
+                contentLength = bytes.size.toLong(),
+                acceptRanges = false,
+                keepAlive = wantKeepAlive
+            )
+            if (method != "HEAD") {
+                output.write(bytes)
+            }
+            output.flush()
+            return wantKeepAlive
+        }
+
+        if (fileName == "video.mp4") {
+            if (method == "HEAD") {
+                writeDlnaHeaders(
+                    output = output,
+                    code = 200,
+                    reason = "OK",
+                    contentType = session.contentType,
+                    contentLength = session.contentLength,
+                    acceptRanges = true,
+                    keepAlive = wantKeepAlive && session.contentLength >= 0L
+                )
+                output.flush()
+                return wantKeepAlive && session.contentLength >= 0L
+            }
+            return handleMediaRange(output, session.rawUrl, session.referer, rangeHeader, wantKeepAlive, allowChunkCache = true)
+        }
+
+        if (fileName.startsWith("s") && fileName.endsWith(".ts")) {
+            val idx = fileName.substring(1, fileName.length - 3).toIntOrNull()
+            val segUrl = if (idx != null) session.segmentUrls.getOrNull(idx) else null
+            if (segUrl.isNullOrBlank()) {
+                writeText(output, 404, "Not Found", "Segment not found", keepAlive = false)
+                return false
+            }
+            if (method == "HEAD") {
+                val cached = getCachedSegment(segUrl)
+                val len = cached?.data?.size?.toLong() ?: -1L
+                writeDlnaHeaders(output, 200, "OK", "video/mp2t", len, acceptRanges = false, keepAlive = wantKeepAlive && len >= 0L)
+                output.flush()
+                return wantKeepAlive && len >= 0L
+            }
+            return if (rangeHeader.isNullOrBlank()) {
+                handleCachedTs(output, segUrl, session.referer, wantKeepAlive, isLanDlna = true)
+            } else {
+                handleBinary(output, segUrl, session.referer, rangeHeader, wantKeepAlive, measureSpeed = true)
+            }
+        }
+
+        if (fileName.startsWith("k") && fileName.endsWith(".key")) {
+            val idx = fileName.substring(1, fileName.length - 4).toIntOrNull()
+            val keyUrl = if (idx != null) session.keyUrls.getOrNull(idx) else null
+            if (keyUrl.isNullOrBlank()) {
+                writeText(output, 404, "Not Found", "Key not found", keepAlive = false)
+                return false
+            }
+            if (method == "HEAD") {
+                writeDlnaHeaders(output, 200, "OK", "application/octet-stream", -1L, acceptRanges = false, keepAlive = false)
+                output.flush()
+                return false
+            }
+            return handleBinary(output, keyUrl, session.referer, rangeHeader, wantKeepAlive, measureSpeed = false)
+        }
+
+        writeText(output, 404, "Not Found", "Unknown DLNA asset", keepAlive = false)
+        return false
+    }
+
+    private fun handleCachedTs(
+        output: OutputStream,
+        targetUrl: String,
+        referer: String,
+        keepAlive: Boolean,
+        isLanDlna: Boolean = false
+    ): Boolean {
+        // 1. LRU 内存缓存命中：零延迟直接下发，同时调度后续并发预取
         getCachedSegment(targetUrl)?.let { hit ->
-            schedulePrefetchAfter(targetUrl, referer)
+            schedulePrefetchAfter(targetUrl, referer, isLanDlna)
             return writeCachedTsResponse(output, hit, "HIT", keepAlive)
         }
 
         // 2. 命中后台在途预取：合流等待复用，不重复建连
         inflightSlots[targetUrl]?.let { existing ->
-            schedulePrefetchAfter(targetUrl, referer)
+            schedulePrefetchAfter(targetUrl, referer, isLanDlna)
             val waited = existing.awaitResult()
             if (waited != null) {
                 return writeCachedTsResponse(output, waited, "HIT", keepAlive)
             }
         }
 
-        // 3. Cache-MISS 流式直通：先立刻拉起后续 6 片后台预取，同时边读边写给 ExoPlayer（零首包阻塞）
+        // 3. Cache-MISS 流式直通：先立刻拉起后续预取，同时边读边写（零首包阻塞）
         val mySession = playlistSessionId.get()
-        schedulePrefetchAfter(targetUrl, referer)
+        schedulePrefetchAfter(targetUrl, referer, isLanDlna)
 
         var lastError: Throwable? = null
         for (attempt in 0 until 3) {
@@ -1010,6 +1674,8 @@ object LocalStreamProxyServer {
             target
         }
 
+        var masterHeight = 0
+
         fun resolveProbeMediaTarget(url: String, depth: Int = 0): String {
             if (depth > 2) return url
             val looksHls = url.contains(".m3u8", ignoreCase = true) || url.contains("m3u8", ignoreCase = true)
@@ -1023,6 +1689,8 @@ object LocalStreamProxyServer {
                 if (!resp.isSuccessful) return url
                 val text = resp.body?.string().orEmpty()
                 if (!text.contains("#EXTM3U", ignoreCase = true)) return url
+                val mh = VideoResolutionParser.parseHlsMasterResolution(text)
+                if (mh > masterHeight) masterHeight = mh
                 val finalUrl = resp.request.url.toString()
                 val lines = text.replace("\r\n", "\n").split("\n").map { it.trim() }.filter { it.isNotEmpty() }
                 val isMaster = lines.any { it.startsWith("#EXT-X-STREAM-INF") }
@@ -1057,10 +1725,11 @@ object LocalStreamProxyServer {
                     }
                     val ttfbMs = ((System.nanoTime() - t0) / 1_000_000L).toInt().coerceAtLeast(1)
                     if (!resp.isSuccessful) {
-                        return StreamProbeOutcome(false, ttfbMs, 0.0, host)
+                        return StreamProbeOutcome(false, ttfbMs, 0.0, host, masterHeight)
                     }
-                    val body = resp.body ?: return StreamProbeOutcome(false, ttfbMs, 0.0, host)
+                    val body = resp.body ?: return StreamProbeOutcome(false, ttfbMs, 0.0, host, masterHeight)
                     var bytesRead = 0
+                    val sampleBuf = ByteArray(PROBE_MAX_BYTES)
                     val buf = ByteArray(16384)
                     val readStart = System.nanoTime()
                     try {
@@ -1068,6 +1737,7 @@ object LocalStreamProxyServer {
                             while (bytesRead < PROBE_MAX_BYTES) {
                                 val r = stream.read(buf, 0, min(buf.size, PROBE_MAX_BYTES - bytesRead))
                                 if (r <= 0) break
+                                System.arraycopy(buf, 0, sampleBuf, bytesRead, r)
                                 bytesRead += r
                             }
                         }
@@ -1078,17 +1748,22 @@ object LocalStreamProxyServer {
                     }
                     val totalMs = ((System.nanoTime() - readStart) / 1_000_000L).coerceAtLeast(1L)
                     val kbps = (bytesRead / 1024.0) / (totalMs / 1000.0)
+                    val parsedHeight = if (bytesRead >= 16) {
+                        VideoResolutionParser.parseVideoHeightFromBytes(sampleBuf, bytesRead)
+                    } else 0
+                    val finalHeight = if (parsedHeight > 0) parsedHeight else masterHeight
                     return StreamProbeOutcome(
                         ok = bytesRead >= 16_384,
                         ttfbMs = ttfbMs,
                         kbps = if (kbps.isFinite()) kbps else 0.0,
-                        sampleHost = host
+                        sampleHost = host,
+                        videoHeight = finalHeight
                     )
                 }
             }
-            StreamProbeOutcome(false, timeoutMs.toInt(), 0.0, host)
+            StreamProbeOutcome(false, timeoutMs.toInt(), 0.0, host, masterHeight)
         } catch (_: Throwable) {
-            StreamProbeOutcome(false, timeoutMs.toInt(), 0.0, extractHost(rawUrl))
+            StreamProbeOutcome(false, timeoutMs.toInt(), 0.0, extractHost(rawUrl), masterHeight)
         }
     }
 
@@ -1133,7 +1808,8 @@ object LocalStreamProxyServer {
         baseUrl: String,
         adFilter: Boolean,
         referer: String,
-        publicBaseUrl: String
+        publicBaseUrl: String,
+        shortUrlBuilder: ((absUrl: String, kind: String) -> String)? = null
     ): FilteredM3u8Result {
         val lines = content.replace("\r\n", "\n").split("\n")
         val isMaster = lines.any { it.startsWith("#EXT-X-STREAM-INF") }
@@ -1145,6 +1821,9 @@ object LocalStreamProxyServer {
         }
 
         fun wrap(url: String, kind: String): String {
+            if (shortUrlBuilder != null && (kind == "ts" || kind == "key")) {
+                return shortUrlBuilder(url, kind)
+            }
             val encUrl = URLEncoder.encode(url, "UTF-8")
             val refPart = if (referer.isNotBlank()) "&referer=${URLEncoder.encode(referer, "UTF-8")}" else ""
             val route = if (kind == "m3u8") "index.m3u8" else kind
@@ -1312,6 +1991,35 @@ object LocalStreamProxyServer {
             }
         }
         return map
+    }
+
+    private fun writeDlnaHeaders(
+        output: OutputStream,
+        code: Int,
+        reason: String,
+        contentType: String,
+        contentLength: Long,
+        acceptRanges: Boolean,
+        keepAlive: Boolean
+    ) {
+        try {
+            val canKeep = keepAlive && contentLength >= 0L
+            val header = buildString {
+                append("HTTP/1.1 $code $reason\r\n")
+                append("Content-Type: $contentType\r\n")
+                append("Access-Control-Allow-Origin: *\r\n")
+                append("Access-Control-Allow-Methods: GET, HEAD, OPTIONS\r\n")
+                append("Access-Control-Allow-Headers: *\r\n")
+                append("transferMode.dlna.org: Streaming\r\n")
+                append("contentFeatures.dlna.org: $DLNA_CONTENT_FEATURES\r\n")
+                append("Accept-Ranges: ${if (acceptRanges) "bytes" else "none"}\r\n")
+                if (contentLength >= 0L) append("Content-Length: $contentLength\r\n")
+                append("Connection: ${if (canKeep) "keep-alive" else "close"}\r\n\r\n")
+            }
+            output.write(header.toByteArray(Charsets.UTF_8))
+        } catch (_: Exception) {
+            // ignore broken pipe
+        }
     }
 
     private fun writeHeaders(

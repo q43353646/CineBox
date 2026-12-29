@@ -51,7 +51,7 @@ object SharedOkHttp {
             maxRequestsPerHost = 16
         }
         OkHttpClient.Builder()
-            .dns(ipv4FirstDns)
+            .dns(SharedDohEdgeDns.instance)
             .dispatcher(dispatcher)
             .connectionPool(ConnectionPool(24, 5, TimeUnit.MINUTES))
             .retryOnConnectionFailure(true)

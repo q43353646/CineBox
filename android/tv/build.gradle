@@ -1,0 +1,79 @@
+apply plugin: 'com.android.application'
+apply plugin: 'kotlin-android'
+
+def keystoreProps = new Properties()
+def keystorePropsFile = rootProject.file('keystore.properties')
+if (keystorePropsFile.exists()) {
+    keystorePropsFile.withInputStream { keystoreProps.load(it) }
+}
+
+def envKeystorePath = System.getenv('CINEBOX_KEYSTORE_PATH') ?: keystoreProps.getProperty('storeFile', '')
+def envStorePassword = System.getenv('CINEBOX_STORE_PASSWORD') ?: keystoreProps.getProperty('storePassword', '')
+def envKeyAlias = System.getenv('CINEBOX_KEY_ALIAS') ?: keystoreProps.getProperty('keyAlias', '')
+def envKeyPassword = System.getenv('CINEBOX_KEY_PASSWORD') ?: keystoreProps.getProperty('keyPassword', '')
+def hasReleaseKeystore = envKeystorePath && rootProject.file(envKeystorePath).exists()
+
+android {
+    namespace "com.q43353646.cinebox.tv"
+    compileSdk rootProject.ext.compileSdkVersion
+
+    defaultConfig {
+        applicationId "com.q43353646.cinebox.tv"
+        minSdkVersion rootProject.ext.minSdkVersion
+        targetSdkVersion rootProject.ext.targetSdkVersion
+        versionCode 10400
+        versionName "1.4.0"
+    }
+
+    buildFeatures {
+        buildConfig true
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_21
+        targetCompatibility JavaVersion.VERSION_21
+    }
+
+    kotlinOptions {
+        jvmTarget = '21'
+    }
+
+    signingConfigs {
+        if (hasReleaseKeystore) {
+            release {
+                storeFile rootProject.file(envKeystorePath)
+                storePassword envStorePassword
+                keyAlias envKeyAlias
+                keyPassword envKeyPassword
+                v1SigningEnabled true
+                v2SigningEnabled true
+            }
+        }
+    }
+
+    buildTypes {
+        release {
+            minifyEnabled false
+            proguardFiles getDefaultProguardFile('proguard-android.txt'), 'proguard-rules.pro'
+            if (hasReleaseKeystore) {
+                signingConfig signingConfigs.release
+            }
+        }
+    }
+}
+
+dependencies {
+    implementation "androidx.appcompat:appcompat:$androidxAppCompatVersion"
+    implementation "androidx.core:core-ktx:1.15.0"
+
+    // Pure native Media3 ExoPlayer + HLS + OkHttp DataSource (zero WebView/Capacitor)
+    implementation "androidx.media3:media3-exoplayer:1.5.1"
+    implementation "androidx.media3:media3-exoplayer-hls:1.5.1"
+    implementation "androidx.media3:media3-ui:1.5.1"
+    implementation "androidx.media3:media3-datasource-okhttp:1.5.1"
+
+    implementation "com.squareup.okhttp3:okhttp:4.12.0"
+
+    testImplementation "junit:junit:$junitVersion"
+    testImplementation "org.json:json:20240303"
+}

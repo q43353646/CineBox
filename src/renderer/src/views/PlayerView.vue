@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
+import { exitMediaView } from '../router'
 import Artplayer from 'artplayer'
 import artplayerPluginDanmuku, {
   type Danmu,
@@ -25,7 +26,6 @@ import {
   RefreshCw,
   Search,
   Send,
-  ShieldCheck,
   Sparkles,
   Zap
 } from 'lucide-vue-next'
@@ -54,6 +54,13 @@ import {
   sharedLineHealth,
   type StallTriggerReason
 } from '@shared/lineHealth'
+import {
+  buildCleanLineNames,
+  formatLatencyLabel,
+  formatQualityRowLabel,
+  isLongEpisodeTitleList
+} from '@shared/lineDisplay'
+import { heightToResolutionLabel, resolveLineQualityText } from '@shared/videoResolution'
 
 const router = useRouter()
 const appStore = useAppStore()
@@ -61,6 +68,9 @@ const playerStore = usePlayerStore()
 
 const playerContainer = ref<HTMLDivElement | null>(null)
 const rightTab = ref<'episodes' | 'danmaku' | 'info'>('episodes')
+const episodeSubTab = ref<'episodes' | 'lines'>('episodes')
+const episodesDescending = ref(false)
+const episodeGroupIdx = ref(0)
 
 // 线路与选集状态
 const resolvingLines = ref(false)
@@ -146,16 +156,50 @@ const currentEpisode = computed(() => episodes.value[activeEpIdx.value] || null)
 const orderedDisplayLines = computed(() =>
   orderLinesForDisplay(lines.value, currentEpisode.value, episodes.value.length)
 )
+const cleanLineNames = computed(() => buildCleanLineNames(lines.value))
+function getCleanLineName(idx: number): string {
+  return cleanLineNames.value[idx] || lines.value[idx]?.sourceName || ''
+}
+const currentCleanLineName = computed(() => getCleanLineName(activeLineIdx.value))
+const currentQualitySummary = computed(() => {
+  const cur = currentLine.value
+  if (!cur) return '高清'
+  if (cur.detectedHeight && cur.detectedHeight > 0) {
+    return heightToResolutionLabel(cur.detectedHeight) || '高清'
+  }
+  return detectedResolution.value && detectedResolution.value !== '检测中'
+    ? detectedResolution.value
+    : resolveLineQualityText(cur)
+})
+const isLongEpisodes = computed(() => isLongEpisodeTitleList(episodes.value))
+const EP_PAGE_SIZE = 30
+const orderedEpisodeEntries = computed(() => {
+  const list = episodes.value.map((ep, index) => ({ ep, index }))
+  return episodesDescending.value ? [...list].reverse() : list
+})
+const episodeGroupLabels = computed(() => {
+  const list = orderedEpisodeEntries.value
+  if (list.length <= EP_PAGE_SIZE) return [] as string[]
+  const groups: string[] = []
+  for (let i = 0; i < list.length; i += EP_PAGE_SIZE) {
+    const startNum = list[i].index + 1
+    const endNum = list[Math.min(list.length - 1, i + EP_PAGE_SIZE - 1)].index + 1
+    groups.push(`${startNum}-${endNum}`)
+  }
+  return groups
+})
+const visibleEpisodeEntries = computed(() => {
+  const list = orderedEpisodeEntries.value
+  if (list.length <= EP_PAGE_SIZE) return list
+  const safeGroup = Math.min(Math.max(0, episodeGroupIdx.value), Math.max(0, episodeGroupLabels.value.length - 1))
+  const start = safeGroup * EP_PAGE_SIZE
+  return list.slice(start, start + EP_PAGE_SIZE)
+})
 const isFavorited = computed(() => (session.value ? appStore.isFavorited(session.value.key) : false))
 const totalDanmakuCount = computed(() => rawDanmaku.value.length + localDanmaku.value.length)
 
 function formatResolutionLabel(height: number): string {
-  if (height >= 2000) return '4K 超清'
-  if (height >= 1400) return '2K 高清'
-  if (height >= 1000) return '1080P 蓝光'
-  if (height >= 680) return '720P 高清'
-  if (height >= 440) return '480P 标清'
-  return height > 0 ? `${height}P` : '原画'
+  return heightToResolutionLabel(height) || '高清'
 }
 
 function showOsd(text: string, ms = 1200) {
@@ -333,12 +377,6 @@ async function loadDanmakuForCurrentEpisode() {
         activeDanmakuCandidateId.value = matchedBrief.candidate.id
       }
       await applyDanmakuToPlayer()
-      if (ev.upgraded) {
-        appStore.showToast(
-          `已自动切换至弹幕最多的通道：${ev.activeResult.providerName}（${ev.activeResult.items.length} 条）`,
-          'success'
-        )
-      }
     }
     if (ev.done) {
       danmakuLoading.value = false
@@ -367,9 +405,7 @@ async function manualSearchDanmaku() {
   try {
     danmakuCandidates.value = await window.cinebox.searchDanmakuCandidates(kw)
     if (danmakuCandidates.value.length === 0) {
-      appStore.showToast('未搜到匹配弹幕剧目，可尝试粘贴官网链接', 'error')
-    } else {
-      appStore.showToast(`找到 ${danmakuCandidates.value.length} 个候选弹幕源，点击即可加载`, 'success')
+      appStore.showToast('未找到匹配弹幕', 'error')
     }
   } finally {
     danmakuLoading.value = false
@@ -388,7 +424,7 @@ async function selectDanmakuCandidate(cand: DanmakuCandidate) {
     danmakuMatchedTitle.value = `${res.matchedTitle} · 第${res.episodeNumber}集`
     activeDanmakuCandidateId.value = cand.id
     await applyDanmakuToPlayer()
-    appStore.showToast(`已切换弹幕源：${cand.providerName}（${res.items.length} 条）`, 'success')
+    appStore.showToast(`已切换：${cand.providerName}`, 'success')
   } finally {
     danmakuLoading.value = false
   }
@@ -397,7 +433,7 @@ async function selectDanmakuCandidate(cand: DanmakuCandidate) {
 async function loadDanmakuFromOfficialUrl() {
   const u = officialUrlInput.value.trim()
   if (!/^https?:\/\//i.test(u)) {
-    appStore.showToast('请粘贴腾讯、爱奇艺或 B站 的剧集播放页完整链接', 'error')
+    appStore.showToast('请输入有效链接', 'error')
     return
   }
   danmakuLoading.value = true
@@ -408,9 +444,9 @@ async function loadDanmakuFromOfficialUrl() {
       danmakuProviderLabel.value = res.providerName
       danmakuMatchedTitle.value = res.matchedTitle
       await applyDanmakuToPlayer()
-      appStore.showToast(`通过官网链接抓取到 ${res.items.length} 条弹幕`, 'success')
+      appStore.showToast(`已加载 ${res.items.length} 条弹幕`, 'success')
     } else {
-      appStore.showToast('未能从该链接提取到弹幕，请确认链接包含单集 ID', 'error')
+      appStore.showToast('未提取到弹幕', 'error')
     }
   } finally {
     danmakuLoading.value = false
@@ -424,7 +460,7 @@ async function importLocalXmlDanmaku() {
   danmakuProviderLabel.value = `本地 XML (${res.fileName})`
   danmakuMatchedTitle.value = res.fileName
   await applyDanmakuToPlayer()
-  appStore.showToast(`已导入 ${res.items.length} 条本地 XML 弹幕`, 'success')
+  appStore.showToast(`已导入 ${res.items.length} 条弹幕`, 'success')
 }
 
 async function emitLocalDanmaku() {
@@ -505,9 +541,16 @@ function buildQualitySelector() {
     ) {
       return
     }
-    const q = idx === activeLineIdx.value ? detectedResolution.value : line.qualityLabel || '高清'
+    const label = formatQualityRowLabel({
+      cleanName: getCleanLineName(idx),
+      detectedHeight: line.detectedHeight,
+      qualityLabel: idx === activeLineIdx.value ? detectedResolution.value : line.qualityLabel,
+      remarks: line.remarks,
+      measuredKbps: line.measuredKbps,
+      latencyMs: line.latencyMs
+    })
     items.push({
-      html: `${line.sourceName} · ${q}`,
+      html: label,
       default: hlsLevels.value.length <= 1 && idx === activeLineIdx.value,
       kind: 'line',
       value: idx
@@ -638,7 +681,7 @@ function findFasterCompatibleLine(allowStalledFallback = false): {
         best = {
           lineIndex: idx,
           episodeIndex: matchedEpIdx,
-          sourceName: line.sourceName,
+          sourceName: getCleanLineName(idx),
           latencyMs: line.latencyMs,
           measuredKbps: effectiveKbps > 0 ? effectiveKbps : undefined,
           score
@@ -682,10 +725,11 @@ async function scheduleBackgroundStreamProbe() {
   const lineKeyOf = (l: SourceLine) => `${l.sourceId}:${l.vodId}:${l.playFrom}`
 
   for (let i = 0; i < lines.value.length; i++) {
-    if (candidates.length >= 4) break
+    if (candidates.length >= 12) break
     if (i === activeLineIdx.value || failedLineIndices.has(i)) continue
     const line = lines.value[i]
-    if (line.needsSniff || (line.measuredKbps && line.measuredKbps > 0)) continue
+    if (line.needsSniff) continue
+    if (line.measuredKbps && line.measuredKbps > 0 && line.detectedHeight && line.detectedHeight > 0) continue
     const matchedEpIdx = matchEpisodeIndexInLine(line, curEp, episodes.value.length)
     if (matchedEpIdx < 0) continue
     const ep = line.episodes[matchedEpIdx]
@@ -706,18 +750,28 @@ async function scheduleBackgroundStreamProbe() {
     if (runId !== probeRunId) return
     let updated = false
     for (const res of results) {
-      if (!res.ok || res.kbps <= 0) continue
+      if (!res.ok) continue
       const idx = keyToIndex.get(res.lineKey)
       if (idx === undefined) continue
       const line = lines.value[idx]
       if (!line) continue
-      line.measuredKbps = Math.round(res.kbps)
-      const hostUrl = res.sampleHost ? `https://${res.sampleHost}/` : undefined
-      sharedLineHealth.recordMeasuredSpeed(line.sourceId, hostUrl, res.kbps)
-      window.cinebox
-        .recordLineSpeed({ sourceId: line.sourceId, url: hostUrl, kbps: res.kbps })
-        .catch(() => {})
-      updated = true
+      if (res.kbps > 0) {
+        line.measuredKbps = Math.round(res.kbps)
+        const hostUrl = res.sampleHost ? `https://${res.sampleHost}/` : undefined
+        sharedLineHealth.recordMeasuredSpeed(line.sourceId, hostUrl, res.kbps)
+        window.cinebox
+          .recordLineSpeed({ sourceId: line.sourceId, url: hostUrl, kbps: res.kbps })
+          .catch(() => {})
+        updated = true
+      }
+      if (res.videoHeight && res.videoHeight > 0) {
+        line.detectedHeight = res.videoHeight
+        updated = true
+      }
+      if (res.ttfbMs > 0 && (!line.latencyMs || line.latencyMs >= 9000)) {
+        line.latencyMs = Math.round(res.ttfbMs)
+        updated = true
+      }
     }
     if (updated) {
       syncArtControlLabels()
@@ -751,10 +805,9 @@ function handleStallTriggered(reason: StallTriggerReason) {
   const speedSuffix = speedText ? ` · ${speedText}` : ''
 
   if (!userManuallySwitchedLine) {
-    // 默认自动选源态：检测到锯齿卡顿 / 持续缓冲 / 极低带宽直接无缝自动切至最快同集备源
+    // 默认自动选源态：检测到锯齿卡顿 / 持续缓冲 / 极低带宽直接静默切至最快同集备源
     const keepSec = Math.floor(art.currentTime || 0)
     slowBufferSuggestion.value = null
-    showOsd(`检测到${reasonLabel}，已自动切至「${faster.sourceName}${speedSuffix}」`, 3200)
     switchLine(faster.lineIndex, keepSec, true, faster.episodeIndex)
   } else {
     // 用户手动选源态：不强切，顶部弹出带实测网速的轻提示条由用户一键切换
@@ -801,8 +854,6 @@ function acceptSlowBufferSwitch() {
   if (!target) return
   clearStallWatcher(true)
   const keepSec = art ? Math.floor(art.currentTime || 0) : 0
-  const speedLabel = target.measuredKbps ? `（${formatSpeedLabel(target.measuredKbps)}）` : ''
-  appStore.showToast(`正在无缝切换至「${target.sourceName}」${speedLabel}...`)
   switchLine(target.lineIndex, keepSec, false, target.episodeIndex)
 }
 
@@ -952,7 +1003,7 @@ async function initPlayerForCurrentEpisode(seekSec = 0) {
   adStats.value = null
   hlsLevels.value = []
   activeHlsLevel.value = -1
-  detectedResolution.value = currentLine.value.qualityLabel || '原画'
+  detectedResolution.value = resolveLineQualityText(currentLine.value)
   pendingSeekSec = seekSec
   skipIntroAppliedForCurrentEp = false
   skipOutroTriggered = false
@@ -1121,6 +1172,7 @@ async function initPlayerForCurrentEpisode(seekSec = 0) {
           hls.on(Hls.Events.LEVEL_SWITCHED, (_ev, data) => {
             const lvl = hls?.levels[data.level]
             if (lvl?.height) {
+              if (currentLine.value) currentLine.value.detectedHeight = lvl.height
               detectedResolution.value = formatResolutionLabel(lvl.height)
               syncArtControlLabels()
             }
@@ -1139,17 +1191,73 @@ async function initPlayerForCurrentEpisode(seekSec = 0) {
 
   danmukuPlugin = art.plugins.artplayerPluginDanmuku as unknown as DanmukuPluginResult
 
+  // 严格同步底部高能波形图与控制条显隐，并修复播放中鼠标静止在视频区上方时控制栏不自动隐藏的问题
+  const syncControlsVisibleAttr = (visible: boolean) => {
+    const playerEl = art?.template?.$player
+    if (playerEl) {
+      playerEl.setAttribute('data-cb-controls-visible', visible ? 'true' : 'false')
+    }
+  }
+  syncControlsVisibleAttr(true)
+  art.on('control', (state: boolean) => {
+    syncControlsVisibleAttr(Boolean(state))
+  })
+  const notifyProxyPauseSteal = (paused: boolean) => {
+    const base = appStore.proxyBaseUrl
+    if (!base) return
+    fetch(`${base}/proxy/state?paused=${paused ? '1' : '0'}`).catch(() => {})
+  }
+  art.on('pause', () => {
+    if (art) {
+      art.controls.show = true
+      syncControlsVisibleAttr(true)
+    }
+    notifyProxyPauseSteal(true)
+  })
+  art.on('play', () => {
+    notifyProxyPauseSteal(false)
+  })
+  let lastMouseMoveAt = Date.now()
+  let mouseInBottomControls = false
+  art.on('mousemove', (ev: MouseEvent) => {
+    lastMouseMoveAt = Date.now()
+    const rect = art?.template?.$player?.getBoundingClientRect()
+    mouseInBottomControls = Boolean(rect && rect.bottom - ev.clientY <= 86)
+  })
+  art.on('hover', (hovering: boolean) => {
+    if (!hovering) {
+      mouseInBottomControls = false
+      if (art?.playing) {
+        art.controls.show = false
+        syncControlsVisibleAttr(false)
+      }
+    }
+  })
+  art.on('video:timeupdate', () => {
+    if (!art) return
+    if (
+      art.playing &&
+      art.controls.show &&
+      !mouseInBottomControls &&
+      !art.setting.show &&
+      Date.now() - lastMouseMoveAt >= 3200
+    ) {
+      art.controls.show = false
+      syncControlsVisibleAttr(false)
+    }
+  })
+
   art.on('video:loadedmetadata', () => {
     if (!art) return
     const vh = art.video?.videoHeight || 0
     if (vh > 0) {
+      if (currentLine.value) currentLine.value.detectedHeight = vh
       detectedResolution.value = formatResolutionLabel(vh)
       syncArtControlLabels()
     }
     const effectiveIntro = skipConfig.value.introSec || appStore.settings?.defaultSkipIntroSec || 0
     if (pendingSeekSec > 3 && art.duration > pendingSeekSec + 5) {
       art.currentTime = pendingSeekSec
-      showOsd(`已续播至 ${Math.floor(pendingSeekSec / 60)}:${String(Math.floor(pendingSeekSec % 60)).padStart(2, '0')}`)
       pendingSeekSec = 0
       skipIntroAppliedForCurrentEp = true
     } else if (
@@ -1158,7 +1266,6 @@ async function initPlayerForCurrentEpisode(seekSec = 0) {
       art.duration > effectiveIntro + 10
     ) {
       art.currentTime = effectiveIntro
-      showOsd(`已跳过片头 ${effectiveIntro}s`)
       skipIntroAppliedForCurrentEp = true
     }
     if (currentSpeed.value !== 1) {
@@ -1187,7 +1294,6 @@ async function initPlayerForCurrentEpisode(seekSec = 0) {
       activeEpIdx.value < episodes.value.length - 1
     ) {
       skipOutroTriggered = true
-      appStore.showToast('触发跳过片尾，自动进入下一集')
       switchEpisode(activeEpIdx.value + 1)
     }
   })
@@ -1262,10 +1368,9 @@ function handleFatalPlaybackError(reason: string) {
       })
   if (fallback && fallback.line) {
     const keepSec = art ? Math.floor(art.currentTime || pendingSeekSec) : pendingSeekSec
-    appStore.showToast(`当前线路异常，自动无缝切换至「${fallback.line.sourceName}」`)
     switchLine(fallback.lineIndex, keepSec, true, fallback.episodeIndex)
   } else {
-    appStore.showToast('当前线路异常，其余备用线路暂缺当前集数，请手动选源', 'error')
+    appStore.showToast('线路异常，请手动切源', 'error')
   }
 }
 
@@ -1299,7 +1404,7 @@ async function switchLine(
     preserveSec = 0
     const fallbackEp = targetLine.episodes[nextEpIdx]
     appStore.showToast(
-      `「${targetLine.sourceName}」暂缺 ${prevEp?.name || '当前集'}，已切换至该源最新集（${fallbackEp.name}）`
+      `「${getCleanLineName(lineIndex)}」暂缺 ${prevEp?.name || '当前集'}，已切换至该源最新集（${fallbackEp.name}）`
     )
     desiredEpisodeName = fallbackEp.name
   } else if (!isAuto) {
@@ -1330,7 +1435,7 @@ async function switchEpisode(epIndex: number, seekSec = 0) {
 async function toggleAdFilterAndReload() {
   adFilterOn.value = !adFilterOn.value
   const keepSec = art ? Math.floor(art.currentTime || 0) : 0
-  appStore.showToast(adFilterOn.value ? '已开启智能去广告切片，正在重连...' : '已关闭去广告切片，正在重连...')
+  appStore.showToast(adFilterOn.value ? '去广告：开' : '去广告：关')
   await initPlayerForCurrentEpisode(keepSec)
 }
 
@@ -1340,10 +1445,7 @@ async function saveSkipSettings() {
     mediaKey: session.value.key,
     config: { ...skipConfig.value }
   })
-  appStore.showToast(
-    `已保存跳过片头 ${skipConfig.value.introSec}s / 片尾 ${skipConfig.value.outroSec}s`,
-    'success'
-  )
+  appStore.showToast('已保存', 'success')
 }
 
 function setCurrentTimeAsIntro() {
@@ -1360,9 +1462,7 @@ async function openInExternalPlayer() {
     title: `${session.value?.title} - ${currentEpisode.value?.name || ''}`
   })
   if (!res.ok) {
-    appStore.showToast(res.error || '拉起外部播放器失败', 'error')
-  } else {
-    appStore.showToast('已在外部播放器中打开当前视频流', 'success')
+    appStore.showToast(res.error || '外部播放失败', 'error')
   }
 }
 
@@ -1379,9 +1479,13 @@ async function toggleFavorite() {
   })
 }
 
+function exitToOrigin() {
+  exitMediaView(router)
+}
+
 function backToDetail() {
   if (!session.value) {
-    router.back()
+    exitMediaView(router)
     return
   }
   playerStore.openDetail({
@@ -1398,7 +1502,7 @@ function backToDetail() {
     doubanId: session.value.doubanId,
     matchedLines: session.value.lines
   })
-  router.push('/detail')
+  router.replace('/detail')
 }
 
 async function bootstrapSession() {
@@ -1570,11 +1674,6 @@ async function bootstrapSession() {
         const targetEpUrl = decision.line.episodes[decision.episodeIndex]?.url
         const targetPenalized = sharedLineHealth.isPenalized(decision.line.sourceId, targetEpUrl)
         if (isUpgradingMissingEp || !targetPenalized) {
-          const notice = isUpgradingMissingEp
-            ? `已匹配到含 ${targetEpForAuto} 的线路「${decision.line.sourceName}」，正在切换...`
-            : `已发现更优源「${decision.line.sourceName}」，正在切源中...`
-          autoSwitchingText.value = notice
-          showOsd(notice, 2800)
           const keepSec = isUpgradingMissingEp
             ? pendingResumeSecForMissingEp
             : art
@@ -1584,9 +1683,6 @@ async function bootstrapSession() {
           if (isUpgradingMissingEp) {
             loadDanmakuForCurrentEpisode()
           }
-          setTimeout(() => {
-            autoSwitchingText.value = ''
-          }, 1800)
         }
       }
     }
@@ -1697,6 +1793,10 @@ onBeforeUnmount(async () => {
   }
   if (rightHoldTimer) clearTimeout(rightHoldTimer)
   if (osdTimer) clearTimeout(osdTimer)
+  if (appStore.proxyBaseUrl) {
+    fetch(`${appStore.proxyBaseUrl}/proxy/state?paused=0`, { keepalive: true }).catch(() => {})
+    fetch(`${appStore.proxyBaseUrl}/proxy/clear`, { keepalive: true }).catch(() => {})
+  }
   await saveCurrentProgress()
   destroyPlayer()
 })
@@ -1709,7 +1809,7 @@ onBeforeUnmount(async () => {
       class="px-5 py-2 rounded-full bg-brand hover:bg-brand-hover text-xs font-medium text-white transition"
       @click="router.push('/')"
     >
-      去发现页挑部好片
+      返回首页
     </button>
   </div>
 
@@ -1722,9 +1822,9 @@ onBeforeUnmount(async () => {
       >
         <div class="flex items-center gap-2.5 min-w-0">
           <button
-            title="返回影片详情页"
+            title="返回"
             class="p-1.5 rounded-lg text-ink-muted hover:text-ink hover:bg-surface-subtle transition"
-            @click="backToDetail"
+            @click="exitToOrigin"
           >
             <ArrowLeft class="w-4 h-4" />
           </button>
@@ -1736,27 +1836,6 @@ onBeforeUnmount(async () => {
             class="px-2.5 py-0.5 rounded-full bg-brand-soft text-brand-softText text-[11px] font-medium shrink-0"
           >
             {{ currentEpisode.name }}
-          </span>
-          <span
-            v-if="autoSwitchingText"
-            class="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-brand text-white text-[11px] font-medium shrink-0 animate-pulse"
-          >
-            <Loader2 class="w-3 h-3 animate-spin" />
-            {{ autoSwitchingText }}
-          </span>
-          <span
-            v-else-if="backgroundResolving && !resolvingLines"
-            class="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-brand-soft/80 text-brand-softText text-[11px] shrink-0"
-          >
-            <Loader2 class="w-3 h-3 animate-spin" />
-            后台优选线路中...
-          </span>
-          <span
-            v-else-if="adStats && adStats.removedSegments > 0"
-            class="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-emerald-500/15 border border-emerald-500/30 text-emerald-700 dark:text-emerald-300 text-[11px] shrink-0"
-          >
-            <ShieldCheck class="w-3 h-3" />
-            已剔除 {{ adStats.removedDurationSec }}s 广告切片
           </span>
         </div>
 
@@ -1871,9 +1950,8 @@ onBeforeUnmount(async () => {
         >
           <Loader2 class="w-8 h-8 animate-spin text-emerald-400" />
           <p class="text-sm text-white">
-            {{ sniffingStream ? '正在通过隐藏窗口智能嗅探网页高清视频流...' : '正在并发聚合全网高速播放线路...' }}
+            {{ sniffingStream ? '正在解析视频流...' : '正在加载线路...' }}
           </p>
-          <p class="text-xs text-slate-400">自动接入去广告代理与多通道原生弹幕</p>
         </div>
 
         <!-- 无源报错提示 -->
@@ -1886,7 +1964,7 @@ onBeforeUnmount(async () => {
             class="px-4 py-2 rounded-full bg-brand hover:bg-brand-hover text-xs text-white"
             @click="router.push({ path: '/search', query: { q: session.title } })"
           >
-            去聚合搜索页手动筛选
+            去搜索页
           </button>
         </div>
       </div>
@@ -1998,92 +2076,175 @@ onBeforeUnmount(async () => {
         </button>
       </div>
 
-      <!-- Tab 1: 选集与多源无缝切线 -->
-      <div v-if="rightTab === 'episodes'" class="flex-1 overflow-y-auto p-4 space-y-4">
-        <div class="space-y-2">
+      <!-- Tab 1: 选集优先 + 双子标签（默认直达选集，线路不挤压首屏） -->
+      <div v-if="rightTab === 'episodes'" class="flex-1 overflow-y-auto p-3.5 space-y-3">
+        <!-- 当前播放线路极简摘要条（点击切到全部线路） -->
+        <button
+          v-if="currentLine"
+          type="button"
+          class="w-full flex items-center justify-between gap-2 px-3 py-2 rounded-xl bg-surface-subtle/90 border border-surface-border hover:border-brand/50 transition text-left"
+          @click="episodeSubTab = episodeSubTab === 'lines' ? 'episodes' : 'lines'"
+        >
+          <div class="min-w-0 flex items-center gap-1.5 text-[11px]">
+            <Globe v-if="currentLine.kind === 'web'" class="w-3.5 h-3.5 text-brand shrink-0" />
+            <Zap v-else class="w-3.5 h-3.5 text-brand shrink-0" />
+            <span class="font-semibold text-ink truncate">{{ currentCleanLineName }}</span>
+            <span class="px-1.5 py-0.5 rounded bg-brand-soft text-brand-softText font-mono text-[10px] shrink-0">
+              {{ currentQualitySummary }}
+            </span>
+            <span
+              v-if="currentLine.measuredKbps && currentLine.measuredKbps > 0"
+              class="text-emerald-600 dark:text-emerald-400 font-mono text-[10px] shrink-0"
+            >
+              {{ formatSpeedLabel(currentLine.measuredKbps) }}
+            </span>
+            <span
+              v-if="formatLatencyLabel(currentLine.latencyMs)"
+              class="text-ink-faint font-mono text-[10px] shrink-0"
+            >
+              {{ formatLatencyLabel(currentLine.latencyMs) }}
+            </span>
+          </div>
+          <span class="text-[11px] text-brand font-medium shrink-0">
+            {{ episodeSubTab === 'lines' ? '看选集' : `换源(${lines.length})` }}
+          </span>
+        </button>
+
+        <!-- 双子标签：选集 | 线路 -->
+        <div class="grid grid-cols-2 gap-1 p-1 rounded-xl bg-surface-subtle border border-surface-border/80 text-xs">
+          <button
+            type="button"
+            class="py-1.5 rounded-lg font-medium transition"
+            :class="
+              episodeSubTab === 'episodes'
+                ? 'bg-brand text-white shadow-soft'
+                : 'text-ink-muted hover:text-ink'
+            "
+            @click="episodeSubTab = 'episodes'"
+          >
+            选集（{{ episodes.length }}）
+          </button>
+          <button
+            type="button"
+            class="py-1.5 rounded-lg font-medium transition"
+            :class="
+              episodeSubTab === 'lines'
+                ? 'bg-brand text-white shadow-soft'
+                : 'text-ink-muted hover:text-ink'
+            "
+            @click="episodeSubTab = 'lines'"
+          >
+            线路（{{ lines.length }}）
+          </button>
+        </div>
+
+        <!-- 子视图 1：选集列表（默认首屏直接呈现，长标题综艺自动切 2 列完整展示） -->
+        <div v-if="episodeSubTab === 'episodes'" class="space-y-2.5">
           <div class="flex items-center justify-between text-xs">
-            <span class="font-semibold text-ink">播放线路（{{ lines.length }}）</span>
-            <span class="text-[11px] text-ink-faint">切源继承当前秒数</span>
+            <span class="text-ink-muted">共 {{ episodes.length }} 集</span>
+            <button
+              type="button"
+              class="px-2 py-0.5 rounded-lg bg-surface-subtle border border-surface-border text-[11px] text-ink-muted hover:text-ink transition"
+              @click="
+                episodesDescending = !episodesDescending;
+                episodeGroupIdx = 0
+              "
+            >
+              {{ episodesDescending ? '倒序' : '正序' }}
+            </button>
           </div>
 
-          <div class="flex flex-wrap gap-1.5">
+          <div v-if="episodeGroupLabels.length > 1" class="flex flex-wrap gap-1.5">
             <button
-              v-for="item in orderedDisplayLines"
-              :key="`${item.line.sourceId}-${item.line.vodId}-${item.line.playFrom}-${item.originalIndex}`"
-              class="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl text-[11px] border transition text-left"
+              v-for="(grpLabel, gIdx) in episodeGroupLabels"
+              :key="grpLabel"
+              type="button"
+              class="px-2.5 py-1 rounded-lg text-[11px] font-mono border transition"
               :class="
-                item.originalIndex === activeLineIdx
-                  ? 'bg-brand border-brand text-white font-medium shadow-soft'
-                  : item.hasCurrentEpisode
-                    ? 'bg-surface-subtle border-surface-border text-ink hover:border-brand/50'
-                    : 'bg-surface-subtle/60 border-surface-border/60 text-ink-faint opacity-60 hover:opacity-85'
+                episodeGroupIdx === gIdx
+                  ? 'bg-brand border-brand text-white font-semibold'
+                  : 'bg-surface-subtle border-surface-border text-ink-muted hover:text-ink'
               "
-              :title="
-                item.hasCurrentEpisode
-                  ? `${item.line.sourceName}（共 ${item.line.episodes.length} 集）`
-                  : `${item.line.sourceName}（共 ${item.line.episodes.length} 集，缺当前集）`
-              "
-              @click="switchLine(item.originalIndex)"
+              @click="episodeGroupIdx = gIdx"
             >
-              <Globe v-if="item.line.kind === 'web'" class="w-3 h-3 opacity-80 shrink-0" />
-              <Zap v-else class="w-3 h-3 opacity-80 shrink-0" />
-              <span>{{ item.line.sourceName }}</span>
-              <span
-                class="px-1 py-0.2 rounded text-[10px] font-mono"
-                :class="
-                  item.originalIndex === activeLineIdx
-                    ? 'bg-white/20 text-white'
-                    : item.hasCurrentEpisode
-                      ? 'bg-surface-panel text-ink-muted'
-                      : 'bg-surface-panel/70 text-ink-faint'
-                "
-              >
-                {{ item.line.episodes.length }}集
-              </span>
-              <span v-if="!item.hasCurrentEpisode" class="text-[10px] text-amber-600 dark:text-amber-400">
-                缺当前集
-              </span>
-              <span
-                v-else-if="item.line.measuredKbps && item.line.measuredKbps > 0"
-                class="font-mono text-[10px]"
-                :class="item.originalIndex === activeLineIdx ? 'text-white/90' : 'text-emerald-600 dark:text-emerald-400'"
-              >
-                {{ formatSpeedLabel(item.line.measuredKbps) }}
-              </span>
-              <span
-                v-else-if="item.line.latencyMs && item.line.latencyMs < 9000"
-                class="opacity-75 font-mono"
-              >
-                {{ item.line.latencyMs }}ms
-              </span>
+              {{ grpLabel }}
+            </button>
+          </div>
+
+          <div
+            class="grid gap-1.5"
+            :class="isLongEpisodes ? 'grid-cols-2' : 'grid-cols-4'"
+          >
+            <button
+              v-for="entry in visibleEpisodeEntries"
+              :key="`${entry.ep.name}-${entry.index}`"
+              type="button"
+              class="px-2 py-2 rounded-xl text-xs border transition leading-snug"
+              :class="[
+                isLongEpisodes ? 'text-left line-clamp-2 min-h-[44px]' : 'text-center truncate',
+                entry.index === activeEpIdx
+                  ? 'bg-brand-soft border-brand/50 text-brand-softText font-semibold'
+                  : 'bg-surface-subtle border-surface-border text-ink hover:border-brand/40'
+              ]"
+              :title="entry.ep.name"
+              @click="switchEpisode(entry.index)"
+            >
+              {{ entry.ep.name }}
             </button>
           </div>
         </div>
 
-        <div class="space-y-2 pt-2 border-t border-surface-border/60">
-          <div class="flex items-center justify-between text-xs">
-            <span class="font-semibold text-ink">选集列表（{{ episodes.length }} 集）</span>
-            <span v-if="currentLine?.remarks" class="text-[11px] text-brand font-medium">
-              {{ currentLine.remarks }}
-            </span>
-          </div>
-
-          <div class="grid grid-cols-3 gap-1.5">
-            <button
-              v-for="(ep, idx) in episodes"
-              :key="`${ep.name}-${idx}`"
-              class="px-2 py-2 rounded-xl text-xs truncate border transition"
-              :class="
-                idx === activeEpIdx
-                  ? 'bg-brand-soft border-brand/40 text-brand-softText font-semibold'
-                  : 'bg-surface-subtle border-surface-border text-ink hover:border-brand/40'
-              "
-              :title="ep.name"
-              @click="switchEpisode(idx)"
-            >
-              {{ ep.name }}
-            </button>
-          </div>
+        <!-- 子视图 2：全部播放线路（严格只展示：源 · 集数 · 下载速度 · 延迟） -->
+        <div v-else class="space-y-1.5">
+          <button
+            v-for="item in orderedDisplayLines"
+            :key="`${item.line.sourceId}-${item.line.vodId}-${item.line.playFrom}-${item.originalIndex}`"
+            type="button"
+            class="w-full flex items-center justify-between gap-2 px-3 py-2 rounded-xl text-xs border transition text-left"
+            :class="
+              item.originalIndex === activeLineIdx
+                ? 'bg-brand border-brand text-white font-medium shadow-soft'
+                : item.hasCurrentEpisode
+                  ? 'bg-surface-subtle border-surface-border text-ink hover:border-brand/50'
+                  : 'bg-surface-subtle/60 border-surface-border/60 text-ink-faint opacity-60 hover:opacity-85'
+            "
+            @click="switchLine(item.originalIndex)"
+          >
+            <div class="min-w-0 flex items-center gap-1.5">
+              <Globe v-if="item.line.kind === 'web'" class="w-3.5 h-3.5 opacity-80 shrink-0" />
+              <Zap v-else class="w-3.5 h-3.5 opacity-80 shrink-0" />
+              <span class="truncate">{{ getCleanLineName(item.originalIndex) }}</span>
+              <span
+                class="px-1.5 py-0.5 rounded text-[10px] font-mono shrink-0"
+                :class="
+                  item.originalIndex === activeLineIdx
+                    ? 'bg-white/20 text-white'
+                    : 'bg-surface-panel text-ink-muted'
+                "
+              >
+                {{ item.line.episodes.length }}集
+              </span>
+            </div>
+            <div class="flex items-center gap-1.5 shrink-0 font-mono text-[10px]">
+              <span v-if="!item.hasCurrentEpisode" class="text-amber-600 dark:text-amber-400">
+                缺当前集
+              </span>
+              <template v-else>
+                <span
+                  v-if="item.line.measuredKbps && item.line.measuredKbps > 0"
+                  :class="item.originalIndex === activeLineIdx ? 'text-white/95' : 'text-emerald-600 dark:text-emerald-400'"
+                >
+                  {{ formatSpeedLabel(item.line.measuredKbps) }}
+                </span>
+                <span
+                  v-if="formatLatencyLabel(item.line.latencyMs)"
+                  :class="item.originalIndex === activeLineIdx ? 'text-white/80' : 'text-ink-faint'"
+                >
+                  {{ formatLatencyLabel(item.line.latencyMs) }}
+                </span>
+              </template>
+            </div>
+          </button>
         </div>
       </div>
 
@@ -2103,13 +2264,13 @@ onBeforeUnmount(async () => {
           <div>
             <p class="font-semibold text-ink">{{ danmakuProviderLabel }}</p>
             <p class="text-[11px] text-ink-muted truncate mt-0.5">
-              {{ danmakuMatchedTitle || '全通道并行匹配中' }} · 共 {{ totalDanmakuCount }} 条
+              {{ danmakuMatchedTitle || '匹配中' }} · 共 {{ totalDanmakuCount }} 条
             </p>
           </div>
 
           <!-- 全通道真实条数列表：仅展示 >0 条的有效通道，默认自动选中最多，点击走缓存秒切 -->
           <div v-if="danmakuChannels.filter((c) => c.count > 0).length > 0" class="pt-2 border-t border-surface-border/70 space-y-1.5">
-            <p class="text-[11px] text-ink-faint">可用通道（点击秒切，默认已选最多）</p>
+            <p class="text-[11px] text-ink-faint">可用通道</p>
             <div class="grid grid-cols-1 gap-1.5">
               <button
                 v-for="ch in danmakuChannels.filter((c) => c.count > 0)"
@@ -2149,7 +2310,6 @@ onBeforeUnmount(async () => {
               {{ danmakuOffsetSec >= 0 ? `+${danmakuOffsetSec}s` : `${danmakuOffsetSec}s` }}
             </span>
           </div>
-          <p class="text-[11px] text-ink-muted">正数延后弹幕、负数提前弹幕</p>
           <div class="grid grid-cols-5 gap-1">
             <button
               class="py-1 rounded-lg bg-surface-panel border border-surface-border hover:border-brand"
@@ -2225,12 +2385,12 @@ onBeforeUnmount(async () => {
         </div>
 
         <div class="space-y-2">
-          <p class="font-semibold text-ink">手动重搜 & 切换弹幕源</p>
+          <p class="font-semibold text-ink">搜索弹幕源</p>
           <div class="flex gap-1.5">
             <input
               v-model="danmakuSearchInput"
               type="text"
-              placeholder="输入剧名搜全平台弹幕..."
+              placeholder="输入剧名..."
               class="flex-1 h-8 px-2.5 rounded-xl bg-surface-subtle border border-surface-border text-xs text-ink focus:outline-none focus:border-brand"
               @keyup.enter="manualSearchDanmaku"
             />
@@ -2259,7 +2419,7 @@ onBeforeUnmount(async () => {
         </div>
 
         <div class="space-y-2 pt-2 border-t border-surface-border/60">
-          <p class="font-semibold text-ink">粘贴官网剧集链接直接拉弹幕</p>
+          <p class="font-semibold text-ink">官网链接拉取</p>
           <div class="flex gap-1.5">
             <input
               v-model="officialUrlInput"
@@ -2288,7 +2448,7 @@ onBeforeUnmount(async () => {
       <!-- Tab 3: 跳过片头片尾 + 简介 -->
       <div v-else class="flex-1 overflow-y-auto p-4 space-y-4 text-xs">
         <div class="rounded-2xl bg-surface-subtle/80 border border-surface-border p-3 space-y-3">
-          <p class="font-semibold text-ink">本剧专属：自动跳过片头 / 片尾</p>
+          <p class="font-semibold text-ink">跳过片头 / 片尾</p>
           <div class="grid grid-cols-2 gap-2">
             <label class="space-y-1">
               <span class="text-[11px] text-ink-muted">跳过片头（秒）</span>
@@ -2340,7 +2500,7 @@ onBeforeUnmount(async () => {
                 {{ session.year }} {{ session.area }} {{ session.typeName }}
               </p>
               <button class="text-brand font-medium hover:underline pt-1" @click="backToDetail">
-                查看完整评分透视与网友吐槽 -&gt;
+                查看详情
               </button>
             </div>
           </div>

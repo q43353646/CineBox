@@ -1,4 +1,5 @@
-import { createRouter, createWebHashHistory } from 'vue-router'
+import { createRouter, createWebHashHistory, type Router } from 'vue-router'
+import { resolveMediaExitTarget, resolveNextMediaOrigin } from '@shared/navigationHistory'
 import DiscoverView from '../views/DiscoverView.vue'
 
 export const router = createRouter({
@@ -14,3 +15,17 @@ export const router = createRouter({
     { path: '/me', name: 'me', component: () => import('../views/MobileMeView.vue') }
   ]
 })
+
+let lastBrowseOrigin = '/'
+
+router.beforeEach((to, from) => {
+  lastBrowseOrigin = resolveNextMediaOrigin(from.fullPath, to.path, lastBrowseOrigin)
+})
+
+export function getMediaOriginRoute(): string {
+  return resolveMediaExitTarget(lastBrowseOrigin)
+}
+
+export function exitMediaView(r: Router = router): void {
+  r.replace(getMediaOriginRoute())
+}

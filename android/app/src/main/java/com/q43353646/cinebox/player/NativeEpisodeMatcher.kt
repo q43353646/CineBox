@@ -20,7 +20,8 @@ internal data class NativeLine(
     val needsSniff: Boolean,
     val referer: String,
     val episodes: List<NativeEpisode>,
-    val measuredKbps: Double = 0.0
+    val measuredKbps: Double = 0.0,
+    val detectedHeight: Int = 0
 ) {
     val lineKey: String
         get() = "$sourceId:$vodId:$playFrom"
@@ -248,21 +249,23 @@ internal object NativeEpisodeMatcher {
         return available + missing
     }
 
-    fun shortEpisodeLabel(name: String, index: Int): String {
-        val id = parseIdentity(name)
+    fun shortEpisodeLabel(name: String, index: Int, allowFullText: Boolean = false): String {
+        val clean = name.trim()
+        if (allowFullText) {
+            return clean.ifEmpty { "第${index + 1}集" }
+        }
+        val id = parseIdentity(clean)
         if (id.kind == "numbered" && id.num != null && !id.isTrailer) {
-            val intVal = id.num.toInt()
-            return if (intVal.toDouble() == id.num) {
-                if (intVal < 10) "0$intVal" else intVal.toString()
-            } else {
-                id.num.toString()
+            // 避免把「20261022沉浸版」这类长综艺日期误缩成纯数字
+            if (clean.length <= 7) {
+                val intVal = id.num.toInt()
+                return if (intVal.toDouble() == id.num) {
+                    if (intVal < 10) "0$intVal" else intVal.toString()
+                } else {
+                    id.num.toString()
+                }
             }
         }
-        val clean = name.trim()
-        return when {
-            clean.isEmpty() -> (index + 1).toString()
-            clean.length <= 6 -> clean
-            else -> clean.take(6)
-        }
+        return clean.ifEmpty { (index + 1).toString() }
     }
 }

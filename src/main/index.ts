@@ -160,6 +160,7 @@ app.whenReady().then(async () => {
   app.setAppUserModelId('com.q43353646.cinebox')
 
   const store = new LocalStore()
+  proxy.configureDiskCache(path.join(app.getPath('userData'), 'stream-cache'), 180 * 1024 * 1024)
   await proxy.start()
 
   const proxyResolver = new SystemProxyResolver()

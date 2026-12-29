@@ -28,6 +28,11 @@ class CinePlayerPlugin : Plugin() {
             }
             plugin.notifyListeners("episodeChanged", data)
         }
+
+        fun emitDanmakuSettingsChanged(patch: JSObject) {
+            val plugin = currentPlugin?.get() ?: return
+            plugin.notifyListeners("danmakuSettingsChanged", patch)
+        }
     }
 
     override fun load() {

@@ -32,6 +32,7 @@ import type {
 import { buildUrlWithParams, type HttpTransport } from '@core/httpClient'
 import { resolveRenderablePosterUrl, stripLocalImageProxyUrl } from '@shared/posterUrl'
 import { rankLinesFluencyFirst, sharedLineHealth } from '@shared/lineHealth'
+import { pickMobileApkAsset } from '@shared/releaseAssets'
 import { MobileDanmakuEngine, parseBilibiliXmlDanmaku } from '@core/mobileDanmakuCore'
 import {
   MobileMediaEngine,
@@ -104,6 +105,10 @@ interface CinePlayerPlugin {
     eventName: 'episodeChanged',
     cb: (ev: { lineIndex: number; episodeIndex: number; episodeName: string }) => void
   ): Promise<PluginListenerHandle>
+  addListener(
+    eventName: 'danmakuSettingsChanged',
+    cb: (ev: Partial<AppSettings>) => void
+  ): Promise<PluginListenerHandle>
 }
 
 const CineHttp = registerPlugin<CineHttpPlugin>('CineHttp')
@@ -112,7 +117,7 @@ const CineSniffer = registerPlugin<CineSnifferPlugin>('CineSniffer')
 const CineUpdater = registerPlugin<CineUpdaterPlugin>('CineUpdater')
 const CinePlayer = registerPlugin<CinePlayerPlugin>('CinePlayer')
 
-const APP_VERSION = '1.3.3'
+const APP_VERSION = '1.4.0'
 const REPO_OWNER = 'q43353646'
 const REPO_NAME = 'CineBox'
 const RELEASES_API = `https://api.github.com/repos/${REPO_OWNER}/${REPO_NAME}/releases/latest`
@@ -1219,8 +1224,7 @@ export function createAndroidCineBoxApi(): Window['cinebox'] {
     // ---- Android Native Media3 ExoPlayer Activity ----
     openNativePlayer: async (payload: NativePlayerOpenPayload): Promise<NativePlayerResult | null> => {
       if (!Capacitor.isNativePlatform()) return null
-      // 进入播放前立即中止搜索页残留网页抓取任务，释放移动端网络带宽确保首帧起播
-      cancelActiveSearch()
+      // 保留后台搜索持续归并剩余源，不再粗暴中断导致退回搜索页漏源
       const base = await ensureProxyStarted()
       const fullPayload: NativePlayerOpenPayload = {
         ...payload,
@@ -1276,6 +1280,26 @@ export function createAndroidCineBoxApi(): Window['cinebox'] {
       }
     },
 
+    onNativePlayerDanmakuSettingsChange: (
+      cb: (patch: Partial<AppSettings>) => void
+    ): (() => void) => {
+      if (!Capacitor.isNativePlatform()) return () => {}
+      let handle: PluginListenerHandle | null = null
+      let disposed = false
+      CinePlayer.addListener('danmakuSettingsChanged', (ev) => {
+        if (!disposed && ev && typeof ev === 'object') cb(ev as Partial<AppSettings>)
+      })
+        .then((h) => {
+          if (disposed) h.remove().catch(() => {})
+          else handle = h
+        })
+        .catch(() => {})
+      return () => {
+        disposed = true
+        handle?.remove().catch(() => {})
+      }
+    },
+
     // ---- Android In-App GitHub Releases Auto Updater ----
     getUpdateState: async () => ({ ...updateState }),
 
@@ -1301,7 +1325,7 @@ export function createAndroidCineBoxApi(): Window['cinebox'] {
         const notes = String(data.body || '').trim()
         const htmlUrl = String(data.html_url || RELEASES_PAGE)
         const assets = Array.isArray(data.assets) ? (data.assets as Array<Record<string, unknown>>) : []
-        const apkAsset = assets.find((a) => String(a.name || '').toLowerCase().endsWith('.apk'))
+        const apkAsset = pickMobileApkAsset(assets)
         const rawApkUrl = String(apkAsset?.browser_download_url || htmlUrl)
 
         if (latest && compareSemver(latest, APP_VERSION) > 0) {

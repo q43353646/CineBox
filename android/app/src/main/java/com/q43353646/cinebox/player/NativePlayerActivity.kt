@@ -5,6 +5,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.ActivityInfo
+import android.content.res.ColorStateList
 import android.content.res.Configuration
 import android.graphics.Canvas
 import android.graphics.Color
@@ -23,6 +24,7 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.text.InputType
 import android.text.TextUtils
 import android.util.TypedValue
 import android.view.GestureDetector
@@ -31,6 +33,7 @@ import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.view.WindowManager
+import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
@@ -40,6 +43,7 @@ import android.widget.SeekBar
 import android.widget.TextView
 import android.widget.Toast
 import androidx.annotation.OptIn
+import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
@@ -54,6 +58,7 @@ import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
 import androidx.media3.common.TrackSelectionOverride
 import androidx.media3.common.Tracks
+import androidx.media3.common.VideoSize
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.DefaultLoadControl
@@ -61,7 +66,11 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
 import androidx.media3.ui.PlayerView
+import com.getcapacitor.JSObject
 import com.q43353646.cinebox.cast.CastKeepAliveService
+import com.q43353646.cinebox.cast.CineCastClient
+import com.q43353646.cinebox.cast.CineCastDevice
+import com.q43353646.cinebox.cast.CineCastPrefs
 import com.q43353646.cinebox.cast.DlnaController
 import com.q43353646.cinebox.cast.DlnaDevice
 import com.q43353646.cinebox.cast.DlnaDiscovery
@@ -71,6 +80,7 @@ import com.q43353646.cinebox.plugins.CinePlayerPlugin
 import com.q43353646.cinebox.plugins.LocalStreamProxyServer
 import com.q43353646.cinebox.plugins.SharedOkHttp
 import com.q43353646.cinebox.plugins.StreamProbeCandidateItem
+import com.q43353646.cinebox.plugins.VideoResolutionParser
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -368,8 +378,10 @@ class NativePlayerActivity : AppCompatActivity() {
             val act = currentInstance?.get() ?: return
             act.runOnUiThread {
                 if (act.isFinishing || act.isDestroyed) return@runOnUiThread
+                act.lastDanmakuItemsJson = itemsJson
                 act.danmakuView.setItemsFromJson(itemsJson)
                 act.updateDanmakuBadge()
+                act.forwardLiveDanmakuToCineTvIfActive(itemsJson)
             }
         }
 
@@ -480,20 +492,29 @@ class NativePlayerActivity : AppCompatActivity() {
     private lateinit var castRemoteSeekBar: SeekBar
     private lateinit var castRemoteTimeText: TextView
     private lateinit var castRemotePlayPauseBtn: TextView
-    private lateinit var castRemoteVolText: TextView
+    private lateinit var castRemoteSpeedBtn: TextView
+    private lateinit var castRemoteDanmakuBtn: TextView
 
-    // DLNA 投屏状态
+    // 双模投屏状态（CineBox TV + 传统 DLNA）
     private var dlnaDiscovery: DlnaDiscovery? = null
+    private var cancelCineCastScan: (() -> Unit)? = null
     private val castExecutor = Executors.newSingleThreadExecutor()
     @Volatile
     private var activeCastDevice: DlnaDevice? = null
+    @Volatile
+    private var activeCineCastDevice: CineCastDevice? = null
+    private val isCasting: Boolean get() = activeCastDevice != null || activeCineCastDevice != null
     private var castUseProxy = true
     private var castIsPlaying = false
     private var castPositionSec = 0L
     private var castDurationSec = 0L
-    private var castVolume = 50
+    private var castTvSpeed = 1.0f
+    private var castTvDanmakuEnabled = true
+    private var castLastHandledPhoneNextIdx = -1
     private var castSeekingByBar = false
     private var currentRawMediaUrl = ""
+    private var lastDanmakuItemsJson = "[]"
+    private var githubProxyPrefix = ""
     private var episodesDescending = false
     private val castStatusPoller = object : Runnable {
         override fun run() {
@@ -532,6 +553,7 @@ class NativePlayerActivity : AppCompatActivity() {
     private lateinit var sheetContent: LinearLayout
 
     // Playback & Metadata state
+    private var mediaKey = ""
     private var mediaTitle = ""
     private var mediaYear = ""
     private var mediaArea = ""
@@ -579,6 +601,7 @@ class NativePlayerActivity : AppCompatActivity() {
     private val failedLineIndices = mutableSetOf<Int>()
     private val stalledLineIndices = mutableSetOf<Int>()
     private val probedKbpsByLineKey = ConcurrentHashMap<String, Double>()
+    private val probedHeightByLineKey = ConcurrentHashMap<String, Int>()
     private val probeGeneration = AtomicInteger(0)
     private val stallDetector = NativeStallDetector()
     private var lastObservedThroughputSeq = -1L
@@ -642,7 +665,7 @@ class NativePlayerActivity : AppCompatActivity() {
                     }
                 }
 
-                if (canAutoStartPlayback() && p.playWhenReady && activeCastDevice == null) {
+                if (canAutoStartPlayback() && p.playWhenReady && !isCasting) {
                     evaluatePlaybackStallHealth(p)
                 }
 
@@ -657,7 +680,6 @@ class NativePlayerActivity : AppCompatActivity() {
                     val nextEp = activeEpIdx + 1
                     val curLine = lines.getOrNull(activeLineIdx)
                     if (curLine != null && nextEp < curLine.episodes.size) {
-                        showHud("已跳过片尾，自动播放下一集")
                         playEpisode(activeLineIdx, nextEp, 0.0, notifyDanmaku = true)
                     }
                 }
@@ -732,9 +754,18 @@ class NativePlayerActivity : AppCompatActivity() {
             val active = cm.activeNetwork ?: return "无网络"
             val caps = cm.getNetworkCapabilities(active) ?: return "无网络"
             when {
-                caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) -> "Wi-Fi"
-                caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) -> "移动网络"
-                caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) -> "有线网络"
+                caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) -> {
+                    LocalStreamProxyServer.setMeteredNetwork(false)
+                    "Wi-Fi"
+                }
+                caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) -> {
+                    LocalStreamProxyServer.setMeteredNetwork(false)
+                    "有线网络"
+                }
+                caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) -> {
+                    LocalStreamProxyServer.setMeteredNetwork(true)
+                    "移动网络"
+                }
                 caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN) -> "VPN"
                 else -> "已联网"
             }
@@ -981,10 +1012,12 @@ class NativePlayerActivity : AppCompatActivity() {
                 ViewGroup.LayoutParams.WRAP_CONTENT,
                 Gravity.TOP or Gravity.CENTER_HORIZONTAL
             ).apply {
-                topMargin = dp(48)
+                topMargin = dp(28)
                 marginStart = dp(24)
                 marginEnd = dp(24)
             }
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
         }
         videoStageContainer.addView(centerHud)
 
@@ -1232,7 +1265,7 @@ class NativePlayerActivity : AppCompatActivity() {
             adFilterOn = !adFilterOn
             updateTopBadges()
             val keepSec = lastKnownPositionSec
-            showHud(if (adFilterOn) "已开启 HLS 智能去广告" else "已关闭去广告")
+            showHud(if (adFilterOn) "去广告：开" else "去广告：关")
             playEpisode(activeLineIdx, activeEpIdx, keepSec, notifyDanmaku = false)
         }.apply {
             (layoutParams as? LinearLayout.LayoutParams)?.marginEnd = 0
@@ -1260,7 +1293,7 @@ class NativePlayerActivity : AppCompatActivity() {
                     refreshSystemStatusBar()
                 }
                 updateCenterPlayIndicator()
-                showHud(if (screenLocked) "已锁定屏幕，点击左侧锁图标解锁" else "已解锁屏幕")
+                showHud(if (screenLocked) "已锁屏" else "已解锁")
                 scheduleAutoHide()
             }
         }
@@ -2038,6 +2071,8 @@ class NativePlayerActivity : AppCompatActivity() {
                 val trackedMeasured = SharedNativeLineHealth.tracker.getMeasuredKbps(sourceId, eps.firstOrNull()?.url)
                 val probedMeasured = probedKbpsByLineKey[key] ?: 0.0
                 val finalMeasured = maxOf(safeMeasured, trackedMeasured, probedMeasured)
+                val incomingHeight = lObj.optInt("detectedHeight", 0)
+                val finalHeight = maxOf(incomingHeight, probedHeightByLineKey[key] ?: 0)
                 parsed.add(
                     NativeLine(
                         sourceId = sourceId,
@@ -2051,7 +2086,8 @@ class NativePlayerActivity : AppCompatActivity() {
                         needsSniff = lObj.optBoolean("needsSniff", false),
                         referer = lObj.optString("referer", ""),
                         episodes = eps,
-                        measuredKbps = finalMeasured
+                        measuredKbps = finalMeasured,
+                        detectedHeight = finalHeight
                     )
                 )
             }
@@ -2060,6 +2096,8 @@ class NativePlayerActivity : AppCompatActivity() {
     }
 
     private fun loadPayloadAndStart(obj: JSONObject) {
+        mediaKey = obj.optString("mediaKey", "")
+        githubProxyPrefix = obj.optString("githubProxyPrefix", "").trim()
         mediaTitle = obj.optString("title", "CineBox")
         mediaYear = obj.optString("year", "")
         mediaArea = obj.optString("area", "")
@@ -2089,13 +2127,23 @@ class NativePlayerActivity : AppCompatActivity() {
         skipOutroSec = skipObj?.optInt("outroSec", 0) ?: 0
 
         danmakuView.isDanmakuEnabled = obj.optBoolean("danmakuEnabled", true)
-        danmakuView.opacity = obj.optDouble("danmakuOpacity", 0.85).toFloat()
-        danmakuView.fontSizeSp = obj.optDouble("danmakuFontSize", 18.0).toFloat().coerceIn(14f, 26f)
+        danmakuView.opacity = obj.optDouble("danmakuOpacity", 0.85).toFloat().coerceIn(0.10f, 1.0f)
+        danmakuView.fontSizeSp = obj.optDouble("danmakuFontSize", 18.0).toFloat().coerceIn(12f, 28f)
+        val areaPct = obj.optInt("danmakuAreaPercent", 75).coerceIn(25, 100)
+        danmakuView.displayAreaRatio = areaPct / 100f
+        danmakuView.lineHeightScale = obj.optDouble("danmakuLineHeight", 1.35).toFloat().coerceIn(1.1f, 2.0f)
+        val rawSpeed = obj.optDouble("danmakuSpeed", 1.0).toFloat()
+        danmakuView.speedFactor = if (rawSpeed > 3f) 1.0f else rawSpeed.coerceIn(0.6f, 1.6f)
+        danmakuView.showTop = obj.optBoolean("danmakuShowTop", true)
+        danmakuView.showBottom = obj.optBoolean("danmakuShowBottom", true)
+        danmakuView.showScroll = obj.optBoolean("danmakuShowScroll", true)
+        danmakuView.colorEnabled = obj.optBoolean("danmakuColorEnabled", true)
         danmakuView.offsetSec = obj.optDouble("danmakuOffsetSec", 0.0).toFloat()
 
         val dmArr = obj.optJSONArray("danmakuItems")
         if (dmArr != null && dmArr.length() > 0) {
-            danmakuView.setItemsFromJson(dmArr.toString())
+            lastDanmakuItemsJson = dmArr.toString()
+            danmakuView.setItemsFromJson(lastDanmakuItemsJson)
         }
 
         lines = parseLinesArray(obj.optJSONArray("lines"))
@@ -2128,9 +2176,9 @@ class NativePlayerActivity : AppCompatActivity() {
                 playEpisode(activeLineIdx, activeEpIdx, pendingSeekSec, notifyDanmaku = true)
             }
         } else if (isLoadingLines) {
-            showLoading("正在聚合全网高清播放线路...")
+            showLoading("加载线路中...")
         } else {
-            showHud("暂未匹配到可播放线路")
+            showHud("暂无线路")
         }
 
         mainHandler.post(progressTicker)
@@ -2150,7 +2198,7 @@ class NativePlayerActivity : AppCompatActivity() {
         if (incoming.isEmpty()) {
             if (done && lines.isEmpty()) {
                 hideLoading()
-                showHud("暂未匹配到可播放线路，可返回搜索页手动筛选")
+                showHud("暂无线路")
             }
             rebuildPortraitLinesAndEpisodes()
             return
@@ -2219,10 +2267,6 @@ class NativePlayerActivity : AppCompatActivity() {
                 val targetIsPenalized = SharedNativeLineHealth.tracker.isPenalized(decision.line.sourceId, targetEpUrl)
                 if (isUpgradingMissing || !targetIsPenalized) {
                     val keepSec = if (isUpgradingMissing) pendingResumeSecForMissingEp else lastKnownPositionSec
-                    showHud(
-                        if (isUpgradingMissing) "已找到含 $targetEp 的源「${decision.line.sourceName}」，切换中..."
-                        else "已发现更优源「${decision.line.sourceName}」，自动切换..."
-                    )
                     pendingResumeSecForMissingEp = 0.0
                     playEpisode(decision.lineIndex, decision.episodeIndex, keepSec, notifyDanmaku = isUpgradingMissing)
                 }
@@ -2352,15 +2396,39 @@ class NativePlayerActivity : AppCompatActivity() {
         }
     }
 
+    private fun cleanLineNameAt(index: Int): String {
+        val names = NativeLineDisplay.buildCleanNames(lines)
+        return names.getOrNull(index) ?: lines.getOrNull(index)?.sourceName.orEmpty()
+    }
+
+    private fun notifyDanmakuSettingsChanged() {
+        val areaPct = (danmakuView.displayAreaRatio * 100f).toInt().coerceIn(25, 100)
+        val patch = JSObject().apply {
+            put("danmakuEnabled", danmakuView.isDanmakuEnabled)
+            put("danmakuOpacity", (danmakuView.opacity * 100).toInt() / 100.0)
+            put("danmakuFontSize", danmakuView.fontSizeSp.toInt())
+            put("danmakuAreaPercent", areaPct)
+            put("danmakuMarginBottom", "${(100 - areaPct).coerceAtLeast(0)}%")
+            put("danmakuLineHeight", (danmakuView.lineHeightScale * 100).toInt() / 100.0)
+            put("danmakuSpeed", (danmakuView.speedFactor * 100).toInt() / 100.0)
+            put("danmakuShowTop", danmakuView.showTop)
+            put("danmakuShowBottom", danmakuView.showBottom)
+            put("danmakuShowScroll", danmakuView.showScroll)
+            put("danmakuColorEnabled", danmakuView.colorEnabled)
+        }
+        CinePlayerPlugin.emitDanmakuSettingsChanged(patch)
+    }
+
     private fun rebuildPortraitLinesAndEpisodes() {
         val curLine = lines.getOrNull(activeLineIdx)
         val curEp = curLine?.episodes?.getOrNull(activeEpIdx)
         val curLen = curLine?.episodes?.size ?: 0
+        val cleanNames = NativeLineDisplay.buildCleanNames(lines)
 
         linesHeaderLabel.text = "播放线路 (${lines.size})"
         linesStatusBadge.text = if (isLoadingLines) "后台持续补源中..." else ""
 
-        // 1. 单行横向线路胶囊：源名 · XX集；含当前集靠前，缺当前集排末尾置灰
+        // 1. 单行横向线路胶囊：严格展示 源名 · 集数 · 下载速度 · 延迟；含当前集靠前，缺当前集排末尾置灰
         linesChipsRow.removeAllViews()
         if (lines.isEmpty()) {
             linesChipsRow.addView(TextView(this).apply {
@@ -2374,11 +2442,15 @@ class NativePlayerActivity : AppCompatActivity() {
             var activeChipView: View? = null
             for (item in ordered) {
                 val isCur = item.originalIndex == activeLineIdx
-                val label = if (item.hasCurrentEpisode) {
-                    "${item.line.sourceName} · ${item.line.episodes.size}集"
-                } else {
-                    "${item.line.sourceName} · ${item.line.episodes.size}集 · 缺当前集"
-                }
+                val cleanName = cleanNames.getOrNull(item.originalIndex) ?: item.line.sourceName
+                val kbps = maxOf(probedKbpsByLineKey[item.line.lineKey] ?: 0.0, item.line.measuredKbps)
+                val label = NativeLineDisplay.formatLineRow(
+                    cleanName = cleanName,
+                    episodeCount = item.line.episodes.size,
+                    measuredKbps = kbps,
+                    latencyMs = item.line.latencyMs,
+                    missingCurrentEp = !item.hasCurrentEpisode
+                )
                 val chip = TextView(this).apply {
                     text = label
                     setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
@@ -2415,7 +2487,7 @@ class NativePlayerActivity : AppCompatActivity() {
             }
         }
 
-        // 2. 单行横向选集方格（腾讯视频风）
+        // 2. 单行横向选集：常规短集号保持紧凑方格，长标题综艺自动切换为完整宽卡片（不截断）
         episodesSquaresRow.removeAllViews()
         if (curLine == null || curLine.episodes.isEmpty()) {
             episodesHeaderLabel.text = "选集"
@@ -2427,19 +2499,22 @@ class NativePlayerActivity : AppCompatActivity() {
                 setPadding(dp(4), dp(8), dp(4), dp(8))
             })
         } else {
+            val isLongList = NativeLineDisplay.isLongEpisodeList(curLine.episodes)
             val rem = curLine.remarks.takeIf { it.isNotBlank() }?.let { " · $it" } ?: ""
             episodesHeaderLabel.text = "选集$rem"
             episodesAllBtn.text = "共 ${curLine.episodes.size} 集 · 全部 >"
             var activeEpView: View? = null
             curLine.episodes.forEachIndexed { idx, ep ->
                 val isCur = idx == activeEpIdx
-                val shortLabel = NativeEpisodeMatcher.shortEpisodeLabel(ep.name, idx)
+                val epLabel = NativeEpisodeMatcher.shortEpisodeLabel(ep.name, idx, allowFullText = isLongList)
                 val box = TextView(this).apply {
-                    text = shortLabel
-                    gravity = Gravity.CENTER
-                    maxLines = 1
-                    minWidth = dp(48)
-                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+                    text = epLabel
+                    gravity = if (isLongList) Gravity.CENTER_VERTICAL or Gravity.START else Gravity.CENTER
+                    maxLines = if (isLongList) 2 else 1
+                    ellipsize = TextUtils.TruncateAt.END
+                    minWidth = if (isLongList) dp(104) else dp(48)
+                    if (isLongList) maxWidth = dp(188)
+                    setTextSize(TypedValue.COMPLEX_UNIT_SP, if (isLongList) 12f else 13f)
                     typeface = if (isCur) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
                     setTextColor(if (isCur) colorBrandSoftText else colorText)
                     background = if (isCur) {
@@ -2447,10 +2522,10 @@ class NativePlayerActivity : AppCompatActivity() {
                     } else {
                         pillBg(colorCard, 10, colorBorder)
                     }
-                    setPadding(dp(12), dp(10), dp(12), dp(10))
+                    setPadding(dp(11), dp(8), dp(11), dp(8))
                     layoutParams = LinearLayout.LayoutParams(
                         ViewGroup.LayoutParams.WRAP_CONTENT,
-                        dp(42)
+                        if (isLongList) dp(48) else dp(42)
                     ).apply { marginEnd = dp(8) }
                     setOnClickListener {
                         if (idx != activeEpIdx) {
@@ -2562,12 +2637,13 @@ class NativePlayerActivity : AppCompatActivity() {
         val curLen = curLine?.episodes?.size ?: 0
         val matchedEpIdx = NativeEpisodeMatcher.matchEpisodeIndex(targetLine, curEp?.name, curLen)
 
+        val targetClean = cleanLineNameAt(targetLineIdx)
         if (matchedEpIdx >= 0) {
             val keepSec = lastKnownPositionSec
             desiredEpisodeName = targetLine.episodes[matchedEpIdx].name
             pendingResumeSecForMissingEp = 0.0
             playEpisode(targetLineIdx, matchedEpIdx, keepSec, notifyDanmaku = false)
-            showHud("已无缝切至 ${targetLine.sourceName}")
+            showHud("已无缝切至 $targetClean")
         } else {
             val fallbackEpIdx = (targetLine.episodes.size - 1).coerceAtLeast(0)
             val fallbackEp = targetLine.episodes[fallbackEpIdx]
@@ -2576,7 +2652,7 @@ class NativePlayerActivity : AppCompatActivity() {
             playEpisode(targetLineIdx, fallbackEpIdx, 0.0, notifyDanmaku = true)
             Toast.makeText(
                 this,
-                "「${targetLine.sourceName}」暂缺 ${curEp?.name ?: "当前集"}，已切至 ${fallbackEp.name}",
+                "「$targetClean」暂缺 ${curEp?.name ?: "当前集"}，已切至 ${fallbackEp.name}",
                 Toast.LENGTH_SHORT
             ).show()
         }
@@ -2615,8 +2691,8 @@ class NativePlayerActivity : AppCompatActivity() {
                     override fun onPlaybackStateChanged(state: Int) {
                         when (state) {
                             Player.STATE_BUFFERING -> {
-                                showLoading("正在缓冲视频流...")
-                                if (canAutoStartPlayback() && player.playWhenReady && activeCastDevice == null) {
+                                showLoading("缓冲中...")
+                                if (canAutoStartPlayback() && player.playWhenReady && !isCasting) {
                                     val trigger = stallDetector.onBufferingStart()
                                     if (trigger != null) {
                                         handleStallTriggered(trigger)
@@ -2630,13 +2706,11 @@ class NativePlayerActivity : AppCompatActivity() {
                                 if (pendingSeekSec > 3.0) {
                                     player.seekTo((pendingSeekSec * 1000).toLong())
                                     danmakuView.seekTo(pendingSeekSec)
-                                    showHud("已续播至 ${formatTime(pendingSeekSec.toLong())}")
                                     pendingSeekSec = 0.0
                                     skipIntroApplied = true
                                 } else if (!skipIntroApplied && skipIntroSec > 0 && player.duration > (skipIntroSec + 10) * 1000L) {
                                     player.seekTo(skipIntroSec * 1000L)
                                     danmakuView.seekTo(skipIntroSec.toDouble())
-                                    showHud("已自动跳过片头 ${skipIntroSec}s")
                                     skipIntroApplied = true
                                 }
                                 player.playbackParameters = PlaybackParameters(currentSpeed)
@@ -2664,15 +2738,34 @@ class NativePlayerActivity : AppCompatActivity() {
                             danmakuView.postInvalidateOnAnimation()
                             stallDetector.onPlaying()
                             hideSlowBufferBanner()
+                            LocalStreamProxyServer.setPausedStealMode(false)
                         } else if (!player.playWhenReady) {
                             stallDetector.onPaused()
                             hideSlowBufferBanner()
+                            // 仅前台手动暂停且未投屏时触发 Wi-Fi 暂停偷缓冲
+                            LocalStreamProxyServer.setPausedStealMode(isInForeground && !isCasting)
                         }
                         updatePlayButton()
                     }
 
                     override fun onTracksChanged(tracks: Tracks) {
                         extractHlsQualities(tracks)
+                    }
+
+                    override fun onVideoSizeChanged(videoSize: VideoSize) {
+                        val h = videoSize.height
+                        if (h > 0) {
+                            val curLine = lines.getOrNull(activeLineIdx)
+                            if (curLine != null) {
+                                probedHeightByLineKey[curLine.lineKey] = h
+                                if (curLine.detectedHeight != h) {
+                                    lines = lines.mapIndexed { i, ln ->
+                                        if (i == activeLineIdx) ln.copy(detectedHeight = h) else ln
+                                    }
+                                }
+                            }
+                            qualityBtn.text = VideoResolutionParser.heightToLabel(h).ifEmpty { "高清" }
+                        }
                     }
 
                     override fun onPlayerError(error: PlaybackException) {
@@ -2702,10 +2795,9 @@ class NativePlayerActivity : AppCompatActivity() {
                             failedIndices = failedLineIndices
                         )
                         if (fallback != null) {
-                            showHud("当前线路异常，自动切换至「${fallback.line.sourceName}」...")
                             playEpisode(fallback.lineIndex, fallback.episodeIndex, lastKnownPositionSec, notifyDanmaku = false)
                         } else {
-                            showHud("当前线路异常，其余备用线路暂缺当前集，请手动选源")
+                            showHud("线路异常，请手动切源")
                         }
                     }
                 })
@@ -2720,13 +2812,7 @@ class NativePlayerActivity : AppCompatActivity() {
                     val fmt = group.getTrackFormat(tIdx)
                     val h = fmt.height
                     if (h > 0) {
-                        val label = when {
-                            h >= 2000 -> "4K 超清"
-                            h >= 1400 -> "2K 高清"
-                            h >= 1000 -> "1080P 蓝光"
-                            h >= 680 -> "720P 高清"
-                            else -> "${h}P"
-                        }
+                        val label = VideoResolutionParser.heightToLabel(h).ifEmpty { "${h}P" }
                         if (list.none { it.height == h }) {
                             list.add(QualityTrackOption(label, h, gIdx, tIdx))
                         }
@@ -2737,12 +2823,16 @@ class NativePlayerActivity : AppCompatActivity() {
         hlsTracks = list.sortedByDescending { it.height }
         val activeFmt = exoPlayer?.videoFormat
         if (activeFmt != null && activeFmt.height > 0) {
-            qualityBtn.text = when {
-                activeFmt.height >= 2000 -> "4K"
-                activeFmt.height >= 1000 -> "1080P"
-                activeFmt.height >= 680 -> "720P"
-                else -> "${activeFmt.height}P"
+            val curLine = lines.getOrNull(activeLineIdx)
+            if (curLine != null) {
+                probedHeightByLineKey[curLine.lineKey] = activeFmt.height
+                if (curLine.detectedHeight != activeFmt.height) {
+                    lines = lines.mapIndexed { i, ln ->
+                        if (i == activeLineIdx) ln.copy(detectedHeight = activeFmt.height) else ln
+                    }
+                }
             }
+            qualityBtn.text = VideoResolutionParser.heightToLabel(activeFmt.height).ifEmpty { "高清" }
         }
     }
 
@@ -2782,7 +2872,7 @@ class NativePlayerActivity : AppCompatActivity() {
 
         val ref = ep.referer.ifBlank { line.referer }
         if (ep.needsSniff || line.needsSniff) {
-            showLoading("正在嗅探高清播放流...")
+            showLoading("解析中...")
             AndroidStreamSniffer.sniff(this, ep.url, ref, 13000L) { streamUrl, finalRef, err ->
                 if (isFinishing || isDestroyed) return@sniff
                 if (!streamUrl.isNullOrBlank()) {
@@ -2802,10 +2892,9 @@ class NativePlayerActivity : AppCompatActivity() {
                         )
                     } else null
                     if (fallback != null) {
-                        showHud("流嗅探超时，自动切换至「${fallback.line.sourceName}」...")
                         playEpisode(fallback.lineIndex, fallback.episodeIndex, seekSec, notifyDanmaku = false)
                     } else {
-                        showHud(err ?: "流嗅探超时，请尝试其他线路")
+                        showHud(err ?: "解析超时，请切换线路")
                     }
                 }
             }
@@ -2842,6 +2931,7 @@ class NativePlayerActivity : AppCompatActivity() {
         if (!trimmed.startsWith("http://", ignoreCase = true) && !trimmed.startsWith("https://", ignoreCase = true)) {
             return trimmed
         }
+        LocalStreamProxyServer.configureDiskCache(cacheDir)
         val port = LocalStreamProxyServer.start()
         val encUrl = URLEncoder.encode(trimmed, "UTF-8")
         val refPart = if (referer.isNotBlank()) "&referer=${URLEncoder.encode(referer, "UTF-8")}" else ""
@@ -2861,6 +2951,13 @@ class NativePlayerActivity : AppCompatActivity() {
         pendingSeekSec = seekSec
 
         // 若当前正处于电视投屏模式：本机保持静音暂停，直接将新集/新源无缝续推到同一台电视
+        val cineTv = activeCineCastDevice
+        if (cineTv != null) {
+            hideLoading()
+            pauseAndSilence()
+            pushCurrentMediaToCineTv(cineTv, seekSec)
+            return
+        }
         val castDev = activeCastDevice
         if (castDev != null) {
             hideLoading()
@@ -2952,10 +3049,16 @@ class NativePlayerActivity : AppCompatActivity() {
     private fun updateTopBadges() {
         val curLine = lines.getOrNull(activeLineIdx)
         val curEp = curLine?.episodes?.getOrNull(activeEpIdx)
+        val cleanName = cleanLineNameAt(activeLineIdx)
         titleText.text = if (curEp != null) "$mediaTitle · ${curEp.name}" else mediaTitle
-        subtitleText.text = curLine?.let { "${it.sourceName} · ${it.episodes.size}集" } ?: ""
+        subtitleText.text = curLine?.let { "$cleanName · ${it.episodes.size}集" } ?: ""
         adFilterBtn.text = if (adFilterOn) "去广告:开" else "去广告:关"
-        qualityBtn.text = curLine?.qualityLabel?.take(6) ?: "清晰度"
+        val curHeight = curLine?.let { maxOf(it.detectedHeight, probedHeightByLineKey[it.lineKey] ?: 0) } ?: 0
+        qualityBtn.text = if (curLine != null) {
+            VideoResolutionParser.resolveQualityText(curHeight, curLine.qualityLabel, curLine.remarks)
+        } else {
+            "清晰度"
+        }
     }
 
     private fun updateDanmakuBadge() {
@@ -2981,7 +3084,7 @@ class NativePlayerActivity : AppCompatActivity() {
             !p.isPlaying &&
             ((p.playbackState == Player.STATE_READY && !p.playWhenReady) || p.playbackState == Player.STATE_ENDED)
         val shouldShow = isPausedOrEnded &&
-            activeCastDevice == null &&
+            !isCasting &&
             loadingView.visibility != View.VISIBLE &&
             !screenLocked &&
             !inPip
@@ -3009,11 +3112,13 @@ class NativePlayerActivity : AppCompatActivity() {
 
         val candidates = mutableListOf<StreamProbeCandidateItem>()
         for (i in lines.indices) {
-            if (candidates.size >= 4) break
+            if (candidates.size >= 12) break
             if (i == activeLineIdx || i in failedLineIndices) continue
             val line = lines[i]
             if (line.needsSniff) continue
-            if ((probedKbpsByLineKey[line.lineKey] ?: 0.0) > 0.0) continue
+            val hasSpeed = (probedKbpsByLineKey[line.lineKey] ?: 0.0) > 0.0
+            val hasHeight = (probedHeightByLineKey[line.lineKey] ?: line.detectedHeight) > 0
+            if (hasSpeed && hasHeight) continue
             val matchedEpIdx = NativeEpisodeMatcher.matchEpisodeIndex(line, curEp.name, curLen)
             if (matchedEpIdx < 0) continue
             val ep = line.episodes.getOrNull(matchedEpIdx) ?: continue
@@ -3034,13 +3139,27 @@ class NativePlayerActivity : AppCompatActivity() {
             timeoutMs = 3500L,
             isCancelled = { isFinishing || isDestroyed || probeGeneration.get() != gen }
         ) { item, outcome ->
-            if (outcome.ok && outcome.kbps > 0.0) {
-                probedKbpsByLineKey[item.lineKey] = outcome.kbps
-                SharedNativeLineHealth.tracker.recordSpeed(item.sourceId, outcome.kbps, item.url)
+            if (outcome.ok) {
+                if (outcome.kbps > 0.0) {
+                    probedKbpsByLineKey[item.lineKey] = outcome.kbps
+                    SharedNativeLineHealth.tracker.recordSpeed(item.sourceId, outcome.kbps, item.url)
+                }
+                if (outcome.videoHeight > 0) {
+                    probedHeightByLineKey[item.lineKey] = outcome.videoHeight
+                }
                 runOnUiThread {
                     if (isFinishing || isDestroyed || probeGeneration.get() != gen) return@runOnUiThread
                     lines = lines.map { ln ->
-                        if (ln.lineKey == item.lineKey) ln.copy(measuredKbps = outcome.kbps) else ln
+                        if (ln.lineKey == item.lineKey) {
+                            ln.copy(
+                                measuredKbps = if (outcome.kbps > 0.0) outcome.kbps else ln.measuredKbps,
+                                detectedHeight = if (outcome.videoHeight > 0) outcome.videoHeight else ln.detectedHeight,
+                                latencyMs = if (ln.latencyMs <= 0 && outcome.ttfbMs > 0) outcome.ttfbMs else ln.latencyMs
+                            )
+                        } else ln
+                    }
+                    if (detailSection.visibility == View.VISIBLE && sheetContainer.visibility != View.VISIBLE) {
+                        rebuildPortraitLinesAndEpisodes()
                     }
                 }
             }
@@ -3070,7 +3189,7 @@ class NativePlayerActivity : AppCompatActivity() {
     }
 
     private fun handleStallTriggered(reason: StallTriggerReason) {
-        if (!canAutoStartPlayback() || activeCastDevice != null) return
+        if (!canAutoStartPlayback() || isCasting) return
         val curLine = lines.getOrNull(activeLineIdx) ?: return
         val curEp = curLine.episodes.getOrNull(activeEpIdx) ?: return
 
@@ -3112,16 +3231,16 @@ class NativePlayerActivity : AppCompatActivity() {
             StallTriggerReason.LOW_SPEED -> "带宽过低"
         }
 
+        val targetClean = cleanLineNameAt(candidate.lineIndex)
         if (!userManuallySwitchedLine) {
-            // 默认自动选源态：检测到卡顿直接无缝切往最快同集备源
+            // 默认自动选源态：检测到卡顿直接静默切往最快同集备源
             hideSlowBufferBanner()
-            showHud("检测到${reasonLabel}，已自动切至「${targetLine.sourceName}$speedHint」")
             playEpisode(candidate.lineIndex, candidate.episodeIndex, lastKnownPositionSec, notifyDanmaku = false)
         } else {
             // 用户手动指定源态：不强切，顶部弹出可点击实测速度切源提示
             slowBufferTargetLineIdx = candidate.lineIndex
             slowBufferTargetEpIdx = candidate.episodeIndex
-            slowBufferBanner.text = "当前源${reasonLabel} · 点此切至「${targetLine.sourceName}$speedHint」"
+            slowBufferBanner.text = "当前源${reasonLabel} · 切至 $targetClean$speedHint"
             slowBufferBanner.visibility = View.VISIBLE
         }
     }
@@ -3131,11 +3250,7 @@ class NativePlayerActivity : AppCompatActivity() {
         val tEp = slowBufferTargetEpIdx
         hideSlowBufferBanner()
         if (tLine < 0 || tEp < 0) return
-        val targetLine = lines.getOrNull(tLine) ?: return
-        val kbps = maxOf(probedKbpsByLineKey[targetLine.lineKey] ?: 0.0, targetLine.measuredKbps)
-        val speedLabel = formatSpeedLabel(kbps)
-        val hint = if (speedLabel.isNotEmpty()) "（$speedLabel）" else ""
-        showHud("正在无缝切至「${targetLine.sourceName}」$hint...")
+        if (lines.getOrNull(tLine) == null) return
         playEpisode(tLine, tEp, lastKnownPositionSec, notifyDanmaku = false)
     }
 
@@ -3318,20 +3433,24 @@ class NativePlayerActivity : AppCompatActivity() {
     }
 
     private fun openAllLinesSheet() {
-        openSheet("全部播放线路 (${lines.size})") { box, dark ->
+        openSheet("全部线路 (${lines.size})") { box, dark ->
             val curLine = lines.getOrNull(activeLineIdx)
             val curEp = curLine?.episodes?.getOrNull(activeEpIdx)
             val ordered = NativeEpisodeMatcher.orderLinesForDisplay(lines, curEp?.name, curLine?.episodes?.size ?: 0)
-            box.addView(makeSheetSection("含当前集的线路排在前面（切线保持秒数）", dark))
+            val cleanNames = NativeLineDisplay.buildCleanNames(lines)
             ordered.forEach { item ->
                 val isCur = item.originalIndex == activeLineIdx
-                val suffix = if (item.hasCurrentEpisode) {
-                    "${item.line.episodes.size}集 · ${item.line.qualityLabel}"
-                } else {
-                    "${item.line.episodes.size}集 · 缺当前集"
-                }
+                val cleanName = cleanNames.getOrNull(item.originalIndex) ?: item.line.sourceName
+                val kbps = maxOf(probedKbpsByLineKey[item.line.lineKey] ?: 0.0, item.line.measuredKbps)
+                val label = NativeLineDisplay.formatLineRow(
+                    cleanName = cleanName,
+                    episodeCount = item.line.episodes.size,
+                    measuredKbps = kbps,
+                    latencyMs = item.line.latencyMs,
+                    missingCurrentEp = !item.hasCurrentEpisode
+                )
                 box.addView(
-                    makeSheetRow("${item.line.sourceName} · $suffix", isCur, dark, dimmed = !item.hasCurrentEpisode) {
+                    makeSheetRow(label, isCur, dark, dimmed = !item.hasCurrentEpisode) {
                         closeSheet()
                         switchLineManually(item.originalIndex)
                     }
@@ -3353,7 +3472,7 @@ class NativePlayerActivity : AppCompatActivity() {
             (displayIdx / pageSize).coerceIn(0, totalGroups - 1)
         }
 
-        openSheet("全部选集 · 共 $total 集（${curLine.sourceName}）") { box, dark ->
+        openSheet("全部选集 · 共 $total 集（${cleanLineNameAt(activeLineIdx)}）") { box, dark ->
             buildUniformEpisodeGrid(
                 box = box,
                 dark = dark,
@@ -3393,7 +3512,7 @@ class NativePlayerActivity : AppCompatActivity() {
             ).apply { bottomMargin = dp(10) }
         }
         val countTv = TextView(this).apply {
-            text = "当前线路：${curLine.sourceName} · 共 $total 集"
+            text = "当前线路：${cleanLineNameAt(activeLineIdx)} · 共 $total 集"
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
             setTextColor(if (dark) Color.argb(185, 220, 226, 224) else colorMuted)
             maxLines = 1
@@ -3468,8 +3587,9 @@ class NativePlayerActivity : AppCompatActivity() {
 
         val startIdx = safeGroup * pageSize
         val endIdx = min(total, startIdx + pageSize)
-        val cols = 4
-        val cellHeight = dp(44)
+        val isLongList = NativeLineDisplay.isLongEpisodeList(curLine.episodes)
+        val cols = if (isLongList) 2 else 4
+        val cellHeight = if (isLongList) dp(52) else dp(44)
         var row: LinearLayout? = null
         val pageCount = endIdx - startIdx
 
@@ -3488,11 +3608,11 @@ class NativePlayerActivity : AppCompatActivity() {
             }
             val isCur = realIdx == activeEpIdx
             val cell = TextView(this).apply {
-                text = NativeEpisodeMatcher.shortEpisodeLabel(ep.name, realIdx)
-                gravity = Gravity.CENTER
-                maxLines = 1
+                text = NativeEpisodeMatcher.shortEpisodeLabel(ep.name, realIdx, allowFullText = isLongList)
+                gravity = if (isLongList) Gravity.CENTER_VERTICAL or Gravity.START else Gravity.CENTER
+                maxLines = if (isLongList) 2 else 1
                 ellipsize = TextUtils.TruncateAt.END
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, if (isLongList) 12f else 12.5f)
                 typeface = if (isCur) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
                 setTextColor(
                     if (isCur) Color.WHITE
@@ -3504,7 +3624,7 @@ class NativePlayerActivity : AppCompatActivity() {
                     10,
                     if (!isCur && !dark) colorBorder else 0
                 )
-                setPadding(dp(4), 0, dp(4), 0)
+                setPadding(if (isLongList) dp(10) else dp(4), dp(4), if (isLongList) dp(10) else dp(4), dp(4))
                 layoutParams = LinearLayout.LayoutParams(0, cellHeight, 1f).apply {
                     marginEnd = if (offset % cols < cols - 1) dp(7) else 0
                 }
@@ -3609,14 +3729,18 @@ class NativePlayerActivity : AppCompatActivity() {
                     curEp?.name,
                     curLine?.episodes?.size ?: 0
                 )
-                box.addView(makeSheetSection("播放线路（含当前集靠前，切换保持进度）", dark))
+                val cleanNames = NativeLineDisplay.buildCleanNames(lines)
                 ordered.forEach { item ->
                     val isCur = item.originalIndex == activeLineIdx
-                    val desc = if (item.hasCurrentEpisode) {
-                        "${item.line.sourceName} · ${item.line.episodes.size}集"
-                    } else {
-                        "${item.line.sourceName} · ${item.line.episodes.size}集 · 缺当前集"
-                    }
+                    val cleanName = cleanNames.getOrNull(item.originalIndex) ?: item.line.sourceName
+                    val kbps = maxOf(probedKbpsByLineKey[item.line.lineKey] ?: 0.0, item.line.measuredKbps)
+                    val desc = NativeLineDisplay.formatLineRow(
+                        cleanName = cleanName,
+                        episodeCount = item.line.episodes.size,
+                        measuredKbps = kbps,
+                        latencyMs = item.line.latencyMs,
+                        missingCurrentEp = !item.hasCurrentEpisode
+                    )
                     box.addView(makeSheetRow(desc, isCur, dark, dimmed = !item.hasCurrentEpisode) {
                         closeSheet()
                         switchLineManually(item.originalIndex)
@@ -3668,7 +3792,7 @@ class NativePlayerActivity : AppCompatActivity() {
             }
         }
         castRemoteModeBadge = TextView(this).apply {
-            text = "代理加速"
+            text = "代理"
             setTextColor(Color.WHITE)
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f)
             typeface = Typeface.DEFAULT_BOLD
@@ -3701,7 +3825,7 @@ class NativePlayerActivity : AppCompatActivity() {
             ellipsize = TextUtils.TruncateAt.END
         }
         castRemoteStateText = TextView(this).apply {
-            text = "正在推送视频流到电视..."
+            text = "连接中..."
             gravity = Gravity.CENTER
             setTextColor(Color.argb(200, 210, 218, 215))
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
@@ -3721,7 +3845,7 @@ class NativePlayerActivity : AppCompatActivity() {
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply { bottomMargin = dp(6) }
+            ).apply { bottomMargin = dp(8) }
         }
         castRemoteSeekBar = SeekBar(this).apply {
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
@@ -3743,6 +3867,13 @@ class NativePlayerActivity : AppCompatActivity() {
                     val sec = sb?.progress?.toLong() ?: 0L
                     castPositionSec = sec
                     lastKnownPositionSec = sec.toDouble()
+                    val cineTv = activeCineCastDevice
+                    if (cineTv != null) {
+                        castExecutor.execute {
+                            CineCastClient.sendControl(cineTv, "seek", positionSec = sec.toDouble())
+                        }
+                        return
+                    }
                     val dev = activeCastDevice ?: return
                     castExecutor.execute {
                         DlnaController.seek(dev, sec)
@@ -3761,51 +3892,40 @@ class NativePlayerActivity : AppCompatActivity() {
         seekRow.addView(castRemoteTimeText)
         castRemoteOverlay.addView(seekRow)
 
-        // 底部遥控操作按钮行
-        val btnScroll = HorizontalScrollView(this).apply {
-            isHorizontalScrollBarEnabled = false
+        // 底部遥控操作按钮（移除音量键，5 枚核心按钮单行居中零溢出）
+        val btnRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT
             )
-        }
-        val btnRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
         }
 
         fun makeCastChip(label: String, bgColor: Int, strokeColor: Int = 0, onClick: () -> Unit): TextView {
             return TextView(this).apply {
                 text = label
                 setTextColor(Color.WHITE)
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
                 typeface = Typeface.DEFAULT_BOLD
+                maxLines = 1
                 background = pillBg(bgColor, 14, strokeColor)
-                setPadding(dp(11), dp(6), dp(11), dp(6))
+                setPadding(dp(9), dp(5), dp(9), dp(5))
                 layoutParams = LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.WRAP_CONTENT,
                     ViewGroup.LayoutParams.WRAP_CONTENT
-                ).apply { marginEnd = dp(7) }
+                ).apply { marginEnd = dp(6) }
                 setOnClickListener { onClick() }
             }
         }
 
         castRemotePlayPauseBtn = makeCastChip("暂停", colorBrand) { toggleCastPlayPause() }
-        val volDownBtn = makeCastChip("音量-", Color.argb(55, 255, 255, 255), Color.argb(65, 255, 255, 255)) {
-            adjustCastVolume(-5)
-        }
-        castRemoteVolText = TextView(this).apply {
-            text = "50%"
-            setTextColor(Color.argb(215, 230, 235, 232))
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply { marginEnd = dp(7) }
-        }
-        val volUpBtn = makeCastChip("音量+", Color.argb(55, 255, 255, 255), Color.argb(65, 255, 255, 255)) {
-            adjustCastVolume(5)
-        }
+        castRemoteSpeedBtn = makeCastChip("1.0x", Color.argb(55, 255, 255, 255), Color.argb(65, 255, 255, 255)) {
+            cycleCastTvSpeed()
+        }.apply { visibility = View.GONE }
+        castRemoteDanmakuBtn = makeCastChip("弹幕:开", Color.argb(70, 22, 163, 74), Color.argb(120, 74, 222, 128)) {
+            toggleCastTvDanmaku()
+        }.apply { visibility = View.GONE }
         val switchDevBtn = makeCastChip("换设备", Color.argb(55, 255, 255, 255), Color.argb(65, 255, 255, 255)) {
             openCastDeviceSheet()
         }
@@ -3819,18 +3939,127 @@ class NativePlayerActivity : AppCompatActivity() {
             (layoutParams as? LinearLayout.LayoutParams)?.marginEnd = 0
         }
 
-        listOf(castRemotePlayPauseBtn, volDownBtn, castRemoteVolText, volUpBtn, switchDevBtn, exitCastBtn)
-            .forEach { btnRow.addView(it) }
-        btnScroll.addView(btnRow)
-        castRemoteOverlay.addView(btnScroll)
+        listOf(
+            castRemotePlayPauseBtn,
+            castRemoteSpeedBtn,
+            castRemoteDanmakuBtn,
+            switchDevBtn,
+            exitCastBtn
+        ).forEach { btnRow.addView(it) }
+        castRemoteOverlay.addView(btnRow)
     }
 
     private fun openCastDeviceSheet() {
-        val discovered = mutableListOf<DlnaDevice>()
+        cancelCineCastScan?.invoke()
+        dlnaDiscovery?.stopScan()
+
+        val discoveredTv = mutableListOf<CineCastDevice>()
+        val discoveredDlna = mutableListOf<DlnaDevice>()
         val lanIp = LocalStreamProxyServer.getLanIpAddress()
 
-        openSheet("投屏到电视（DLNA）") { box, dark ->
-            // 代理加速 vs 直连双模切换卡片
+        openSheet("投屏到电视") { box, dark ->
+            // ===== 区块 1：CineBox TV =====
+            val tvHeaderRow = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                ).apply { bottomMargin = dp(6) }
+            }
+            val tvHeaderTitle = TextView(this).apply {
+                text = "CineBox TV"
+                setTextColor(colorBrand)
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+                typeface = Typeface.DEFAULT_BOLD
+                maxLines = 1
+                ellipsize = TextUtils.TruncateAt.END
+                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                    marginEnd = dp(8)
+                }
+            }
+            val manualIpBtn = TextView(this).apply {
+                text = "手动输入 IP"
+                setTextColor(Color.WHITE)
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
+                typeface = Typeface.DEFAULT_BOLD
+                background = pillBg(colorBrand, 10)
+                setPadding(dp(9), dp(4), dp(9), dp(4))
+                setOnClickListener { promptManualCineTvIp() }
+            }
+            tvHeaderRow.addView(tvHeaderTitle)
+            tvHeaderRow.addView(manualIpBtn)
+            box.addView(tvHeaderRow)
+
+            val tvListHolder = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                ).apply { bottomMargin = dp(12) }
+            }
+            box.addView(tvListHolder)
+
+            fun renderCineTvList(finished: Boolean) {
+                tvListHolder.removeAllViews()
+                if (discoveredTv.isEmpty()) {
+                    val emptyTv = TextView(this).apply {
+                        text = if (finished) "未发现设备，可手动输入 IP" else "正在扫描..."
+                        setTextColor(if (dark) Color.argb(170, 210, 224, 218) else colorMuted)
+                        setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
+                        background = pillBg(
+                            if (dark) Color.argb(28, 34, 197, 94) else colorBrandSoft,
+                            10,
+                            if (dark) Color.argb(55, 34, 197, 94) else colorBorder
+                        )
+                        setPadding(dp(10), dp(9), dp(10), dp(9))
+                    }
+                    tvListHolder.addView(emptyTv)
+                    return
+                }
+                for (tv in discoveredTv) {
+                    val isCurrent = activeCineCastDevice?.id == tv.id
+                    val badge = buildString {
+                        append(tv.hostIp)
+                        if (tv.version.isNotBlank()) append(" · v").append(tv.version)
+                        if (isCurrent) append(" · 已连接")
+                    }
+                    tvListHolder.addView(makeSheetRow("${tv.name}（$badge）", isCurrent, dark) {
+                        closeSheet()
+                        startCastingToCineTv(tv)
+                    })
+                }
+            }
+
+            activeCineCastDevice?.let { cur -> discoveredTv.add(cur) }
+            renderCineTvList(finished = false)
+
+            cancelCineCastScan = CineCastClient.discover(
+                context = this,
+                timeoutMs = 1800L,
+                onFound = { tv ->
+                    if (sheetContainer.visibility != View.VISIBLE) return@discover
+                    val isLoopback = tv.hostIp == "127.0.0.1"
+                    val sameNameLan = discoveredTv.any { it.name == tv.name && it.hostIp != "127.0.0.1" }
+                    if (isLoopback && sameNameLan) return@discover
+                    if (!isLoopback) {
+                        discoveredTv.removeAll { it.name == tv.name && it.hostIp == "127.0.0.1" }
+                    }
+                    if (discoveredTv.none { it.id == tv.id }) {
+                        discoveredTv.add(tv)
+                        renderCineTvList(finished = false)
+                    }
+                },
+                onFinished = { _ ->
+                    if (sheetContainer.visibility != View.VISIBLE) return@discover
+                    renderCineTvList(finished = true)
+                }
+            )
+
+            // ===== 区块 2：传统 DLNA =====
+            box.addView(makeSheetSection("传统 DLNA", dark))
+
+            // 代理 vs 直连双模切换卡片（精简无冗余说明）
             val modeCard = LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
@@ -3839,39 +4068,21 @@ class NativePlayerActivity : AppCompatActivity() {
                     12,
                     if (dark) Color.argb(55, 255, 255, 255) else colorBorder
                 )
-                setPadding(dp(12), dp(10), dp(12), dp(10))
+                setPadding(dp(12), dp(9), dp(12), dp(9))
                 layoutParams = LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT,
                     ViewGroup.LayoutParams.WRAP_CONTENT
                 ).apply { bottomMargin = dp(10) }
             }
-            val modeInfoCol = LinearLayout(this).apply {
-                orientation = LinearLayout.VERTICAL
+            val modeTitle = TextView(this).apply {
+                text = if (castUseProxy) "代理投屏" else "直连投屏"
+                setTextColor(if (dark) Color.WHITE else colorText)
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
+                typeface = Typeface.DEFAULT_BOLD
                 layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
                     marginEnd = dp(8)
                 }
             }
-            val modeTitle = TextView(this).apply {
-                text = if (castUseProxy) "手机局域网代理投屏（推荐）" else "电视直连原始流"
-                setTextColor(if (dark) Color.WHITE else colorText)
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
-                typeface = Typeface.DEFAULT_BOLD
-            }
-            val modeSub = TextView(this).apply {
-                text = if (castUseProxy) {
-                    "通吃防盗链高清源 · 去广告 · 并发预取抗卡顿"
-                } else {
-                    "电视直接拉流，手机退出不中断（防盗链源可能无法起播）"
-                }
-                setTextColor(if (dark) Color.argb(175, 215, 222, 220) else colorMuted)
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
-                layoutParams = LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT,
-                    ViewGroup.LayoutParams.WRAP_CONTENT
-                ).apply { topMargin = dp(2) }
-            }
-            modeInfoCol.addView(modeTitle)
-            modeInfoCol.addView(modeSub)
 
             val modeToggleBtn = TextView(this).apply {
                 text = if (castUseProxy) "切直连" else "切代理"
@@ -3885,7 +4096,7 @@ class NativePlayerActivity : AppCompatActivity() {
                     openCastDeviceSheet()
                 }
             }
-            modeCard.addView(modeInfoCol)
+            modeCard.addView(modeTitle)
             modeCard.addView(modeToggleBtn)
             box.addView(modeCard)
 
@@ -3899,7 +4110,7 @@ class NativePlayerActivity : AppCompatActivity() {
                 ).apply { bottomMargin = dp(8) }
             }
             val statusLabel = TextView(this).apply {
-                text = if (lanIp != null) "正在扫描同局域网电视（本机 $lanIp）..." else "未检测到 Wi-Fi 局域网，请确认手机与电视连接同一 Wi-Fi"
+                text = if (lanIp != null) "正在扫描（$lanIp）..." else "未连接 Wi-Fi"
                 setTextColor(if (dark) Color.argb(190, 220, 228, 225) else colorMuted)
                 setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
                 layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
@@ -3929,22 +4140,10 @@ class NativePlayerActivity : AppCompatActivity() {
 
             fun renderDevices(finished: Boolean) {
                 listHolder.removeAllViews()
-                if (discovered.isEmpty()) {
-                    val emptyTv = TextView(this).apply {
-                        text = if (finished) {
-                            "未发现支持 DLNA 投屏的电视/盒子。\n请确认手机与电视在同一 Wi-Fi 下，且电视已开启「无线投屏 / DLNA / 乐播投屏接收端」。"
-                        } else {
-                            "正在搜索局域网内电视与投影仪..."
-                        }
-                        setTextColor(if (dark) Color.argb(170, 210, 218, 216) else colorMuted)
-                        setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
-                        setLineSpacing(dp(4).toFloat(), 1f)
-                        setPadding(dp(4), dp(14), dp(4), dp(14))
-                    }
-                    listHolder.addView(emptyTv)
+                if (discoveredDlna.isEmpty()) {
                     return
                 }
-                for (dev in discovered) {
+                for (dev in discoveredDlna) {
                     val isCurrent = activeCastDevice?.udn == dev.udn
                     val sub = buildString {
                         if (dev.manufacturer.isNotBlank()) append(dev.manufacturer).append(" · ")
@@ -3958,8 +4157,7 @@ class NativePlayerActivity : AppCompatActivity() {
                 }
             }
 
-            // 如果已有正在连接的设备，先立刻置顶展示
-            activeCastDevice?.let { cur -> discovered.add(cur) }
+            activeCastDevice?.let { cur -> discoveredDlna.add(cur) }
             renderDevices(finished = false)
 
             val disc = dlnaDiscovery ?: DlnaDiscovery(this).also { dlnaDiscovery = it }
@@ -3967,18 +4165,18 @@ class NativePlayerActivity : AppCompatActivity() {
                 timeoutMs = 3800L,
                 onDeviceFound = { dev ->
                     if (sheetContainer.visibility != View.VISIBLE) return@startScan
-                    if (discovered.none { it.udn == dev.udn }) {
-                        discovered.add(dev)
-                        statusLabel.text = "已发现 ${discovered.size} 台可投屏设备（点击直接投屏）"
+                    if (discoveredDlna.none { it.udn == dev.udn }) {
+                        discoveredDlna.add(dev)
+                        statusLabel.text = "已发现 ${discoveredDlna.size} 台设备"
                         renderDevices(finished = false)
                     }
                 },
                 onFinished = { _ ->
                     if (sheetContainer.visibility != View.VISIBLE) return@startScan
-                    statusLabel.text = if (discovered.isEmpty()) {
-                        "扫描完成，暂未发现局域网电视设备"
+                    statusLabel.text = if (discoveredDlna.isEmpty()) {
+                        "未发现 DLNA 设备"
                     } else {
-                        "扫描完成，共发现 ${discovered.size} 台可投屏设备"
+                        "共 ${discoveredDlna.size} 台设备"
                     }
                     renderDevices(finished = true)
                 }
@@ -3986,12 +4184,228 @@ class NativePlayerActivity : AppCompatActivity() {
         }
     }
 
+    private fun promptManualCineTvIp() {
+        val lastSaved = CineCastPrefs.getSavedHosts(this).firstOrNull().orEmpty()
+        val input = EditText(this).apply {
+            hint = "如 192.168.1.105 或 192.168.1.105:19898"
+            setText(lastSaved)
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI
+            setSingleLine(true)
+            setPadding(dp(16), dp(12), dp(16), dp(12))
+        }
+        AlertDialog.Builder(this)
+            .setTitle("连接 CineBox TV")
+            .setMessage("输入电视端显示的 IP 地址（默认端口 19898）")
+            .setView(input)
+            .setPositiveButton("连接") { _, _ ->
+                val raw = input.text?.toString()?.trim().orEmpty()
+                if (raw.isEmpty()) {
+                    showHud("请输入有效的 IP 地址")
+                    return@setPositiveButton
+                }
+                showHud("连接中...")
+                castExecutor.execute {
+                    val dev = CineCastClient.probeHost(raw)
+                    mainHandler.post {
+                        if (isFinishing || isDestroyed) return@post
+                        if (dev != null) {
+                            CineCastPrefs.saveHost(this, "${dev.hostIp}:${dev.httpPort}")
+                            closeSheet()
+                            startCastingToCineTv(dev)
+                        } else {
+                            showHud("连接失败，请检查 IP 与网络")
+                        }
+                    }
+                }
+            }
+            .setNegativeButton("取消", null)
+            .show()
+    }
+
+    private fun startCastingToCineTv(device: CineCastDevice) {
+        if (activeCastDevice != null) {
+            cleanupCastSession(sendStopToTv = true)
+        }
+        activeCineCastDevice = device
+        CineCastPrefs.saveHost(this, "${device.hostIp}:${device.httpPort}")
+        castTvSpeed = currentSpeed
+        castTvDanmakuEnabled = danmakuView.isDanmakuEnabled
+        castLastHandledPhoneNextIdx = -1
+
+        val startSec = lastKnownPositionSec.coerceAtLeast(0.0)
+        pauseAndSilence()
+        setControlsVisible(false)
+        updateCastRemoteUi(statusHint = "连接中...")
+        castRemoteOverlay.visibility = View.VISIBLE
+        castBtn.background = pillBg(Color.argb(120, 22, 163, 74), 10)
+        pushCurrentMediaToCineTv(device, startSec)
+    }
+
+    private fun pushCurrentMediaToCineTv(device: CineCastDevice, seekSec: Double) {
+        val rawUrl = currentRawMediaUrl.ifBlank { extractRawMediaUrl(currentPlayableUrl) }
+        if (rawUrl.isBlank()) {
+            showHud("当前视频流尚未就绪，请稍后再试投屏")
+            return
+        }
+        val curLine = lines.getOrNull(activeLineIdx)
+        val curEp = curLine?.episodes?.getOrNull(activeEpIdx)
+        val epName = curEp?.name ?: "第${activeEpIdx + 1}集"
+
+        val episodesJson = JSONArray()
+        if (curLine != null && curLine.episodes.isNotEmpty()) {
+            curLine.episodes.forEachIndexed { idx, ep ->
+                episodesJson.put(JSONObject().apply {
+                    put("name", ep.name)
+                    put("url", if (idx == activeEpIdx) rawUrl else ep.url)
+                    put("needsSniff", if (idx == activeEpIdx) false else (ep.needsSniff || curLine.needsSniff))
+                })
+            }
+        } else {
+            episodesJson.put(JSONObject().apply {
+                put("name", epName)
+                put("url", rawUrl)
+                put("needsSniff", false)
+            })
+        }
+
+        val cleanNames = NativeLineDisplay.buildCleanNames(lines)
+        val backupLinesJson = JSONArray()
+        val sortedBackupCandidates = lines.mapIndexedNotNull { idx, ln ->
+            if (idx == activeLineIdx || ln.needsSniff || ln.episodes.isEmpty()) return@mapIndexedNotNull null
+            val directEps = ln.episodes.filter { !it.needsSniff && it.url.startsWith("http", ignoreCase = true) }
+            if (directEps.isEmpty()) return@mapIndexedNotNull null
+            Triple(idx, ln, SharedNativeLineHealth.tracker.scoreLine(ln))
+        }.sortedByDescending { it.third }.take(8)
+
+        for ((idx, ln, _) in sortedBackupCandidates) {
+            val cleanName = cleanNames.getOrNull(idx) ?: ln.sourceName
+            val kbps = maxOf(probedKbpsByLineKey[ln.lineKey] ?: 0.0, ln.measuredKbps)
+            val epsArr = JSONArray()
+            ln.episodes.forEach { ep ->
+                if (!ep.needsSniff && ep.url.startsWith("http", ignoreCase = true)) {
+                    epsArr.put(JSONObject().apply {
+                        put("name", ep.name)
+                        put("url", ep.url)
+                        put("needsSniff", false)
+                    })
+                }
+            }
+            if (epsArr.length() == 0) continue
+            backupLinesJson.put(JSONObject().apply {
+                put("lineKey", ln.lineKey)
+                put("sourceId", ln.sourceId)
+                put("sourceName", cleanName)
+                put("qualityLabel", ln.qualityLabel.ifBlank { "高清" })
+                put("latencyMs", ln.latencyMs)
+                put("measuredKbps", kbps)
+                put("referer", ln.referer)
+                put("userAgent", "")
+                put("cookie", "")
+                put("episodes", epsArr)
+            })
+        }
+
+        val activeCleanName = cleanNames.getOrNull(activeLineIdx) ?: (curLine?.sourceName ?: "直连线路")
+        updateCastRemoteUi(statusHint = "正在向「${device.name}」发送直连任务与弹幕...")
+
+        castExecutor.execute {
+            val fallbackProxy = if (currentReferer.isNotBlank()) {
+                LocalStreamProxyServer.buildLanProxyUrl(rawUrl, adFilterOn, currentReferer).orEmpty()
+            } else {
+                ""
+            }
+
+            val payload = JSONObject().apply {
+                put("title", mediaTitle)
+                put("mediaKey", mediaKey)
+                put("sourceId", curLine?.sourceId.orEmpty())
+                put("sourceName", activeCleanName)
+                put("episodeIndex", activeEpIdx)
+                put("episodeName", epName)
+                put("url", rawUrl)
+                put("referer", currentReferer)
+                put("userAgent", "")
+                put("cookie", "")
+                put("fallbackProxyUrl", fallbackProxy)
+                put("adFilter", adFilterOn)
+                put("positionSec", seekSec)
+                put("speed", castTvSpeed.toDouble())
+                put("skipIntroSec", skipIntroSec)
+                put("skipOutroSec", skipOutroSec)
+                put("autoNextEpisode", autoNextEpisode)
+                put("danmakuEnabled", castTvDanmakuEnabled)
+                put("danmakuOpacity", danmakuView.opacity.toDouble())
+                put("danmakuFontSize", danmakuView.fontSizeSp.toDouble())
+                put("danmakuAreaPercent", (danmakuView.displayAreaRatio * 100f).toInt().coerceIn(25, 100))
+                put("danmakuLineHeight", danmakuView.lineHeightScale.toDouble())
+                put("danmakuSpeed", danmakuView.speedFactor.toDouble())
+                put("danmakuShowScroll", danmakuView.showScroll)
+                put("danmakuShowTop", danmakuView.showTop)
+                put("danmakuShowBottom", danmakuView.showBottom)
+                put("danmakuColorEnabled", danmakuView.colorEnabled)
+                put("danmakuItemsJson", lastDanmakuItemsJson)
+                put("githubProxyPrefix", githubProxyPrefix)
+                put("episodes", episodesJson)
+                put("backupLines", backupLinesJson)
+            }
+
+            val (ok, msg) = CineCastClient.castToTv(device, payload)
+            mainHandler.post {
+                if (isFinishing || isDestroyed || activeCineCastDevice?.id != device.id) return@post
+                if (ok) {
+                    castIsPlaying = true
+                    castPositionSec = seekSec.toLong()
+                    updateCastRemoteUi(statusHint = "播放中")
+                    mainHandler.removeCallbacks(castStatusPoller)
+                    mainHandler.postDelayed(castStatusPoller, 1200L)
+                } else {
+                    castIsPlaying = false
+                    updateCastRemoteUi(statusHint = "连接失败：$msg")
+                    showHud("投屏失败：$msg")
+                }
+            }
+        }
+    }
+
+    private fun forwardLiveDanmakuToCineTvIfActive(itemsJson: String) {
+        val cineTv = activeCineCastDevice ?: return
+        if (itemsJson.length <= 4) return
+        castExecutor.execute {
+            CineCastClient.pushDanmaku(cineTv, itemsJson)
+        }
+    }
+
+    private fun cycleCastTvSpeed() {
+        val cineTv = activeCineCastDevice ?: return
+        val speeds = listOf(0.75f, 1.0f, 1.25f, 1.5f, 2.0f)
+        val curIdx = speeds.indexOfFirst { abs(it - castTvSpeed) < 0.05f }
+        val nextSpeed = speeds[(curIdx + 1) % speeds.size]
+        castTvSpeed = nextSpeed
+        castRemoteSpeedBtn.text = "${nextSpeed}x"
+        castExecutor.execute {
+            CineCastClient.sendControl(cineTv, "speed", speed = nextSpeed)
+        }
+    }
+
+    private fun toggleCastTvDanmaku() {
+        val cineTv = activeCineCastDevice ?: return
+        val next = !castTvDanmakuEnabled
+        castTvDanmakuEnabled = next
+        updateCastRemoteUi()
+        castExecutor.execute {
+            CineCastClient.sendControl(cineTv, "danmaku", enabled = next)
+        }
+    }
+
     private fun startCastingToDevice(device: DlnaDevice) {
+        if (activeCineCastDevice != null) {
+            cleanupCastSession(sendStopToTv = false)
+        }
         activeCastDevice = device
         val startSec = lastKnownPositionSec.toLong().coerceAtLeast(0L)
         pauseAndSilence()
         setControlsVisible(false)
-        updateCastRemoteUi(statusHint = "正在连接「${device.friendlyName}」并推送视频...")
+        updateCastRemoteUi(statusHint = "连接中...")
         castRemoteOverlay.visibility = View.VISIBLE
         castBtn.background = pillBg(Color.argb(120, 22, 163, 74), 10)
         CastKeepAliveService.onStopRequestedFromNotification = {
@@ -4003,7 +4417,7 @@ class NativePlayerActivity : AppCompatActivity() {
     private fun pushCurrentMediaToTv(device: DlnaDevice, seekSec: Long) {
         val rawUrl = currentRawMediaUrl.ifBlank { extractRawMediaUrl(currentPlayableUrl) }
         if (rawUrl.isBlank()) {
-            showHud("当前视频流尚未就绪，请稍后再试投屏")
+            showHud("视频流尚未就绪")
             return
         }
         val curLine = lines.getOrNull(activeLineIdx)
@@ -4011,7 +4425,7 @@ class NativePlayerActivity : AppCompatActivity() {
         val castTitle = if (curEp != null) "$mediaTitle ${curEp.name}" else mediaTitle
         val isHls = rawUrl.contains(".m3u8", ignoreCase = true) || rawUrl.contains("m3u8", ignoreCase = true)
 
-        updateCastRemoteUi(statusHint = "正在推送「$castTitle」至电视...")
+        updateCastRemoteUi(statusHint = "连接中...")
 
         castExecutor.execute {
             val targetUrl = if (castUseProxy) {
@@ -4021,7 +4435,7 @@ class NativePlayerActivity : AppCompatActivity() {
                 rawUrl
             }
 
-            if (castUseProxy && targetUrl.contains("/proxy/")) {
+            if (castUseProxy && (targetUrl.contains("/dlna/") || targetUrl.contains("/proxy/"))) {
                 CastKeepAliveService.start(this, device.friendlyName, castTitle)
             } else {
                 CastKeepAliveService.stop(this)
@@ -4034,16 +4448,13 @@ class NativePlayerActivity : AppCompatActivity() {
                 isHls = isHls,
                 seekSec = seekSec
             )
-            val vol = if (ok) DlnaController.getVolume(device) else null
 
             mainHandler.post {
                 if (isFinishing || isDestroyed || activeCastDevice?.udn != device.udn) return@post
                 if (ok) {
                     castIsPlaying = true
                     castPositionSec = seekSec
-                    if (vol != null) castVolume = vol
-                    updateCastRemoteUi(statusHint = "正在电视播放")
-                    showHud("已投屏至「${device.friendlyName}」")
+                    updateCastRemoteUi(statusHint = "播放中")
                     mainHandler.removeCallbacks(castStatusPoller)
                     mainHandler.postDelayed(castStatusPoller, 1500L)
                 } else {
@@ -4056,17 +4467,34 @@ class NativePlayerActivity : AppCompatActivity() {
     }
 
     private fun toggleCastProxyMode() {
+        if (activeCineCastDevice != null) {
+            return
+        }
         castUseProxy = !castUseProxy
         val dev = activeCastDevice
         if (dev != null) {
-            showHud(if (castUseProxy) "已切至「手机局域网代理投屏」" else "已切至「电视直连原始流」")
+            showHud(if (castUseProxy) "代理投屏" else "直连投屏")
             pushCurrentMediaToTv(dev, castPositionSec)
         } else {
-            showHud(if (castUseProxy) "投屏模式：局域网代理加速" else "投屏模式：电视直连")
+            showHud(if (castUseProxy) "代理投屏" else "直连投屏")
         }
     }
 
     private fun toggleCastPlayPause() {
+        val cineTv = activeCineCastDevice
+        if (cineTv != null) {
+            val wantPlay = !castIsPlaying
+            castExecutor.execute {
+                val ok = CineCastClient.sendControl(cineTv, if (wantPlay) "play" else "pause")
+                mainHandler.post {
+                    if (ok && activeCineCastDevice?.id == cineTv.id) {
+                        castIsPlaying = wantPlay
+                        updateCastRemoteUi(statusHint = if (wantPlay) "播放中" else "已暂停")
+                    }
+                }
+            }
+            return
+        }
         val dev = activeCastDevice ?: return
         val wantPlay = !castIsPlaying
         castExecutor.execute {
@@ -4074,25 +4502,76 @@ class NativePlayerActivity : AppCompatActivity() {
             mainHandler.post {
                 if (ok && activeCastDevice?.udn == dev.udn) {
                     castIsPlaying = wantPlay
-                    updateCastRemoteUi(statusHint = if (wantPlay) "正在电视播放" else "电视已暂停")
+                    updateCastRemoteUi(statusHint = if (wantPlay) "播放中" else "已暂停")
                 }
             }
         }
     }
 
-    private fun adjustCastVolume(delta: Int) {
-        val dev = activeCastDevice ?: return
-        val nextVol = (castVolume + delta).coerceIn(0, 100)
-        castVolume = nextVol
-        castRemoteVolText.text = "${castVolume}%"
-        castExecutor.execute {
-            DlnaController.setVolume(dev, nextVol)
-        }
-    }
-
     private fun pollCastStatusFromTv() {
-        val dev = activeCastDevice ?: return
         if (!isInForeground || isFinishing || isDestroyed) return
+        val cineTv = activeCineCastDevice
+        if (cineTv != null) {
+            castExecutor.execute {
+                val status = CineCastClient.queryStatus(cineTv)
+                mainHandler.post {
+                    if (activeCineCastDevice?.id != cineTv.id || isFinishing || isDestroyed) return@post
+                    if (status != null) {
+                        if (status.durationSec > 0) {
+                            castDurationSec = status.durationSec.toLong()
+                            lastKnownDurationSec = status.durationSec
+                        }
+                        if (!castSeekingByBar && status.positionSec >= 0) {
+                            castPositionSec = status.positionSec.toLong()
+                            if (status.positionSec > 0) {
+                                lastKnownPositionSec = status.positionSec
+                            }
+                        }
+                        castIsPlaying = status.state.equals("PLAYING", ignoreCase = true) ||
+                            status.state.equals("BUFFERING", ignoreCase = true)
+                        castTvSpeed = status.speed
+                        castTvDanmakuEnabled = status.danmakuEnabled
+
+                        val curLine = lines.getOrNull(activeLineIdx)
+                        if (curLine != null && status.episodeIndex in curLine.episodes.indices && status.episodeIndex != activeEpIdx && !status.needsPhoneNextEpisode) {
+                            activeEpIdx = status.episodeIndex
+                            rebuildPortraitLinesAndEpisodes()
+                            updateTopBadges()
+                        }
+
+                        if (status.needsPhoneNextEpisode &&
+                            curLine != null &&
+                            status.requestedNextEpisodeIndex in curLine.episodes.indices &&
+                            status.requestedNextEpisodeIndex != castLastHandledPhoneNextIdx
+                        ) {
+                            castLastHandledPhoneNextIdx = status.requestedNextEpisodeIndex
+                            playEpisode(activeLineIdx, status.requestedNextEpisodeIndex, 0.0, notifyDanmaku = true)
+                        }
+
+                        val speedStr = formatSpeedLabel(status.measuredKbps)
+                        val hint = buildString {
+                            append(
+                                when (status.state.uppercase()) {
+                                    "PLAYING" -> "播放中"
+                                    "PAUSED" -> "已暂停"
+                                    "BUFFERING" -> "缓冲中..."
+                                    "ENDED" -> "已播完"
+                                    else -> "已连接"
+                                }
+                            )
+                            if (status.sourceName.isNotBlank()) append(" · ").append(status.sourceName)
+                            if (speedStr.isNotEmpty()) append(" · ").append(speedStr)
+                        }
+                        updateCastRemoteUi(statusHint = hint)
+                    }
+                    mainHandler.removeCallbacks(castStatusPoller)
+                    mainHandler.postDelayed(castStatusPoller, 1500L)
+                }
+            }
+            return
+        }
+
+        val dev = activeCastDevice ?: return
         castExecutor.execute {
             val status = DlnaController.queryPlaybackStatus(dev)
             mainHandler.post {
@@ -4111,11 +4590,11 @@ class NativePlayerActivity : AppCompatActivity() {
                     castIsPlaying = status.transportState.equals("PLAYING", ignoreCase = true) ||
                         status.transportState.equals("TRANSITIONING", ignoreCase = true)
                     val hint = when (status.transportState.uppercase()) {
-                        "PLAYING" -> "正在电视播放"
-                        "PAUSED_PLAYBACK" -> "电视已暂停"
-                        "TRANSITIONING" -> "电视缓冲中..."
-                        "STOPPED" -> "电视已停止播放"
-                        else -> "已连接电视"
+                        "PLAYING" -> "播放中"
+                        "PAUSED_PLAYBACK" -> "已暂停"
+                        "TRANSITIONING" -> "缓冲中..."
+                        "STOPPED" -> "已停止"
+                        else -> "已连接"
                     }
                     updateCastRemoteUi(statusHint = hint)
                 }
@@ -4126,15 +4605,29 @@ class NativePlayerActivity : AppCompatActivity() {
     }
 
     private fun updateCastRemoteUi(statusHint: String? = null) {
-        val dev = activeCastDevice ?: return
+        val cineTv = activeCineCastDevice
+        val dlnaDev = activeCastDevice
+        if (cineTv == null && dlnaDev == null) return
         val curLine = lines.getOrNull(activeLineIdx)
         val curEp = curLine?.episodes?.getOrNull(activeEpIdx)
-        castRemoteDeviceText.text = "已投屏至 · ${dev.friendlyName}"
-        castRemoteModeBadge.text = if (castUseProxy) "代理加速" else "电视直连"
+
+        if (cineTv != null) {
+            castRemoteDeviceText.text = "已投屏 · ${cineTv.name}"
+            castRemoteModeBadge.text = "直连"
+            castRemoteSpeedBtn.visibility = View.VISIBLE
+            castRemoteSpeedBtn.text = "${castTvSpeed}x"
+            castRemoteDanmakuBtn.visibility = View.VISIBLE
+            castRemoteDanmakuBtn.text = if (castTvDanmakuEnabled) "弹幕:开" else "弹幕:关"
+        } else if (dlnaDev != null) {
+            castRemoteDeviceText.text = "已投屏 · ${dlnaDev.friendlyName}"
+            castRemoteModeBadge.text = if (castUseProxy) "代理" else "直连"
+            castRemoteSpeedBtn.visibility = View.GONE
+            castRemoteDanmakuBtn.visibility = View.GONE
+        }
+
         castRemoteTitleText.text = if (curEp != null) "$mediaTitle · ${curEp.name}" else mediaTitle
         if (statusHint != null) castRemoteStateText.text = statusHint
         castRemotePlayPauseBtn.text = if (castIsPlaying) "暂停" else "播放"
-        castRemoteVolText.text = "${castVolume}%"
         if (!castSeekingByBar) {
             if (castDurationSec > 0) {
                 castRemoteSeekBar.max = castDurationSec.toInt().coerceAtLeast(1)
@@ -4154,7 +4647,7 @@ class NativePlayerActivity : AppCompatActivity() {
             castBtn.background = null
         }
         if (resumeLocal && !isFinishing && !isDestroyed) {
-            showHud("已退出投屏，恢复手机播放")
+            showHud("已退出投屏")
             val url = currentPlayableUrl
             if (url.isNotBlank()) {
                 startMediaUrl(url, currentReferer, resumeSec)
@@ -4165,17 +4658,28 @@ class NativePlayerActivity : AppCompatActivity() {
 
     private fun cleanupCastSession(sendStopToTv: Boolean) {
         mainHandler.removeCallbacks(castStatusPoller)
+        cancelCineCastScan?.invoke()
+        cancelCineCastScan = null
         dlnaDiscovery?.stopScan()
-        val dev = activeCastDevice
+        val cineTv = activeCineCastDevice
+        val dlnaDev = activeCastDevice
+        activeCineCastDevice = null
         activeCastDevice = null
         castIsPlaying = false
         CastKeepAliveService.onStopRequestedFromNotification = null
         CastKeepAliveService.stop(this)
         LocalStreamProxyServer.stopLanServer()
-        if (sendStopToTv && dev != null) {
+        if (sendStopToTv && cineTv != null) {
             castExecutor.execute {
                 try {
-                    DlnaController.stop(dev)
+                    CineCastClient.sendControl(cineTv, "stop")
+                } catch (_: Throwable) {}
+            }
+        }
+        if (sendStopToTv && dlnaDev != null) {
+            castExecutor.execute {
+                try {
+                    DlnaController.stop(dlnaDev)
                 } catch (_: Throwable) {
                     // ignore
                 }
@@ -4184,16 +4688,16 @@ class NativePlayerActivity : AppCompatActivity() {
     }
 
     private fun openQualitySheet() {
-        openSheet("清晰度与高清线路") { box, dark ->
+        openSheet("清晰度") { box, dark ->
             if (hlsTracks.size > 1) {
-                box.addView(makeSheetSection("当前流多码率轨道", dark))
-                box.addView(makeSheetRow("自动清晰度（自适应网络）", activeTrackHeight == -1, dark) {
+                box.addView(makeSheetSection("画质轨道", dark))
+                box.addView(makeSheetRow("自动", activeTrackHeight == -1, dark) {
                     activeTrackHeight = -1
                     trackSelector.parameters = trackSelector.buildUponParameters()
                         .clearOverridesOfType(C.TRACK_TYPE_VIDEO)
                         .build()
                     closeSheet()
-                    showHud("已切回自动清晰度")
+                    showHud("自动清晰度")
                 })
                 for (opt in hlsTracks) {
                     box.addView(makeSheetRow(opt.label, activeTrackHeight == opt.height, dark) {
@@ -4205,29 +4709,40 @@ class NativePlayerActivity : AppCompatActivity() {
                             .build()
                         qualityBtn.text = opt.label
                         closeSheet()
-                        showHud("已切换至 ${opt.label}")
+                        showHud(opt.label)
                     })
                 }
             }
 
-            // 清晰度菜单严格过滤：仅展示包含当前集数的线路（不显示缺当前集的源）
+            // 清晰度菜单严格过滤：仅展示包含当前集数的线路；格式严格为：源 · 清晰度 · 下载速度 · 延迟
             val curLine = lines.getOrNull(activeLineIdx)
             val curEp = curLine?.episodes?.getOrNull(activeEpIdx)
             val curLen = curLine?.episodes?.size ?: 0
+            val cleanNames = NativeLineDisplay.buildCleanNames(lines)
             val compatible = lines.mapIndexedNotNull { idx, line ->
                 val matched = if (idx == activeLineIdx) activeEpIdx
                 else NativeEpisodeMatcher.matchEpisodeIndex(line, curEp?.name, curLen)
                 if (matched >= 0) Triple(idx, line, matched) else null
             }
 
-            box.addView(makeSheetSection("含当前集的高清片源（共 ${compatible.size} 条，切线保持进度）", dark))
+            if (hlsTracks.size > 1) {
+                box.addView(makeSheetSection("线路（${compatible.size}）", dark))
+            }
             compatible.forEach { (idx, line, matchedEpIdx) ->
+                val cleanName = cleanNames.getOrNull(idx) ?: line.sourceName
                 val kbps = maxOf(probedKbpsByLineKey[line.lineKey] ?: 0.0, line.measuredKbps)
-                val speedText = formatSpeedLabel(kbps)
-                val speedSuffix = if (speedText.isNotEmpty()) " · $speedText" else ""
+                val height = maxOf(probedHeightByLineKey[line.lineKey] ?: 0, line.detectedHeight)
+                val rowText = NativeLineDisplay.formatQualityRow(
+                    cleanName = cleanName,
+                    detectedHeight = height,
+                    qualityLabel = line.qualityLabel,
+                    remarks = line.remarks,
+                    measuredKbps = kbps,
+                    latencyMs = line.latencyMs
+                )
                 box.addView(
                     makeSheetRow(
-                        "${line.sourceName} · ${line.qualityLabel} (${line.episodes.size}集)$speedSuffix",
+                        rowText,
                         idx == activeLineIdx,
                         dark
                     ) {
@@ -4235,7 +4750,7 @@ class NativePlayerActivity : AppCompatActivity() {
                         if (idx != activeLineIdx) {
                             userManuallySwitchedLine = true
                             playEpisode(idx, matchedEpIdx, lastKnownPositionSec, notifyDanmaku = false)
-                            showHud("已无缝切换至 ${line.sourceName}")
+                            showHud("已切至 $cleanName")
                         }
                     }
                 )
@@ -4245,31 +4760,222 @@ class NativePlayerActivity : AppCompatActivity() {
 
     private fun openSpeedSheet() {
         val speeds = listOf(0.5f, 0.75f, 1.0f, 1.25f, 1.5f, 2.0f, 3.0f)
-        openSheet("播放倍速") { box, dark ->
+        openSheet("倍速") { box, dark ->
             for (sp in speeds) {
-                val label = if (sp == 1.0f) "1.0x（正常）" else "${sp}x"
+                val label = if (sp == 1.0f) "1.0x" else "${sp}x"
                 box.addView(makeSheetRow(label, abs(currentSpeed - sp) < 0.01f, dark) {
                     currentSpeed = sp
                     exoPlayer?.playbackParameters = PlaybackParameters(sp)
                     danmakuView.playbackSpeed = sp
                     speedBtn.text = if (sp == 1.0f) "倍速" else "${sp}x"
                     closeSheet()
-                    showHud("倍速已设为 ${sp}x")
+                    showHud("${sp}x")
                 })
             }
         }
     }
 
     private fun openDanmakuSheet() {
-        openSheet("弹幕与片头片尾设置") { box, dark ->
-            box.addView(makeSheetSection("弹幕控制（当前已加载 ${danmakuView.getTotalCount()} 条）", dark))
-            box.addView(makeSheetRow(if (danmakuView.isDanmakuEnabled) "关闭弹幕显示" else "开启弹幕显示", danmakuView.isDanmakuEnabled, dark) {
+        openSheet("弹幕设置") { box, dark ->
+            val cardBgColor = if (dark) Color.argb(36, 255, 255, 255) else colorCard
+            val cardStroke = if (dark) Color.argb(28, 255, 255, 255) else colorBorder
+            val primaryTextColor = if (dark) Color.WHITE else colorText
+            val subTextColor = if (dark) Color.argb(185, 218, 224, 222) else colorMuted
+
+            // 1. 弹幕总开关
+            box.addView(makeSheetRow(
+                if (danmakuView.isDanmakuEnabled) "弹幕：开（${danmakuView.getTotalCount()} 条）"
+                else "弹幕：关",
+                danmakuView.isDanmakuEnabled,
+                dark
+            ) {
                 danmakuView.isDanmakuEnabled = !danmakuView.isDanmakuEnabled
                 updateDanmakuBadge()
-                closeSheet()
+                notifyDanmakuSettingsChanged()
+                openDanmakuSheet()
             })
 
-            box.addView(makeSheetSection("弹幕时间轴微调（当前 ${String.format("%.1f", danmakuView.offsetSec)}s）", dark))
+            // 2. B 站风格圆角滑块卡片（显示区域 / 不透明度 / 字体大小 / 行高间距 / 弹幕速度）
+            val slidersCard = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                background = pillBg(cardBgColor, 14, cardStroke)
+                setPadding(dp(12), dp(8), dp(12), dp(2))
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                ).apply { bottomMargin = dp(8) }
+            }
+
+            fun addSliderItem(
+                title: String,
+                maxProgress: Int,
+                initialProgress: Int,
+                formatVal: (Int) -> String,
+                onChanged: (Int) -> Unit
+            ) {
+                val itemBox = LinearLayout(this).apply {
+                    orientation = LinearLayout.VERTICAL
+                    layoutParams = LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT
+                    ).apply { bottomMargin = dp(4) }
+                }
+                val header = LinearLayout(this).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                }
+                val labelTv = TextView(this).apply {
+                    text = title
+                    setTextColor(primaryTextColor)
+                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
+                    layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+                }
+                val valTv = TextView(this).apply {
+                    text = formatVal(initialProgress)
+                    setTextColor(colorBrand)
+                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+                    typeface = Typeface.DEFAULT_BOLD
+                }
+                header.addView(labelTv)
+                header.addView(valTv)
+                itemBox.addView(header)
+
+                val sb = SeekBar(this).apply {
+                    max = maxProgress
+                    progress = initialProgress.coerceIn(0, maxProgress)
+                    progressTintList = ColorStateList.valueOf(colorBrand)
+                    thumbTintList = ColorStateList.valueOf(Color.WHITE)
+                    progressBackgroundTintList = ColorStateList.valueOf(
+                        if (dark) Color.argb(65, 255, 255, 255) else Color.argb(55, 100, 116, 139)
+                    )
+                    layoutParams = LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT
+                    ).apply { topMargin = dp(2) }
+                    setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                        override fun onProgressChanged(seekBar: SeekBar?, p: Int, fromUser: Boolean) {
+                            if (!fromUser) return
+                            valTv.text = formatVal(p)
+                            onChanged(p)
+                        }
+                        override fun onStartTrackingTouch(seekBar: SeekBar?) {}
+                        override fun onStopTrackingTouch(seekBar: SeekBar?) {
+                            notifyDanmakuSettingsChanged()
+                        }
+                    })
+                }
+                itemBox.addView(sb)
+                slidersCard.addView(itemBox)
+            }
+
+            // 显示区域：4 档（25% / 50% / 75% / 100%）
+            val areaSteps = listOf(25, 50, 75, 100)
+            val initAreaIdx = areaSteps.indices.minByOrNull { abs(areaSteps[it] - (danmakuView.displayAreaRatio * 100f).toInt()) } ?: 2
+            addSliderItem(
+                title = "显示区域",
+                maxProgress = areaSteps.size - 1,
+                initialProgress = initAreaIdx,
+                formatVal = { idx -> "${areaSteps[idx.coerceIn(0, areaSteps.lastIndex)]}%" },
+                onChanged = { idx ->
+                    val pct = areaSteps[idx.coerceIn(0, areaSteps.lastIndex)]
+                    danmakuView.displayAreaRatio = pct / 100f
+                }
+            )
+
+            // 不透明度：10% ~ 100%（步进 5%，共 18 步）
+            val initOpStep = (((danmakuView.opacity * 100f).toInt() - 10) / 5).coerceIn(0, 18)
+            addSliderItem(
+                title = "不透明度",
+                maxProgress = 18,
+                initialProgress = initOpStep,
+                formatVal = { p -> "${10 + p * 5}%" },
+                onChanged = { p ->
+                    danmakuView.opacity = (10 + p * 5) / 100f
+                }
+            )
+
+            // 字体大小：12sp ~ 28sp（共 16 步）
+            val initFontStep = (danmakuView.fontSizeSp.toInt() - 12).coerceIn(0, 16)
+            addSliderItem(
+                title = "字体大小",
+                maxProgress = 16,
+                initialProgress = initFontStep,
+                formatVal = { p -> "${12 + p}sp" },
+                onChanged = { p ->
+                    danmakuView.fontSizeSp = (12 + p).toFloat()
+                }
+            )
+
+            // 行高间距：1.1x ~ 2.0x（步进 0.1，共 9 步）
+            val initLhStep = (((danmakuView.lineHeightScale - 1.1f) * 10f).toInt()).coerceIn(0, 9)
+            addSliderItem(
+                title = "行高间距",
+                maxProgress = 9,
+                initialProgress = initLhStep,
+                formatVal = { p -> String.format(Locale.US, "%.1fx", 1.1f + p * 0.1f) },
+                onChanged = { p ->
+                    danmakuView.lineHeightScale = 1.1f + p * 0.1f
+                }
+            )
+
+            // 弹幕速度：0.6x ~ 1.6x（步进 0.1，共 10 步）
+            val initSpdStep = (((danmakuView.speedFactor - 0.6f) * 10f).toInt()).coerceIn(0, 10)
+            addSliderItem(
+                title = "弹幕速度",
+                maxProgress = 10,
+                initialProgress = initSpdStep,
+                formatVal = { p -> String.format(Locale.US, "%.1fx", 0.6f + p * 0.1f) },
+                onChanged = { p ->
+                    danmakuView.speedFactor = 0.6f + p * 0.1f
+                }
+            )
+
+            box.addView(slidersCard)
+
+            // 3. 按弹幕类型显示/屏蔽（参考 B 站圆角卡片快捷开关）
+            box.addView(makeSheetSection("按弹幕类型显示（点按切换屏蔽）", dark))
+            val typeRow = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                ).apply { bottomMargin = dp(10) }
+            }
+            fun addTypeToggle(label: String, enabled: Boolean, isLast: Boolean, onToggle: () -> Unit) {
+                val btn = TextView(this).apply {
+                    text = if (enabled) "$label\n显示" else "$label\n已屏蔽"
+                    gravity = Gravity.CENTER
+                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
+                    typeface = if (enabled) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
+                    setTextColor(
+                        if (enabled) (if (dark) Color.parseColor("#4ADE80") else colorBrandSoftText)
+                        else subTextColor
+                    )
+                    background = if (enabled) {
+                        pillBg(if (dark) Color.argb(60, 22, 163, 74) else colorBrandSoft, 12, colorBrand)
+                    } else {
+                        pillBg(cardBgColor, 12, cardStroke)
+                    }
+                    setPadding(dp(4), dp(6), dp(4), dp(6))
+                    layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                        if (!isLast) marginEnd = dp(6)
+                    }
+                    setOnClickListener {
+                        onToggle()
+                        notifyDanmakuSettingsChanged()
+                        openDanmakuSheet()
+                    }
+                }
+                typeRow.addView(btn)
+            }
+            addTypeToggle("滚动", danmakuView.showScroll, false) { danmakuView.showScroll = !danmakuView.showScroll }
+            addTypeToggle("顶部", danmakuView.showTop, false) { danmakuView.showTop = !danmakuView.showTop }
+            addTypeToggle("底部", danmakuView.showBottom, false) { danmakuView.showBottom = !danmakuView.showBottom }
+            addTypeToggle("彩色", danmakuView.colorEnabled, true) { danmakuView.colorEnabled = !danmakuView.colorEnabled }
+            box.addView(typeRow)
+
+            // 4. 弹幕时间轴微调
+            box.addView(makeSheetSection("时间轴微调（当前 ${String.format(Locale.US, "%.1f", danmakuView.offsetSec)}s）", dark))
             val offsetRow = LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
                 layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
@@ -4278,26 +4984,13 @@ class NativePlayerActivity : AppCompatActivity() {
             listOf("-5s" to -5f, "-1s" to -1f, "归零" to 0f, "+1s" to 1f, "+5s" to 5f).forEach { (lbl, delta) ->
                 offsetRow.addView(makeVideoChip(lbl) {
                     if (delta == 0f) danmakuView.resetOffset() else danmakuView.adjustOffset(delta)
-                    showHud("弹幕偏移：${String.format("%.1f", danmakuView.offsetSec)}s")
+                    showHud("弹幕偏移：${String.format(Locale.US, "%.1f", danmakuView.offsetSec)}s")
                     openDanmakuSheet()
                 })
             }
             box.addView(offsetRow)
 
-            box.addView(makeSheetSection("弹幕字号（当前 ${danmakuView.fontSizeSp.toInt()}sp）", dark))
-            val sizeRow = LinearLayout(this).apply {
-                orientation = LinearLayout.HORIZONTAL
-                layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
-                    .apply { bottomMargin = dp(10) }
-            }
-            listOf("小" to 15f, "中" to 18f, "大" to 22f, "超大" to 26f).forEach { (lbl, sz) ->
-                sizeRow.addView(makeVideoChip(lbl) {
-                    danmakuView.fontSizeSp = sz
-                    showHud("弹幕字号：$lbl")
-                })
-            }
-            box.addView(sizeRow)
-
+            // 5. 跳过片头片尾
             box.addView(makeSheetSection("跳过片头片尾（片头 ${skipIntroSec}s / 片尾 ${skipOutroSec}s）", dark))
             box.addView(makeSheetRow("设当前位置为跳过片头 (${lastKnownPositionSec.toInt()}s)", skipIntroSec > 0, dark) {
                 skipIntroSec = lastKnownPositionSec.toInt().coerceAtLeast(0)
@@ -4369,6 +5062,15 @@ class NativePlayerActivity : AppCompatActivity() {
             })
             put("danmakuEnabled", danmakuView.isDanmakuEnabled)
             put("danmakuOffsetSec", danmakuView.offsetSec.toDouble())
+            put("danmakuOpacity", (danmakuView.opacity * 100).toInt() / 100.0)
+            put("danmakuFontSize", danmakuView.fontSizeSp.toInt())
+            put("danmakuAreaPercent", (danmakuView.displayAreaRatio * 100f).toInt().coerceIn(25, 100))
+            put("danmakuLineHeight", (danmakuView.lineHeightScale * 100).toInt() / 100.0)
+            put("danmakuSpeed", (danmakuView.speedFactor * 100).toInt() / 100.0)
+            put("danmakuShowTop", danmakuView.showTop)
+            put("danmakuShowBottom", danmakuView.showBottom)
+            put("danmakuShowScroll", danmakuView.showScroll)
+            put("danmakuColorEnabled", danmakuView.colorEnabled)
             put("isFavorited", isFavorited)
         }
         val data = Intent().putExtra(EXTRA_RESULT_JSON, resObj.toString())
@@ -4388,7 +5090,7 @@ class NativePlayerActivity : AppCompatActivity() {
         if (!inPip) {
             enteredPipByUser = false
         }
-        if (activeCastDevice != null) {
+        if (isCasting) {
             wasPausedByBackground = false
             pauseAndSilence()
             mainHandler.removeCallbacks(castStatusPoller)
@@ -4410,9 +5112,10 @@ class NativePlayerActivity : AppCompatActivity() {
             return
         }
         isInForeground = false
+        LocalStreamProxyServer.setPausedStealMode(false)
         mainHandler.removeCallbacks(castStatusPoller)
-        if (activeCastDevice != null) {
-            // 投屏期间本机 ExoPlayer 已静音暂停，保留局域网代理与前台通知持续给电视供流
+        if (isCasting) {
+            // 投屏期间本机 ExoPlayer 已静音暂停；CineBox TV 零中转模式下手机息屏后电视继续独立播放
             pauseAndSilence()
             return
         }
@@ -4423,8 +5126,9 @@ class NativePlayerActivity : AppCompatActivity() {
     override fun onStop() {
         super.onStop()
         isInForeground = false
+        LocalStreamProxyServer.setPausedStealMode(false)
         mainHandler.removeCallbacks(castStatusPoller)
-        if (activeCastDevice != null) {
+        if (isCasting) {
             pauseAndSilence()
             return
         }
@@ -4442,7 +5146,8 @@ class NativePlayerActivity : AppCompatActivity() {
         isInForeground = false
         probeGeneration.incrementAndGet()
         unregisterSystemStatusMonitors()
-        cleanupCastSession(sendStopToTv = true)
+        // 若为 CineBox TV 极速直连模式，退出播放页不发 stop，让电视继续独立播完；传统 DLNA 代理模式则发 stop 释放代理
+        cleanupCastSession(sendStopToTv = activeCastDevice != null)
         clearStallWatcher()
         LocalStreamProxyServer.clearPrefetchCache()
         mainHandler.removeCallbacksAndMessages(null)

@@ -110,11 +110,12 @@ export function isBlockedByPureFilter(
 
 export function inferQualityLabel(remarks?: string, playFrom?: string, sourceName?: string): string {
   const hay = `${remarks || ''} ${playFrom || ''} ${sourceName || ''}`.toUpperCase()
-  if (/4K|2160P|UHD/.test(hay)) return '4K 超清'
-  if (/蓝光|BD|1080P|FHD/.test(hay)) return '1080P 蓝光'
-  if (/HD|高清|720P/.test(hay)) return '高清'
-  if (/TC|TS|抢先|枪版/.test(hay)) return '尝鲜版'
-  return '标清/高清'
+  if (/4K|2160P|UHD/.test(hay)) return '4K'
+  if (/1440P|2K/.test(hay)) return '2K'
+  if (/1080P|FHD/.test(hay)) return '1080P'
+  if (/720P/.test(hay)) return '720P'
+  if (/480P/.test(hay)) return '480P'
+  return '高清'
 }
 
 /**

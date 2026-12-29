@@ -18,21 +18,13 @@ export function cancelMobilePlaybackLoading() {
 function filterDanmakuForNative(raw: DanmakuItem[], appStore: ReturnType<typeof useAppStore>) {
   const s = appStore.settings
   const blockWords = (s?.danmakuBlockWords || []).map((w) => w.toLowerCase())
-  const showScroll = s?.danmakuShowScroll ?? true
-  const showTop = s?.danmakuShowTop ?? true
-  const showBottom = s?.danmakuShowBottom ?? true
-  const colorOn = s?.danmakuColorEnabled ?? true
   const convertMode = s?.danmakuConvertMode || 'none'
   const dedup = s?.danmakuDedup ?? true
   const lastSeen = new Map<string, number>()
   const out: DanmakuItem[] = []
 
+  // 类型（滚动/顶部/底部）与彩色开关交由原生 DanmakuCanvasView 实时过滤，视频内拨动开关可即时预览
   for (const d of raw) {
-    if (d.source !== 'local') {
-      if (d.mode === 0 && !showScroll) continue
-      if (d.mode === 1 && !showTop) continue
-      if (d.mode === 2 && !showBottom) continue
-    }
     const text = convertChinese(d.text, convertMode)
     if (blockWords.length > 0) {
       const lower = text.toLowerCase()
@@ -48,7 +40,7 @@ function filterDanmakuForNative(raw: DanmakuItem[], appStore: ReturnType<typeof 
       time: Math.max(0, d.time),
       text,
       mode: d.mode,
-      color: colorOn ? d.color || '#ffffff' : '#ffffff',
+      color: d.color || '#ffffff',
       source: d.source
     })
   }
@@ -175,6 +167,7 @@ export async function launchMobileNativePlayback(
   const unsubDanmakuRef: { fn: (() => void) | null } = { fn: null }
   let unsubLines: (() => void) | null = null
   let unsubEpChange: (() => void) | null = null
+  let unsubDmSettings: (() => void) | null = null
   let sessionClosed = false
 
   const triggerDanmakuFetch = (episodeNumber: number, episodeName?: string) => {
@@ -203,6 +196,12 @@ export async function launchMobileNativePlayback(
   unsubEpChange = window.cinebox.onNativePlayerEpisodeChange((ev) => {
     if (sessionClosed || myToken !== activeLaunchToken) return
     triggerDanmakuFetch(ev.episodeIndex + 1, ev.episodeName)
+  })
+
+  // 监听原生页弹幕设置面板实时改动，立即持久化回写全局设置
+  unsubDmSettings = window.cinebox.onNativePlayerDanmakuSettingsChange((patch) => {
+    if (sessionClosed || myToken !== activeLaunchToken) return
+    appStore.updateSettings(patch).catch(() => {})
   })
 
   // 如果已有首播剧集，立刻后台拉弹幕
@@ -334,12 +333,20 @@ export async function launchMobileNativePlayback(
       danmakuEnabled: appStore.settings?.danmakuEnabled ?? true,
       danmakuOpacity: appStore.settings?.danmakuOpacity ?? 0.85,
       danmakuFontSize: appStore.settings?.danmakuFontSize ?? 20,
+      danmakuAreaPercent: appStore.settings?.danmakuAreaPercent ?? 75,
+      danmakuLineHeight: appStore.settings?.danmakuLineHeight ?? 1.35,
+      danmakuSpeed: appStore.settings?.danmakuSpeed ?? 1,
+      danmakuShowTop: appStore.settings?.danmakuShowTop ?? true,
+      danmakuShowBottom: appStore.settings?.danmakuShowBottom ?? true,
+      danmakuShowScroll: appStore.settings?.danmakuShowScroll ?? true,
+      danmakuColorEnabled: appStore.settings?.danmakuColorEnabled ?? true,
       danmakuOffsetSec: 0,
       danmakuItems: [],
       playableUrl,
       referer: initialEp?.referer || initialLine?.referer,
       isHls,
-      proxyBaseUrl: appStore.proxyBaseUrl
+      proxyBaseUrl: appStore.proxyBaseUrl,
+      githubProxyPrefix: appStore.settings?.githubProxyPrefix || ''
     })
 
     if (result) {
@@ -368,9 +375,28 @@ export async function launchMobileNativePlayback(
         })
       }
 
-      // 3. 回写默认倍速
+      // 3. 回写默认倍速与弹幕偏好设置（防中途事件丢失双保险）
+      const settingsPatch: Record<string, unknown> = {}
       if (result.speed && result.speed !== appStore.settings?.defaultSpeed) {
-        appStore.updateSettings({ defaultSpeed: result.speed }).catch(() => {})
+        settingsPatch.defaultSpeed = result.speed
+      }
+      if (typeof result.danmakuEnabled === 'boolean' && result.danmakuEnabled !== appStore.settings?.danmakuEnabled) {
+        settingsPatch.danmakuEnabled = result.danmakuEnabled
+      }
+      if (typeof result.danmakuOpacity === 'number') settingsPatch.danmakuOpacity = result.danmakuOpacity
+      if (typeof result.danmakuFontSize === 'number') settingsPatch.danmakuFontSize = result.danmakuFontSize
+      if (typeof result.danmakuAreaPercent === 'number') {
+        settingsPatch.danmakuAreaPercent = result.danmakuAreaPercent
+        settingsPatch.danmakuMarginBottom = `${Math.max(0, 100 - result.danmakuAreaPercent)}%`
+      }
+      if (typeof result.danmakuLineHeight === 'number') settingsPatch.danmakuLineHeight = result.danmakuLineHeight
+      if (typeof result.danmakuSpeed === 'number') settingsPatch.danmakuSpeed = result.danmakuSpeed
+      if (typeof result.danmakuShowTop === 'boolean') settingsPatch.danmakuShowTop = result.danmakuShowTop
+      if (typeof result.danmakuShowBottom === 'boolean') settingsPatch.danmakuShowBottom = result.danmakuShowBottom
+      if (typeof result.danmakuShowScroll === 'boolean') settingsPatch.danmakuShowScroll = result.danmakuShowScroll
+      if (typeof result.danmakuColorEnabled === 'boolean') settingsPatch.danmakuColorEnabled = result.danmakuColorEnabled
+      if (Object.keys(settingsPatch).length > 0) {
+        appStore.updateSettings(settingsPatch).catch(() => {})
       }
 
       // 4. 精准定位最终线路与集数并保存播放历史
@@ -416,6 +442,7 @@ export async function launchMobileNativePlayback(
     unsubDanmakuRef.fn?.()
     unsubLines?.()
     unsubEpChange?.()
+    unsubDmSettings?.()
     if (myToken === activeLaunchToken) {
       mobilePlaybackLoading.value = false
       mobilePlaybackStatus.value = ''

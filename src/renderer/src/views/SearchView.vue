@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { Clock, Info, Loader2, Play, Search, Sparkles, Trash2, X } from 'lucide-vue-next'
 import type { AggregatedSearchResult } from '@shared/types'
@@ -7,19 +7,25 @@ import { isMobileApp } from '../bridge/env'
 import { launchMobileNativePlayback } from '../bridge/mobilePlayerLauncher'
 import { useAppStore } from '../stores/appStore'
 import { usePlayerStore } from '../stores/playerStore'
+import { useSearchStore } from '../stores/searchStore'
 
 const route = useRoute()
 const router = useRouter()
 const appStore = useAppStore()
 const playerStore = usePlayerStore()
+const searchStore = useSearchStore()
 
-const queryInput = ref('')
-const activeQuery = ref('')
-const results = ref<AggregatedSearchResult[]>([])
-const searching = ref(false)
-const searchedOnce = ref(false)
-const progress = ref({ done: 0, total: 0 })
-const searchHistory = ref<string[]>([])
+const queryInput = computed({
+  get: () => searchStore.queryInput,
+  set: (v: string) => {
+    searchStore.queryInput = v
+  }
+})
+const results = computed(() => searchStore.results)
+const searching = computed(() => searchStore.searching)
+const searchedOnce = computed(() => searchStore.searchedOnce)
+const progress = computed(() => searchStore.progress)
+const searchHistory = computed(() => searchStore.searchHistory)
 const failedPosters = ref<Record<string, boolean>>({})
 
 const hotKeywords = ['庆余年', '狂飙', '凡人修仙传', '三体', '唐朝诡事录', '莲花楼', '流浪地球', '漫长的季节']
@@ -44,54 +50,19 @@ function markPosterFailed(key: string) {
   failedPosters.value = { ...failedPosters.value, [key]: true }
 }
 
-let unsubProgress: (() => void) | null = null
-let unsubChunk: (() => void) | null = null
-
-async function loadSearchHistory() {
-  try {
-    searchHistory.value = await window.cinebox.getSearchHistory()
-  } catch {
-    searchHistory.value = []
-  }
-}
-
 async function removeHistoryItem(kw: string) {
-  searchHistory.value = await window.cinebox.removeSearchHistory(kw)
+  await searchStore.removeHistoryItem(kw)
 }
 
 async function clearAllHistory() {
-  searchHistory.value = await window.cinebox.clearSearchHistory()
+  await searchStore.clearAllHistory()
 }
 
-async function runSearch(kw?: string) {
-  const target = (kw ?? queryInput.value).trim()
-  if (!target) return
-  queryInput.value = target
-  activeQuery.value = target
-  searching.value = true
-  searchedOnce.value = true
-  results.value = []
-  progress.value = { done: 0, total: 0 }
-
-  if (!appStore.settings?.incognitoMode) {
-    window.cinebox
-      .addSearchHistory(target)
-      .then((list) => {
-        searchHistory.value = list
-      })
-      .catch(() => {})
-  }
-
-  try {
-    const finalResults = await window.cinebox.searchAll(target)
-    if (activeQuery.value === target) {
-      results.value = finalResults
-    }
-  } finally {
-    if (activeQuery.value === target) {
-      searching.value = false
-    }
-  }
+async function runSearch(kw?: string, force = false) {
+  await searchStore.runSearch(kw, {
+    incognitoMode: Boolean(appStore.settings?.incognitoMode),
+    force
+  })
 }
 
 function openDetail(item: AggregatedSearchResult) {
@@ -145,37 +116,28 @@ function playItemDirectly(item: AggregatedSearchResult, preferredSourceId?: stri
 
 watch(
   () => [route.query.q, route.query.ts],
-  ([q]) => {
+  ([q, ts], [prevQ, prevTs]) => {
     if (typeof q === 'string' && q.trim()) {
-      runSearch(q)
+      const changed = q !== prevQ || ts !== prevTs
+      if (changed) {
+        runSearch(q, Boolean(ts && ts !== prevTs))
+      }
     }
   }
 )
 
 onMounted(() => {
-  loadSearchHistory()
-  unsubProgress = window.cinebox.onSearchProgress((ev) => {
-    if (ev.query === activeQuery.value) {
-      progress.value = { done: ev.doneSources, total: ev.totalSources }
-    }
-  })
-  unsubChunk = window.cinebox.onSearchChunk((ev) => {
-    if (ev.query === activeQuery.value) {
-      results.value = ev.results
-      if (ev.done) {
-        searching.value = false
-      }
-    }
-  })
+  searchStore.ensureSubscribed()
+  searchStore.loadSearchHistory()
   const initialQ = typeof route.query.q === 'string' ? route.query.q.trim() : ''
   if (initialQ) {
-    runSearch(initialQ)
+    const alreadySame =
+      searchStore.activeQuery === initialQ &&
+      (searchStore.searching || searchStore.results.length > 0 || searchStore.searchedOnce)
+    if (!alreadySame) {
+      runSearch(initialQ)
+    }
   }
-})
-
-onBeforeUnmount(() => {
-  unsubProgress?.()
-  unsubChunk?.()
 })
 </script>
 
@@ -188,7 +150,7 @@ onBeforeUnmount(() => {
       class="bg-surface-panel border border-surface-border/75 shadow-soft"
       :class="isMobileApp ? 'rounded-2xl p-3 space-y-2.5' : 'rounded-3xl p-3.5 md:p-5 space-y-3'"
     >
-      <form class="flex gap-2" @submit.prevent="runSearch()">
+      <form class="flex gap-2" @submit.prevent="runSearch(undefined, true)">
         <div class="relative flex-1 min-w-0">
           <Search
             class="w-4 h-4 text-ink-faint absolute top-1/2 -translate-y-1/2"
@@ -197,11 +159,7 @@ onBeforeUnmount(() => {
           <input
             v-model="queryInput"
             type="text"
-            :placeholder="
-              isMobileApp
-                ? '搜索剧名、电影、动漫...'
-                : '输入剧名、电影名、番剧名或关键词，双轨并发聚合并自动合并线路...'
-            "
+            placeholder="搜索剧名、电影、动漫..."
             class="w-full rounded-full bg-surface-subtle/90 border border-surface-border text-ink placeholder-ink-faint focus:outline-none focus:bg-surface-panel focus:border-brand transition"
             :class="isMobileApp ? 'h-10 pl-10 pr-3.5 text-[13px]' : 'h-11 pl-11 pr-4 text-sm'"
           />
@@ -213,7 +171,7 @@ onBeforeUnmount(() => {
           :class="isMobileApp ? 'px-4 h-10' : 'px-6 h-11'"
         >
           <Loader2 v-if="searching" class="w-4 h-4 animate-spin" />
-          <span>{{ searching ? '搜索中' : isMobileApp ? '搜索' : '全网搜片' }}</span>
+          <span>{{ searching ? '搜索中' : '搜索' }}</span>
         </button>
       </form>
 
@@ -268,7 +226,7 @@ onBeforeUnmount(() => {
       <div v-if="searching" class="flex items-center gap-2.5 text-xs text-ink-muted pt-1">
         <Loader2 class="w-3.5 h-3.5 animate-spin text-brand" />
         <span>
-          正在双轨并发检索采集站与已启用网页/番剧源（{{ progress.done }} / {{ progress.total || '...' }}）并实时流式聚合...
+          搜索中（{{ progress.done }} / {{ progress.total || '...' }}）
         </span>
       </div>
     </div>
@@ -276,10 +234,8 @@ onBeforeUnmount(() => {
     <div v-if="results.length > 0" class="space-y-2.5 pb-8">
       <div class="flex items-center justify-between text-xs text-ink-muted px-0.5">
         <span>
-          共找到 <strong class="text-ink">{{ results.length }}</strong> 部相关作品
-          <span v-if="searching" class="ml-1.5 text-brand">（正在流式补齐线路...）</span>
+          共 <strong class="text-ink">{{ results.length }}</strong> 部
         </span>
-        <span v-if="!isMobileApp">点击封面或片名先看评分/简介/吐槽，也可一键直播</span>
       </div>
 
       <!-- 移动端：紧凑横卡，固定 2:3 海报比例不拉伸裁切，去冗余按钮，仅留最多集数，整卡直进 -->
@@ -434,8 +390,7 @@ onBeforeUnmount(() => {
     </div>
 
     <div v-else-if="searchedOnce && !searching" class="py-20 text-center space-y-2">
-      <p class="text-sm text-ink-muted">未在已启用的采集站与网页/番剧源中搜到「{{ activeQuery || queryInput }}」</p>
-      <p class="text-xs text-ink-faint">建议简化关键词，或前往「片源」页测活与管理采集源 / 网页规则</p>
+      <p class="text-sm text-ink-muted">未找到「{{ activeQuery || queryInput }}」</p>
     </div>
   </div>
 </template>

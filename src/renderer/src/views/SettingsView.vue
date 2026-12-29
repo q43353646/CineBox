@@ -368,7 +368,6 @@ onMounted(async () => {
         <section v-if="showSection('playback')" id="sec-playback" class="space-y-4">
           <div v-if="!isMobileApp" class="flex items-center justify-between pb-2 border-b border-surface-border">
             <h2 class="text-[16px] font-bold text-ink">播放设置</h2>
-            <span class="text-xs text-ink-faint">所有参数实时生效于 ArtPlayer 播放器</span>
           </div>
 
           <div class="space-y-2.5">
@@ -623,7 +622,7 @@ onMounted(async () => {
           <!-- 常用国内直连弹幕源 -->
           <div class="space-y-3">
             <div class="space-y-2">
-              <p class="text-xs font-semibold text-brand">常用国内直连源（默认开启，全通道并行匹配并优选最多）</p>
+              <p class="text-xs font-semibold text-brand">国内弹幕源</p>
               <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
                 <div
                   v-for="ch in primaryDanmakuMeta"
@@ -650,7 +649,7 @@ onMounted(async () => {
             </div>
 
             <div v-if="!isMobileApp" class="space-y-2 pt-1">
-              <p class="text-xs font-semibold text-ink-muted">更多扩展弹幕源（默认关闭，按需一键开启）</p>
+              <p class="text-xs font-semibold text-ink-muted">扩展弹幕源</p>
               <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
                 <div
                   v-for="ch in extraDanmakuMeta"
@@ -679,10 +678,8 @@ onMounted(async () => {
             <!-- 自定义弹幕接口配置 -->
             <div class="setting-slider-card">
               <div>
-                <p class="setting-title">自定义弹幕接口（可选）</p>
-                <p class="setting-desc">
-                  可填入自建弹幕服务地址与访问密钥；无需额外配置即可使用上方内置直连弹幕源
-                </p>
+                <p class="setting-title">自定义弹幕接口</p>
+                <p class="setting-desc">自建弹幕服务地址与密钥</p>
               </div>
               <div class="grid grid-cols-1 sm:grid-cols-3 gap-2">
                 <input
@@ -1047,7 +1044,7 @@ onMounted(async () => {
             <div class="setting-row">
               <div>
                 <p class="setting-title">启用需代理海外片源</p>
-                <p class="setting-desc">平时不开代理建议关闭，避免拉慢整体解析速度</p>
+                <p class="setting-desc">无代理时建议关闭</p>
               </div>
               <button
                 type="button"
@@ -1182,8 +1179,8 @@ onMounted(async () => {
 
             <div class="setting-slider-card">
               <div>
-                <p class="setting-title">GitHub 更新下载加速前缀（可选）</p>
-                <p class="setting-desc">直连 GitHub 较慢时可填镜像前缀（留空走官方地址）</p>
+                <p class="setting-title">GitHub 更新加速前缀</p>
+                <p class="setting-desc">留空使用官方地址</p>
               </div>
               <div class="flex gap-2">
                 <input
@@ -1298,17 +1295,7 @@ onMounted(async () => {
             </div>
             <p v-if="!isMobileApp" class="flex items-center gap-1.5">
               <Monitor class="w-3.5 h-3.5 shrink-0" />
-              <span>本地数据目录：{{ appStore.dataDir || '-' }}</span>
-            </p>
-            <p class="flex items-center gap-1.5">
-              <Globe class="w-3.5 h-3.5 shrink-0" />
-              <span>
-                {{
-                  isMobileApp
-                    ? '内置 Media3 原生硬件播放器、5 平台直连 60fps Canvas 弹幕、HLS 智能去广告与 WebDAV 多设备同步'
-                    : '内置多通道并行弹幕竞速、流式秒播切源与 HLS 智能去广告代理'
-                }}
-              </span>
+              <span>数据目录：{{ appStore.dataDir || '-' }}</span>
             </p>
           </div>
         </section>

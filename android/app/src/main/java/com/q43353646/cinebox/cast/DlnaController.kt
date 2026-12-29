@@ -141,9 +141,40 @@ object DlnaController {
         }
 
         if (seekSec > 3L) {
+            // 等待电视进入 PLAYING 状态后再执行续播 Seek（最多等 12s），避免在缓冲/加载中途盲发 Seek 导致电视重头重载
             try {
-                Thread.sleep(1100)
-                seek(device, seekSec)
+                val deadline = System.currentTimeMillis() + 12_000L
+                var ready = false
+                var unknownPolls = 0
+                while (System.currentTimeMillis() < deadline) {
+                    Thread.sleep(600L)
+                    val (okState, stateXml) = sendSoap(
+                        device.avTransportControlUrl,
+                        AV_TRANSPORT,
+                        "GetTransportInfo",
+                        "<InstanceID>0</InstanceID>"
+                    )
+                    if (!okState) {
+                        unknownPolls++
+                        if (unknownPolls >= 5) {
+                            ready = true
+                            break
+                        }
+                        continue
+                    }
+                    val curState = DlnaProtocolUtils.extractTagValue(stateXml, "CurrentTransportState").uppercase()
+                    if (curState == "PLAYING") {
+                        ready = true
+                        break
+                    }
+                    if (curState == "STOPPED" || curState == "NO_MEDIA_PRESENT") {
+                        break
+                    }
+                }
+                if (ready) {
+                    Thread.sleep(300L)
+                    seek(device, seekSec)
+                }
             } catch (_: Throwable) {
                 // ignore optional seek failure on devices that don't support early seek
             }

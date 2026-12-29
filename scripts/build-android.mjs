@@ -10,10 +10,18 @@ const pkg = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'))
 const version = pkg.version || '1.3.0'
 
 function findJavaHome() {
-  if (process.env.JAVA_HOME && fs.existsSync(path.join(process.env.JAVA_HOME, 'bin', 'java.exe'))) {
+  const isJdk21 = (p) => /(?:^|[\\/])(?:jdk|temurin|zulu|corretto|openjdk)[-_.]?21\b/i.test(p)
+  if (
+    process.env.JAVA_HOME &&
+    isJdk21(process.env.JAVA_HOME) &&
+    fs.existsSync(path.join(process.env.JAVA_HOME, 'bin', 'java.exe'))
+  ) {
     return process.env.JAVA_HOME
   }
   const candidates = []
+  if (process.env.JAVA_HOME && fs.existsSync(path.join(process.env.JAVA_HOME, 'bin', 'java.exe'))) {
+    candidates.push(process.env.JAVA_HOME)
+  }
   const userHome = process.env.USERPROFILE || process.env.HOME || ''
   for (const base of [
     path.join(userHome, '.jdks'),
@@ -32,7 +40,7 @@ function findJavaHome() {
       }
     }
   }
-  const jdk21 = candidates.find((p) => p.includes('21'))
+  const jdk21 = candidates.find((p) => isJdk21(p))
   return jdk21 || candidates[0] || ''
 }
 
@@ -66,9 +74,9 @@ execSync('npm run build:mobile:web', { cwd: root, stdio: 'inherit', env })
 execSync('npx cap sync android', { cwd: root, stdio: 'inherit', env })
 execSync('node scripts/sync-android-icons.mjs', { cwd: root, stdio: 'inherit', env })
 
-// 2. Gradle assembleRelease
+// 2. Gradle :app:assembleRelease
 const gradlew = process.platform === 'win32' ? 'gradlew.bat' : './gradlew'
-execSync(`${gradlew} assembleRelease`, { cwd: androidDir, stdio: 'inherit', env })
+execSync(`${gradlew} :app:assembleRelease`, { cwd: androidDir, stdio: 'inherit', env })
 
 // 3. Copy signed APK to dist/CineBox-Android-<version>.apk
 const apkDir = path.join(androidDir, 'app', 'build', 'outputs', 'apk', 'release')

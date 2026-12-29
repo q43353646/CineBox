@@ -27,6 +27,8 @@ import {
 } from './bridge/mobilePlayerLauncher'
 import { useAppStore } from './stores/appStore'
 import { usePlayerStore } from './stores/playerStore'
+import { exitMediaView } from './router'
+import { isMediaViewPath } from '@shared/navigationHistory'
 
 const isDesktopWin = !isMobileApp
 
@@ -47,7 +49,15 @@ async function togglePin() {
   const next = !appStore.settings?.alwaysOnTop
   await window.cinebox.windowSetAlwaysOnTop(next)
   if (appStore.settings) appStore.settings.alwaysOnTop = next
-  appStore.showToast(next ? '窗口已置顶' : '已取消窗口置顶')
+  appStore.showToast(next ? '已置顶' : '取消置顶')
+}
+
+function handleDesktopBack() {
+  if (isMediaViewPath(route.path)) {
+    exitMediaView(router)
+    return
+  }
+  router.back()
 }
 
 onMounted(() => {
@@ -78,7 +88,7 @@ watch(
           type="button"
           title="返回上一页"
           class="no-drag w-8 h-8 rounded-lg flex items-center justify-center text-ink-muted hover:text-ink hover:bg-surface-hover/80 transition cursor-pointer"
-          @click="router.back()"
+          @click="handleDesktopBack"
         >
           <ChevronLeft class="w-4 h-4" />
         </button>

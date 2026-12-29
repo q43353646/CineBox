@@ -285,6 +285,9 @@ const api = {
   onNativePlayerEpisodeChange: (
     _cb: (ev: { lineIndex: number; episodeIndex: number; episodeName: string }) => void
   ): (() => void) => () => {},
+  onNativePlayerDanmakuSettingsChange: (
+    _cb: (patch: Partial<AppSettings>) => void
+  ): (() => void) => () => {},
 
   // ---- Auto Updater ----
   getUpdateState: () => ipcRenderer.invoke('updater:getState') as Promise<UpdateState>,

@@ -1,4 +1,3 @@
-import dns from 'dns'
 import http from 'http'
 import https from 'https'
 import type { AddressInfo, Socket } from 'net'
@@ -6,55 +5,28 @@ import type { Readable } from 'stream'
 import axios, { AxiosError } from 'axios'
 import { filterM3u8Playlist, type AdFilterStats } from '../../core/m3u8Filter'
 import type { StreamProbeCandidate, StreamProbeResult, StreamRuntimeStats } from '../../shared/types'
+import { DohEdgeRacer } from './dohEdgeRacer'
 import {
   HlsPrefetchManager,
   type CachedSegment,
   type PrefetchFetchError
 } from './hlsPrefetchCache'
+import { parseHlsMasterResolution, parseVideoHeightFromBytes } from '../../shared/videoResolution'
 
 export { filterM3u8Playlist, type AdFilterStats }
 
 const DEFAULT_UA =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36'
 
-/**
- * IPv4 优先 DNS 解析器：避免国内家庭宽带/双栈网络遇到 IPv6 路由黑洞白等 3~5 秒再回退 IPv4。
- * 若域名仅存在 IPv6 记录则自动兜底回退 IPv6，不破坏纯 IPv6 站点可达性。
- */
-const ipv4FirstLookup: NonNullable<http.AgentOptions['lookup']> = (hostname, options, callback) => {
-  const opts = typeof options === 'object' && options !== null ? options : {}
-  const cb = typeof options === 'function' ? options : callback
-  if ((opts as { all?: boolean }).all) {
-    dns.lookup(hostname, { ...opts, all: true }, (err, addresses) => {
-      if (err || !Array.isArray(addresses)) {
-        ;(cb as (e: NodeJS.ErrnoException | null, a: dns.LookupAddress[]) => void)(err, [])
-        return
-      }
-      const sorted = [...addresses].sort((a, b) => (a.family === 4 ? 0 : 1) - (b.family === 4 ? 0 : 1))
-      ;(cb as (e: NodeJS.ErrnoException | null, a: dns.LookupAddress[]) => void)(null, sorted)
-    })
-    return
-  }
-  dns.lookup(hostname, { ...opts, all: false, family: 4 }, (err4, addr4, fam4) => {
-    if (!err4 && addr4) {
-      ;(cb as (e: NodeJS.ErrnoException | null, a: string, f: number) => void)(null, addr4, fam4)
-      return
-    }
-    dns.lookup(
-      hostname,
-      { ...opts, all: false },
-      cb as (e: NodeJS.ErrnoException | null, a: string, f: number) => void
-    )
-  })
-}
+const edgeRacer = new DohEdgeRacer()
 
-// 全量 HTTP/HTTPS 长连接池复用 + IPv4 优先，降低高 RTT 切片源 TCP/TLS 握手开销
+// 全量 HTTP/HTTPS 长连接池复用 + 异步 DoH 多边缘 IP 竞速直连（首包 0ms 零阻塞）
 const keepAliveHttpAgent = new http.Agent({
   keepAlive: true,
   maxSockets: 40,
   maxFreeSockets: 16,
   timeout: 30000,
-  lookup: ipv4FirstLookup
+  lookup: edgeRacer.createLookup(80)
 })
 
 // 采集站视频 CDN 经常使用自签名或证书链不完整的 HTTPS，宽松 TLS 避免代理 502
@@ -64,8 +36,12 @@ const looseHttpsAgent = new https.Agent({
   maxSockets: 40,
   maxFreeSockets: 16,
   timeout: 30000,
-  lookup: ipv4FirstLookup
+  lookup: edgeRacer.createLookup(443)
 })
+
+const MAX_HOST_TOTAL_CONCURRENCY = 6
+const LARGE_TS_RANGE_MIN_BYTES = 2 * 1024 * 1024
+const LARGE_TS_RANGE_PARTS = 3
 
 interface MediaChunkEntry {
   data: Buffer
@@ -89,16 +65,51 @@ export class LocalStreamProxy {
     sampleSeq: 0
   }
   private prefetchManager = new HlsPrefetchManager({
-    maxBytes: 120 * 1024 * 1024,
+    maxBytes: 64 * 1024 * 1024,
+    maxDiskBytes: 180 * 1024 * 1024,
     prefetchAhead: 6,
     maxConcurrency: 4,
+    pauseBurstMaxAhead: 24,
+    pauseBurstConcurrency: 2,
     cooldownMs: 120_000
   })
+
+  // 单域名总并发计数与 Range 206 先验能力表（防“假 206 三倍浪费”与 429 限流）
+  private hostActiveConns = new Map<string, number>()
+  private hostRangeSupport = new Map<string, 'supported' | 'unsupported'>()
+  private hostLargeTsObserved = new Set<string>()
 
   // MP4 直链 Range 1MB 分块预读缓存
   private mediaChunkCache = new Map<string, MediaChunkEntry>()
   private mediaChunkBytes = 0
   private mediaInflight = new Map<string, Promise<MediaChunkEntry | null>>()
+
+  configureDiskCache(dir: string, maxDiskBytes = 180 * 1024 * 1024): void {
+    this.prefetchManager.configureDiskCache(dir, maxDiskBytes)
+  }
+
+  private getHostOf(url: string): string {
+    try {
+      return new URL(url).host.toLowerCase()
+    } catch {
+      return ''
+    }
+  }
+
+  private tryAcquireHostSlots(host: string, count: number): boolean {
+    if (!host) return true
+    const cur = this.hostActiveConns.get(host) || 0
+    if (cur + count > MAX_HOST_TOTAL_CONCURRENCY) return false
+    this.hostActiveConns.set(host, cur + count)
+    return true
+  }
+
+  private releaseHostSlots(host: string, count: number): void {
+    if (!host) return
+    const next = Math.max(0, (this.hostActiveConns.get(host) || 0) - count)
+    if (next === 0) this.hostActiveConns.delete(host)
+    else this.hostActiveConns.set(host, next)
+  }
 
   async start(): Promise<number> {
     if (this.server) return this.port
@@ -198,6 +209,7 @@ export class LocalStreamProxy {
    */
   forceStop(): void {
     this.clearPrefetchCache()
+    edgeRacer.clear()
     keepAliveHttpAgent.destroy()
     looseHttpsAgent.destroy()
 
@@ -260,7 +272,7 @@ export class LocalStreamProxy {
     rawUrl: string,
     referer?: string,
     timeoutMs = 3500
-  ): Promise<{ ok: boolean; ttfbMs: number; kbps: number; sampleHost?: string }> {
+  ): Promise<{ ok: boolean; ttfbMs: number; kbps: number; sampleHost?: string; videoHeight?: number }> {
     const cleanUrl = String(rawUrl || '').trim()
     if (!/^https?:\/\//i.test(cleanUrl)) {
       return { ok: false, ttfbMs: 0, kbps: 0 }
@@ -274,9 +286,10 @@ export class LocalStreamProxy {
     if (effectiveRef) baseHeaders['Referer'] = effectiveRef
 
     let sampleUrl = cleanUrl
+    let masterHeight = 0
     const isHls = /\.m3u8(\?|$)/i.test(cleanUrl) || cleanUrl.toLowerCase().includes('m3u8')
 
-    // 若为 HLS，先取 m3u8 并解析出第一个真实切片地址（兼容二级 master playlist）
+    // 若为 HLS，先取 m3u8 并解析出第一个真实切片地址（兼容二级 master playlist，并顺带解析 RESOLUTION）
     if (isHls) {
       try {
         let playlistUrl = cleanUrl
@@ -294,6 +307,8 @@ export class LocalStreamProxy {
           const finalUrl = (res.request?.res?.responseUrl as string) || playlistUrl
           const text = String(res.data || '')
           if (!text.includes('#EXTM3U')) return { ok: false, ttfbMs: 0, kbps: 0 }
+          const mh = parseHlsMasterResolution(text)
+          if (mh > masterHeight) masterHeight = mh
           const lines = text
             .replace(/\r\n/g, '\n')
             .split('\n')
@@ -344,6 +359,7 @@ export class LocalStreamProxy {
         const stream = res.data
         let firstByteAt = 0
         let totalBytes = 0
+        const sampleChunks: Buffer[] = []
 
         await new Promise<void>((resolve, reject) => {
           const done = () => {
@@ -356,6 +372,10 @@ export class LocalStreamProxy {
           }
           stream.on('data', (chunk: Buffer) => {
             if (!firstByteAt) firstByteAt = Date.now()
+            const remain = SAMPLE_TARGET_BYTES - totalBytes
+            if (remain > 0) {
+              sampleChunks.push(chunk.length > remain ? chunk.subarray(0, remain) : chunk)
+            }
             totalBytes += chunk.length
             if (totalBytes >= SAMPLE_TARGET_BYTES) {
               done()
@@ -370,7 +390,7 @@ export class LocalStreamProxy {
         })
 
         if (totalBytes <= 0) {
-          return { ok: false, ttfbMs: 0, kbps: 0, sampleHost }
+          return { ok: false, ttfbMs: 0, kbps: 0, sampleHost, videoHeight: masterHeight || undefined }
         }
         const now = Date.now()
         const ttfbMs = Math.max(1, (firstByteAt || now) - tStart)
@@ -379,20 +399,31 @@ export class LocalStreamProxy {
         const rawKbps = totalBytes / 1024 / Math.max(0.02, transferMs / 1000)
         const overallKbps = totalBytes / 1024 / effectiveSec
         const kbps = Math.round(Math.min(rawKbps, overallKbps * 1.35))
-        return { ok: true, ttfbMs, kbps, sampleHost }
+        let detectedHeight = masterHeight
+        if (sampleChunks.length > 0) {
+          const parsedH = parseVideoHeightFromBytes(Buffer.concat(sampleChunks))
+          if (parsedH > 0) detectedHeight = parsedH
+        }
+        return {
+          ok: true,
+          ttfbMs,
+          kbps,
+          sampleHost,
+          videoHeight: detectedHeight > 0 ? detectedHeight : undefined
+        }
       } finally {
         clearTimeout(timer)
       }
     } catch {
-      return { ok: false, ttfbMs: 0, kbps: 0, sampleHost }
+      return { ok: false, ttfbMs: 0, kbps: 0, sampleHost, videoHeight: masterHeight || undefined }
     }
   }
 
   /**
-   * 低并发（2 路）批量探测前 4 条备选同集直连源，绝不抢占前台正在播放的主流带宽
+   * 低并发（2 路）批量探测最多 12 条备选同集直连源，顺带解析真实分辨率，绝不抢占前台带宽
    */
   async probeCandidates(candidates: StreamProbeCandidate[]): Promise<StreamProbeResult[]> {
-    const targets = candidates.slice(0, 4)
+    const targets = candidates.slice(0, 12)
     if (targets.length === 0) return []
     const results: StreamProbeResult[] = new Array(targets.length)
     let cursor = 0
@@ -407,12 +438,135 @@ export class LocalStreamProxy {
           ok: probed.ok,
           ttfbMs: probed.ttfbMs,
           kbps: probed.kbps,
-          sampleHost: probed.sampleHost
+          sampleHost: probed.sampleHost,
+          videoHeight: probed.videoHeight
         }
       }
     }
     await Promise.all(Array.from({ length: Math.min(2, targets.length) }, () => worker()))
     return results
+  }
+
+  /**
+   * 大体积 TS 切片（>= 2 MB）先验 206 Range 多线程并发分块拉取：
+   * - 仅在域名已观察到大体积切片、未被标记不支持 Range、且满足单域名总并发 <= 6 时触发；
+   * - 首片用轻量 Range 探针校验严格 206 与总长度，遇 200 OK 立即标记 unsupported 避免三倍流量浪费；
+   * - 遇 429/503 立即退避降级单连接。
+   */
+  private async tryFetchLargeSegmentRanged(
+    targetUrl: string,
+    baseHeaders: Record<string, string>
+  ): Promise<CachedSegment | null> {
+    const host = this.getHostOf(targetUrl)
+    if (!host) return null
+    if (this.hostRangeSupport.get(host) === 'unsupported') return null
+    if (!this.hostLargeTsObserved.has(host)) return null
+    if (this.prefetchManager.getHostEffectiveConcurrency(targetUrl) <= 1) return null
+
+    // 先拿总大小并验明支持 Range
+    let totalLength = 0
+    let contentType = 'video/mp2t'
+    try {
+      const head = await axios.head(targetUrl, {
+        headers: baseHeaders,
+        httpAgent: keepAliveHttpAgent,
+        httpsAgent: looseHttpsAgent,
+        proxy: false,
+        timeout: 4500,
+        maxRedirects: 5,
+        validateStatus: (s) => s >= 200 && s < 400
+      })
+      const acceptRanges = String(head.headers['accept-ranges'] || '').toLowerCase()
+      totalLength = parseInt(String(head.headers['content-length'] || '0'), 10) || 0
+      contentType = String(head.headers['content-type'] || 'video/mp2t')
+      if (acceptRanges === 'none') {
+        this.hostRangeSupport.set(host, 'unsupported')
+        return null
+      }
+      if (totalLength < LARGE_TS_RANGE_MIN_BYTES || totalLength > 20 * 1024 * 1024) {
+        return null
+      }
+    } catch {
+      return null
+    }
+
+    const parts = Math.min(LARGE_TS_RANGE_PARTS, totalLength >= 4 * 1024 * 1024 ? 3 : 2)
+    if (!this.tryAcquireHostSlots(host, parts)) return null
+
+    const t0 = Date.now()
+    try {
+      const partSize = Math.ceil(totalLength / parts)
+      const ranges = Array.from({ length: parts }, (_, i) => {
+        const start = i * partSize
+        const end = Math.min(totalLength - 1, (i + 1) * partSize - 1)
+        return { start, end }
+      }).filter((r) => r.start <= r.end)
+
+      // 若该域名尚未确认过 206，先拉首块验 206，确认后再并发拉剩余块，杜绝假 206 三倍下载
+      const buffers: Buffer[] = new Array(ranges.length)
+      const fetchPart = async (idx: number): Promise<boolean> => {
+        const r = ranges[idx]
+        const res = await axios.get<ArrayBuffer>(targetUrl, {
+          headers: { ...baseHeaders, Range: `bytes=${r.start}-${r.end}` },
+          httpAgent: keepAliveHttpAgent,
+          httpsAgent: looseHttpsAgent,
+          proxy: false,
+          responseType: 'arraybuffer',
+          timeout: 15000,
+          maxRedirects: 5,
+          validateStatus: (s) => s === 200 || s === 206 || s === 429 || s === 503
+        })
+        if (res.status === 429 || res.status === 503) {
+          this.prefetchManager.reportHostThrottle(targetUrl)
+          this.hostRangeSupport.set(host, 'unsupported')
+          return false
+        }
+        if (res.status !== 206) {
+          // 源站忽略 Range 吐出完整 200，立即永久标为 unsupported 并直接复用这份数据
+          this.hostRangeSupport.set(host, 'unsupported')
+          if (idx === 0) {
+            buffers[0] = Buffer.from(res.data)
+          }
+          return false
+        }
+        this.hostRangeSupport.set(host, 'supported')
+        buffers[idx] = Buffer.from(res.data)
+        return true
+      }
+
+      const firstOk = await fetchPart(0)
+      if (!firstOk) {
+        if (buffers[0] && buffers[0].length >= totalLength) {
+          this.recordThroughput(targetUrl, buffers[0].length, Date.now() - t0)
+          return {
+            data: buffers[0],
+            contentType,
+            status: 200,
+            byteLength: buffers[0].length
+          }
+        }
+        return null
+      }
+
+      const restResults = await Promise.all(
+        ranges.slice(1).map((_, offset) => fetchPart(offset + 1))
+      )
+      if (restResults.some((ok) => !ok)) return null
+
+      const merged = Buffer.concat(buffers)
+      if (merged.length < totalLength) return null
+      this.recordThroughput(targetUrl, merged.length, Date.now() - t0)
+      return {
+        data: merged,
+        contentType,
+        status: 200,
+        byteLength: merged.length
+      }
+    } catch {
+      return null
+    } finally {
+      this.releaseHostSlots(host, parts)
+    }
   }
 
   private async fetchSegmentWithRetry(targetUrl: string, referer: string): Promise<CachedSegment> {
@@ -422,6 +576,10 @@ export class LocalStreamProxy {
     }
     if (referer) baseHeaders['Referer'] = referer
 
+    const ranged = await this.tryFetchLargeSegmentRanged(targetUrl, baseHeaders)
+    if (ranged) return ranged
+
+    const host = this.getHostOf(targetUrl)
     let lastErr: PrefetchFetchError | null = null
 
     for (let attempt = 0; attempt < 3; attempt++) {
@@ -440,6 +598,9 @@ export class LocalStreamProxy {
         })
         const buf = Buffer.from(res.data)
         const contentType = String(res.headers['content-type'] || 'video/mp2t')
+        if (buf.length >= LARGE_TS_RANGE_MIN_BYTES && host) {
+          this.hostLargeTsObserved.add(host)
+        }
         this.recordThroughput(targetUrl, buf.length, Date.now() - t0)
         return {
           data: buf,
@@ -450,6 +611,9 @@ export class LocalStreamProxy {
       } catch (err) {
         const axErr = err as AxiosError
         const statusCode = axErr?.response?.status
+        if (!statusCode && host) {
+          edgeRacer.reportFailure(host)
+        }
         const wrapped: PrefetchFetchError = new Error(axErr?.message || 'Segment fetch failed')
         wrapped.statusCode = statusCode
         lastErr = wrapped
@@ -566,6 +730,10 @@ export class LocalStreamProxy {
         }
         if (!clientClosed && totalBytes > 0) {
           this.recordThroughput(targetUrl, totalBytes, Date.now() - t0)
+          if (totalBytes >= LARGE_TS_RANGE_MIN_BYTES) {
+            const h = this.getHostOf(targetUrl)
+            if (h) this.hostLargeTsObserved.add(h)
+          }
           if (totalBytes <= MAX_CAPTURE_BYTES) {
             const fullBuf = Buffer.concat(chunks, totalBytes)
             this.prefetchManager.putExternalSegment(targetUrl, {
@@ -610,9 +778,12 @@ export class LocalStreamProxy {
   }
 
   private prefetchMediaChunk(targetUrl: string, referer: string, startByte: number): void {
+    const host = this.getHostOf(targetUrl)
+    if (host && this.hostRangeSupport.get(host) === 'unsupported') return
     const endByte = startByte + MP4_CHUNK_BYTES - 1
     const key = `${targetUrl}::${startByte}-${endByte}`
     if (this.mediaChunkCache.has(key) || this.mediaInflight.has(key)) return
+    if (!this.tryAcquireHostSlots(host, 1)) return
 
     const headers: Record<string, string> = {
       'User-Agent': DEFAULT_UA,
@@ -630,9 +801,19 @@ export class LocalStreamProxy {
         responseType: 'arraybuffer',
         timeout: 18000,
         maxRedirects: 5,
-        validateStatus: (s) => s === 206
+        validateStatus: (s) => s === 200 || s === 206 || s === 429 || s === 503
       })
       .then((res) => {
+        if (res.status === 429 || res.status === 503) {
+          this.prefetchManager.reportHostThrottle(targetUrl)
+          if (host) this.hostRangeSupport.set(host, 'unsupported')
+          return null
+        }
+        if (res.status !== 206) {
+          if (host) this.hostRangeSupport.set(host, 'unsupported')
+          return null
+        }
+        if (host) this.hostRangeSupport.set(host, 'supported')
         const buf = Buffer.from(res.data)
         const entry: MediaChunkEntry = {
           data: buf,
@@ -649,6 +830,7 @@ export class LocalStreamProxy {
       .catch(() => null)
       .finally(() => {
         this.mediaInflight.delete(key)
+        this.releaseHostSlots(host, 1)
       })
 
     this.mediaInflight.set(key, p)
@@ -678,6 +860,23 @@ export class LocalStreamProxy {
           runtime: this.runtimeStats
         })
       )
+      return
+    }
+
+    if (pathname === '/proxy/state') {
+      const paused = reqUrl.searchParams.get('paused') === '1'
+      this.prefetchManager.setPausedStealMode(paused, undefined, (u, ref) =>
+        this.fetchSegmentWithRetry(u, ref)
+      )
+      res.writeHead(200, { 'Content-Type': 'application/json' })
+      res.end(JSON.stringify({ ok: true, paused }))
+      return
+    }
+
+    if (pathname === '/proxy/clear') {
+      this.clearPrefetchCache()
+      res.writeHead(200, { 'Content-Type': 'application/json' })
+      res.end(JSON.stringify({ ok: true }))
       return
     }
 
@@ -782,6 +981,7 @@ export class LocalStreamProxy {
         const cachedChunk = this.mediaChunkCache.get(alignedKey)
         if (cachedChunk && reqEnd >= reqStart + MP4_CHUNK_BYTES - 1) {
           this.prefetchMediaChunk(targetUrl, referer, reqStart + MP4_CHUNK_BYTES)
+          this.prefetchMediaChunk(targetUrl, referer, reqStart + MP4_CHUNK_BYTES * 2)
           res.writeHead(cachedChunk.status, {
             'Access-Control-Allow-Origin': '*',
             'Content-Type': cachedChunk.contentType,
@@ -796,6 +996,7 @@ export class LocalStreamProxy {
         const nextStart = m[2] ? reqEnd + 1 : reqStart + MP4_CHUNK_BYTES
         if (!m[2] || reqEnd - reqStart + 1 >= 256 * 1024) {
           this.prefetchMediaChunk(targetUrl, referer, nextStart)
+          this.prefetchMediaChunk(targetUrl, referer, nextStart + MP4_CHUNK_BYTES)
         }
       }
     }
