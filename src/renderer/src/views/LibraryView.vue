@@ -1,6 +1,6 @@
 <script setup lang="ts">
-import { ref } from 'vue'
-import { useRouter } from 'vue-router'
+import { ref, watch } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
 import { Bookmark, Clock, Play, Trash2 } from 'lucide-vue-next'
 import type { FavoriteItem, WatchHistoryItem } from '@shared/types'
 import { isMobileApp } from '../bridge/env'
@@ -8,10 +8,19 @@ import { launchMobileNativePlayback } from '../bridge/mobilePlayerLauncher'
 import { useAppStore } from '../stores/appStore'
 import { usePlayerStore } from '../stores/playerStore'
 
+const route = useRoute()
 const router = useRouter()
 const appStore = useAppStore()
 const playerStore = usePlayerStore()
-const activeTab = ref<'history' | 'favorites'>('history')
+const activeTab = ref<'history' | 'favorites'>(
+  route.query.tab === 'favorites' ? 'favorites' : 'history'
+)
+watch(
+  () => route.query.tab,
+  (t) => {
+    if (t === 'favorites' || t === 'history') activeTab.value = t
+  }
+)
 const failedPosters = ref<Record<string, boolean>>({})
 
 function markPosterFailed(key: string) {

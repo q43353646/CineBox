@@ -5,6 +5,7 @@ import { Capacitor } from '@capacitor/core'
 import { StatusBar } from '@capacitor/status-bar'
 import {
   ArrowLeft,
+  BookOpen,
   ChevronLeft,
   ChevronRight,
   Layers,
@@ -83,12 +84,22 @@ const preloadedSet = new Set<number>()
 const modifyInFlight = new Set<number>()
 let scrollRaf = 0
 let saveHistoryTimer: ReturnType<typeof setTimeout> | null = null
+let activeChapterPrefetchToken = ''
+let nextChapterPrefetchedIdx = -1
+let autoNextTriggeredAt = 0
 
 const prefs = computed(() => comicStore.readerPrefs)
 const mode = computed<ComicReaderMode>(() => prefs.value.mode || 'vertical')
 const bgTheme = computed<ComicReaderBg>(() => prefs.value.bg || 'dark')
 const brightness = computed(() => Math.min(1, Math.max(0.3, prefs.value.brightness ?? 1)))
 const pageWidthPercent = computed(() => Math.min(100, Math.max(50, prefs.value.pageWidthPercent ?? 78)))
+const autoNextVertical = computed(() => Boolean(prefs.value.autoNextChapterVertical))
+const modeShortLabel = computed(() => {
+  if (mode.value === 'ltr') return '左→右'
+  if (mode.value === 'rtl') return '右→左'
+  if (mode.value === 'double') return '双页'
+  return '条漫'
+})
 
 const currentChapter = computed(() => detail.value?.chapters[chapterIndex.value] || null)
 const totalChapters = computed(() => detail.value?.chapters.length || 0)
@@ -160,7 +171,11 @@ async function ensurePageReady(idx: number) {
     if (!preloadedSet.has(idx) && proxyUrl) {
       preloadedSet.add(idx)
       const img = new Image()
+      img.decoding = 'async'
       img.src = proxyUrl
+      if (typeof img.decode === 'function') {
+        img.decode().catch(() => {})
+      }
     }
     return
   }
@@ -193,9 +208,33 @@ async function ensurePageReady(idx: number) {
 }
 
 function preloadAround(anchorIdx: number) {
-  const ahead = Math.min(6, Math.max(2, prefs.value.preloadCount || 4))
-  for (let i = Math.max(0, anchorIdx - 1); i <= Math.min(totalPages.value - 1, anchorIdx + ahead); i++) {
+  // 1. 触发本地代理原生 8-10 路高并发预拉（绕过 WebView 6 连接上限），预拉往后 12 页
+  const nativeAhead = Math.min(16, Math.max(8, prefs.value.preloadCount || 12))
+  const batchPages = pages.value.slice(anchorIdx, Math.min(totalPages.value, anchorIdx + nativeAhead + 1))
+  if (batchPages.length > 0 && activeChapterPrefetchToken) {
+    comicStore.triggerProxyPrefetch(batchPages, sourceId.value, activeChapterPrefetchToken)
+  }
+
+  // 2. 渲染层对近 3 页做 Image + decode() 预解码（毫秒级上屏无主线程掉帧）
+  for (let i = Math.max(0, anchorIdx - 1); i <= Math.min(totalPages.value - 1, anchorIdx + 3); i++) {
     void ensurePageReady(i)
+  }
+
+  // 3. 跨话无缝预取：读到 60% 进度时静默预取下一话图片清单 + 前 5 页
+  const d = detail.value
+  if (
+    d &&
+    hasNextChapter.value &&
+    totalPages.value > 0 &&
+    anchorIdx >= Math.floor(totalPages.value * 0.6) &&
+    nextChapterPrefetchedIdx !== chapterIndex.value + 1
+  ) {
+    nextChapterPrefetchedIdx = chapterIndex.value + 1
+    const nextCh = d.chapters[chapterIndex.value + 1]
+    if (nextCh) {
+      const nextToken = `${activeChapterPrefetchToken}:next:${nextCh.id}`
+      void comicStore.prefetchChapter(d.sourceId, d.id, nextCh.id, d.extra, 5, nextToken)
+    }
   }
 }
 
@@ -233,6 +272,8 @@ async function loadChapter(targetIdx: number, initialPage = 0) {
 
   revokeObjectUrls()
   resetZoom()
+  activeChapterPrefetchToken = `${d.sourceId}:${d.id}:${clamped}:${Date.now()}`
+  nextChapterPrefetchedIdx = -1
   loadingChapter.value = true
   errorMsg.value = ''
   bypassUrl.value = ''
@@ -327,6 +368,17 @@ function onVerticalScroll() {
       currentPage.value = bestIdx
       preloadAround(bestIdx)
       scheduleSaveHistory()
+    }
+    // 可选功能：开启「条漫自动无缝切下一话」且滚到最底部时自动切入下一话
+    if (
+      autoNextVertical.value &&
+      hasNextChapter.value &&
+      totalPages.value > 0 &&
+      container.scrollTop + container.clientHeight >= container.scrollHeight - 24 &&
+      Date.now() - autoNextTriggeredAt > 1800
+    ) {
+      autoNextTriggeredAt = Date.now()
+      void loadChapter(chapterIndex.value + 1, 0)
     }
   })
 }
@@ -551,12 +603,34 @@ async function openAlternativeDrawer() {
   showToc.value = false
   const title = detail.value?.title
   if (!title) return
+  const known = comicStore.getKnownAlternatives(title, sourceId.value)
+  if (known.length > 0) alternatives.value = known
   loadingAlts.value = true
   try {
     alternatives.value = await comicStore.findAlternatives(title, sourceId.value)
   } finally {
     loadingAlts.value = false
   }
+}
+
+function cycleReadingMode() {
+  const order: ComicReaderMode[] = isMobileApp
+    ? ['vertical', 'ltr', 'rtl']
+    : ['vertical', 'ltr', 'rtl', 'double']
+  const cur = order.indexOf(mode.value)
+  const next = order[(cur + 1) % order.length]
+  void setMode(next)
+  const labels: Record<ComicReaderMode, string> = {
+    vertical: '条漫竖滑',
+    ltr: '左→右单页',
+    rtl: '右→左单页',
+    double: '双页跨页'
+  }
+  appStore.showToast(`已切至：${labels[next]}`, 'success')
+}
+
+async function toggleAutoNextVertical() {
+  await comicStore.updateReaderPrefs({ autoNextChapterVertical: !autoNextVertical.value })
 }
 
 async function switchSourcePreservingChapter(alt: ComicSummary) {
@@ -751,6 +825,7 @@ onBeforeUnmount(() => {
               v-if="resolvedUrls[idx] && pageStatuses[idx] !== 'error'"
               :src="resolvedUrls[idx]"
               :alt="`第 ${idx + 1} 页`"
+              :fetchpriority="idx >= currentPage && idx <= currentPage + 2 ? 'high' : 'auto'"
               decoding="async"
               class="w-full h-auto block select-none"
               draggable="false"
@@ -984,7 +1059,7 @@ onBeforeUnmount(() => {
         </button>
       </div>
 
-      <!-- 快捷工具行 -->
+      <!-- 快捷工具行（已去重：顶部保留换源，底部专注目录/翻页模式/设置） -->
       <div class="flex items-center justify-around text-xs text-white">
         <button
           type="button"
@@ -1000,10 +1075,10 @@ onBeforeUnmount(() => {
         <button
           type="button"
           class="flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-white/10 hover:bg-white/20 text-white cursor-pointer"
-          @click="openAlternativeDrawer"
+          @click="cycleReadingMode"
         >
-          <Layers class="w-4 h-4" />
-          <span>切源对齐</span>
+          <BookOpen class="w-4 h-4" />
+          <span>模式：{{ modeShortLabel }}</span>
         </button>
         <button
           type="button"
@@ -1138,6 +1213,27 @@ onBeforeUnmount(() => {
             class="w-full accent-brand cursor-pointer"
             @input="setBrightness(Number(($event.target as HTMLInputElement).value))"
           />
+        </div>
+
+        <!-- 条漫自动无缝切下一话开关 -->
+        <div v-if="mode === 'vertical'" class="flex items-center justify-between pt-1">
+          <div>
+            <p class="text-xs font-medium text-white">条漫自动无缝切下一话</p>
+            <p class="text-[11px] text-white/55">滑到章尾时自动衔接下一话（已提前预拉）</p>
+          </div>
+          <button
+            type="button"
+            role="switch"
+            :aria-checked="autoNextVertical"
+            class="relative inline-flex items-center w-11 h-6 rounded-full p-0.5 transition-colors cursor-pointer"
+            :class="autoNextVertical ? 'bg-brand' : 'bg-white/20'"
+            @click="toggleAutoNextVertical"
+          >
+            <span
+              class="inline-block w-5 h-5 rounded-full bg-white shadow transition-transform"
+              :class="autoNextVertical ? 'translate-x-5' : 'translate-x-0'"
+            />
+          </button>
         </div>
 
         <!-- PC 端页面宽度滑块 -->

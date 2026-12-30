@@ -1,38 +1,42 @@
 <script setup lang="ts">
-import { computed } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { BookOpen, Bookmark, Compass, Search, User } from 'lucide-vue-next'
-import { useComicStore } from '../stores/comicStore'
+import { BookOpen, Film, Search, User } from 'lucide-vue-next'
 
 const route = useRoute()
 const router = useRouter()
-const comicStore = useComicStore()
 
-const videoTabs = [
-  { path: '/', label: '发现', icon: Compass, match: (p: string) => p === '/' || p === '/detail' },
-  { path: '/search', label: '搜索', icon: Search, match: (p: string) => p === '/search' },
-  { path: '/library', label: '片单', icon: Bookmark, match: (p: string) => p === '/library' },
+const tabs = [
+  {
+    path: '/',
+    label: '影视',
+    icon: Film,
+    match: (p: string) => p === '/' || p === '/detail' || p === '/player'
+  },
+  {
+    path: '/comic',
+    label: '漫画',
+    icon: BookOpen,
+    match: (p: string) => p === '/comic' || p === '/comic/detail' || p === '/comic/reader'
+  },
+  {
+    path: '/search',
+    label: '搜索',
+    icon: Search,
+    match: (p: string) => p === '/search' || p === '/comic/search'
+  },
   {
     path: '/me',
     label: '我的',
     icon: User,
-    match: (p: string) => p === '/me' || p === '/sources' || p === '/settings'
+    match: (p: string) =>
+      p === '/me' ||
+      p === '/library' ||
+      p === '/comic/library' ||
+      p === '/sources' ||
+      p === '/comic/sources' ||
+      p === '/settings'
   }
 ]
-
-const comicTabs = [
-  { path: '/comic', label: '漫库', icon: Compass, match: (p: string) => p === '/comic' || p === '/comic/detail' },
-  { path: '/comic/search', label: '搜索', icon: Search, match: (p: string) => p === '/comic/search' },
-  { path: '/comic/library', label: '书架', icon: BookOpen, match: (p: string) => p === '/comic/library' },
-  {
-    path: '/me',
-    label: '我的',
-    icon: User,
-    match: (p: string) => p === '/me' || p === '/comic/sources' || p === '/settings'
-  }
-]
-
-const tabs = computed(() => (comicStore.mediaMode === 'comic' ? comicTabs : videoTabs))
 </script>
 
 <template>

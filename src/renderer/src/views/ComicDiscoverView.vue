@@ -11,7 +11,11 @@ import {
   ShieldAlert,
   Sparkles
 } from 'lucide-vue-next'
-import type { ComicCategoryTab, ComicHistoryItem, ComicSourceMeta, ComicSummary } from '@shared/types'
+import type {
+  ComicAggregatedDiscoverItem,
+  ComicHistoryItem,
+  ComicRegionChannel
+} from '@shared/types'
 import { COMIC_GENRES } from '@core/comic/comicService'
 import { isMobileApp } from '../bridge/env'
 import { useComicStore } from '../stores/comicStore'
@@ -19,29 +23,29 @@ import { useComicStore } from '../stores/comicStore'
 const router = useRouter()
 const comicStore = useComicStore()
 
-const channel = computed(() => comicStore.discoverChannel)
-const isSourceMode = computed(() => channel.value === 'source')
+const channelOrder: ComicRegionChannel[] = ['recommend', 'cn', 'jp', 'kr']
+const channel = computed<ComicRegionChannel>(() => {
+  const ch = comicStore.discoverChannel
+  return channelOrder.includes(ch) ? ch : 'recommend'
+})
 
 const selectedGenre = ref('全部')
 const selectedStatus = ref<'all' | 'serial' | 'completed'>('all')
 const selectedSort = ref<'hot' | 'latest'>('hot')
 
-const selectedSourceId = ref('')
-const selectedCategoryId = ref('')
-const sourceCategories = ref<ComicCategoryTab[]>([])
-const activeSourceId = ref('')
-const activeSourceName = ref('')
-
-const items = ref<ComicSummary[]>([])
+const items = ref<ComicAggregatedDiscoverItem[]>([])
 const page = ref(1)
 const hasMore = ref(true)
 const loading = ref(false)
 const loadingMore = ref(false)
+const doneSources = ref(0)
+const totalSources = ref(0)
 const warning = ref('')
 const needsBypassUrl = ref('')
 const bypassing = ref(false)
 const loadMoreAnchor = ref<HTMLElement | null>(null)
 let observer: IntersectionObserver | null = null
+let activeLoadSeq = 0
 
 const statusOptions = [
   { id: 'all', label: '全部状态' },
@@ -54,18 +58,11 @@ const sortOptions = [
   { id: 'latest', label: '最新' }
 ] as const
 
-const enabledSources = computed<ComicSourceMeta[]>(() =>
-  comicStore.enabledSources.length > 0 ? comicStore.enabledSources : comicStore.sources.slice(0, 4)
-)
-
-const channelCandidateSources = computed<ComicSourceMeta[]>(() => {
-  const ch = channel.value
-  if (ch === 'source' || ch === 'recommend') return enabledSources.value
-  const matched = enabledSources.value.filter((s) => s.regions.includes(ch))
-  return matched.length > 0 ? matched : enabledSources.value
-})
-
 const recentHistory = computed(() => comicStore.history.slice(0, 6))
+
+function buildCacheKey(): string {
+  return `${channel.value}::${selectedGenre.value}::${selectedStatus.value}::${selectedSort.value}`
+}
 
 function formatStatus(raw?: string): string {
   const s = String(raw || '').trim()
@@ -80,13 +77,39 @@ function getCoverSrc(item: { cover: string; sourceId: string; coverReferer?: str
   return comicStore.resolveCoverUrl(item.cover, item.sourceId, item.coverReferer)
 }
 
-async function loadData(reset = true) {
+async function loadData(reset = true, forceRefresh = false) {
   await comicStore.init()
+  const cacheKey = buildCacheKey()
+
+  // SWR 瞬切缓存：左右滑切回已浏览频道 0ms 秒出，仅手动点刷新才重拉
+  if (reset && !forceRefresh) {
+    const cached = comicStore.getDiscoverCacheSlot(cacheKey)
+    if (cached && cached.items.length > 0 && Date.now() - cached.updatedAt < 5 * 60 * 1000) {
+      items.value = cached.items
+      page.value = cached.page
+      hasMore.value = cached.hasMore
+      doneSources.value = cached.doneSources
+      totalSources.value = cached.totalSources
+      warning.value = ''
+      needsBypassUrl.value = ''
+      loading.value = false
+      loadingMore.value = false
+      return
+    }
+  }
+
+  const seq = ++activeLoadSeq
   if (reset) {
     page.value = 1
     loading.value = true
+    loadingMore.value = false
     warning.value = ''
     needsBypassUrl.value = ''
+    doneSources.value = 0
+    totalSources.value = comicStore.enabledSources.length || 4
+    if (forceRefresh) {
+      items.value = []
+    }
   } else {
     if (!hasMore.value || loadingMore.value || loading.value) return
     page.value += 1
@@ -94,64 +117,54 @@ async function loadData(reset = true) {
   }
 
   try {
-    const res = await comicStore.discover({
-      channel: channel.value,
-      genre: !isSourceMode.value && selectedGenre.value !== '全部' ? selectedGenre.value : undefined,
-      status: !isSourceMode.value ? selectedStatus.value : undefined,
-      sort: !isSourceMode.value ? selectedSort.value : undefined,
-      sourceId: isSourceMode.value
-        ? selectedSourceId.value || enabledSources.value[0]?.id
-        : selectedSourceId.value || undefined,
-      categoryId: isSourceMode.value ? selectedCategoryId.value || undefined : undefined,
-      page: page.value
-    })
-
-    activeSourceId.value = res.activeSourceId
-    activeSourceName.value = res.activeSourceName
-    if (isSourceMode.value && !selectedSourceId.value) {
-      selectedSourceId.value = res.activeSourceId
-    }
-    if (res.categories && res.categories.length > 0) {
-      sourceCategories.value = res.categories
-      if (isSourceMode.value && !selectedCategoryId.value) {
-        selectedCategoryId.value = res.categories[0].id
-      }
-    }
-
-    if (reset) {
-      items.value = res.items
-    } else {
-      const seen = new Set(items.value.map((i) => `${i.sourceId}:${i.id}`))
-      items.value.push(...res.items.filter((i) => !seen.has(`${i.sourceId}:${i.id}`)))
-    }
-    hasMore.value = res.hasMore && res.items.length > 0
-    warning.value = res.warning || ''
-    needsBypassUrl.value = res.needsBypassUrl || ''
-  } catch (err) {
-    warning.value = (err as Error).message || '漫库加载失败'
-  } finally {
-    loading.value = false
-    loadingMore.value = false
-  }
-}
-
-async function switchChannelSource(sourceId: string) {
-  selectedSourceId.value = sourceId
-  if (!isSourceMode.value) {
-    const ch = channel.value
-    if (ch === 'recommend' || ch === 'cn' || ch === 'jp' || ch === 'kr') {
-      await comicStore.updateReaderPrefs({
-        defaultRegionSources: {
-          ...comicStore.readerPrefs.defaultRegionSources,
-          [ch]: sourceId
+    const finalRes = await comicStore.discoverAggregated(
+      {
+        channel: channel.value,
+        genre: selectedGenre.value !== '全部' ? selectedGenre.value : undefined,
+        status: selectedStatus.value,
+        sort: selectedSort.value,
+        page: page.value
+      },
+      (update) => {
+        if (seq !== activeLoadSeq) return
+        items.value = update.items
+        doneSources.value = update.doneSources
+        totalSources.value = update.totalSources
+        hasMore.value = update.hasMore
+        if (update.items.length > 0) {
+          loading.value = false
         }
+      },
+      reset ? [] : items.value
+    )
+
+    if (seq !== activeLoadSeq) return
+    items.value = finalRes.items
+    doneSources.value = finalRes.doneSources
+    totalSources.value = finalRes.totalSources
+    hasMore.value = finalRes.hasMore && finalRes.items.length > 0
+    warning.value = finalRes.warning || ''
+    needsBypassUrl.value = finalRes.needsBypassUrl || ''
+
+    if (finalRes.items.length > 0) {
+      comicStore.setDiscoverCacheSlot(cacheKey, {
+        items: finalRes.items,
+        page: page.value,
+        hasMore: hasMore.value,
+        doneSources: finalRes.doneSources,
+        totalSources: finalRes.totalSources,
+        updatedAt: Date.now()
       })
     }
-  } else {
-    selectedCategoryId.value = ''
-    sourceCategories.value = []
+  } catch (err) {
+    if (seq !== activeLoadSeq) return
+    warning.value = (err as Error).message || '全源聚合加载失败'
+  } finally {
+    if (seq === activeLoadSeq) {
+      loading.value = false
+      loadingMore.value = false
+    }
   }
-  await loadData(true)
 }
 
 async function handleBypass() {
@@ -159,15 +172,16 @@ async function handleBypass() {
   bypassing.value = true
   try {
     const res = await comicStore.openBypassForUrl(needsBypassUrl.value)
-    if (res.ok) {
-      await loadData(true)
-    }
+    if (res.ok) await loadData(true, true)
   } finally {
     bypassing.value = false
   }
 }
 
-function openComicDetail(item: ComicSummary) {
+function openComicDetail(item: ComicAggregatedDiscoverItem) {
+  if (item.hits.length > 1) {
+    comicStore.rememberAggregatedHits(item.title, item.hits)
+  }
   router.push({
     path: '/comic/detail',
     query: {
@@ -192,37 +206,70 @@ function resumeComic(h: ComicHistoryItem) {
   })
 }
 
-watch(channel, (ch) => {
-  if (ch === 'source') {
-    if (!selectedSourceId.value || !enabledSources.value.some((s) => s.id === selectedSourceId.value)) {
-      selectedSourceId.value = enabledSources.value[0]?.id || ''
+// 移动端左右滑动切换分类（自动避让横滑筛选条与继续阅读卡片条）
+let swipeStartX = 0
+let swipeStartY = 0
+let swipeStartAt = 0
+let swipeIgnored = false
+
+function isInsideHorizontalScroller(target: EventTarget | null): boolean {
+  let el = target as HTMLElement | null
+  while (el) {
+    if (el.dataset?.swipeIgnore !== undefined) return true
+    if (el.classList?.contains('overflow-x-auto') && el.scrollWidth > el.clientWidth + 4) {
+      return true
     }
-    selectedCategoryId.value = ''
-    sourceCategories.value = []
-  } else {
-    selectedSourceId.value = ''
-    selectedGenre.value = '全部'
-    selectedStatus.value = 'all'
-    selectedSort.value = 'hot'
+    el = el.parentElement
   }
-  loadData(true)
+  return false
+}
+
+function onTouchStart(evt: TouchEvent) {
+  if (!isMobileApp || evt.touches.length !== 1) return
+  swipeIgnored = isInsideHorizontalScroller(evt.target)
+  if (swipeIgnored) return
+  swipeStartX = evt.touches[0].clientX
+  swipeStartY = evt.touches[0].clientY
+  swipeStartAt = Date.now()
+}
+
+function onTouchEnd(evt: TouchEvent) {
+  if (!isMobileApp || swipeIgnored || evt.changedTouches.length !== 1) return
+  const dt = Date.now() - swipeStartAt
+  if (dt > 550) return
+  const dx = evt.changedTouches[0].clientX - swipeStartX
+  const dy = evt.changedTouches[0].clientY - swipeStartY
+  if (Math.abs(dx) < 64 || Math.abs(dx) < Math.abs(dy) * 1.5) return
+  const curIdx = channelOrder.indexOf(channel.value)
+  if (curIdx < 0) return
+  const nextIdx = dx < 0 ? curIdx + 1 : curIdx - 1
+  if (nextIdx >= 0 && nextIdx < channelOrder.length) {
+    comicStore.setDiscoverChannel(channelOrder[nextIdx])
+  }
+}
+
+watch(channel, () => {
+  selectedGenre.value = '全部'
+  selectedStatus.value = 'all'
+  selectedSort.value = 'hot'
+  loadData(true, false)
 })
 
 onMounted(async () => {
   await comicStore.init()
-  if (isSourceMode.value && enabledSources.value.length > 0) {
-    selectedSourceId.value = enabledSources.value[0].id
+  if (!channelOrder.includes(comicStore.discoverChannel)) {
+    comicStore.setDiscoverChannel('recommend')
   }
-  await loadData(true)
+  await loadData(true, false)
 
   if (typeof IntersectionObserver !== 'undefined') {
     observer = new IntersectionObserver(
       (entries) => {
         if (entries.some((e) => e.isIntersecting) && hasMore.value && !loading.value && !loadingMore.value) {
-          loadData(false)
+          loadData(false, false)
         }
       },
-      { rootMargin: '220px' }
+      { rootMargin: '260px' }
     )
     if (loadMoreAnchor.value) observer.observe(loadMoreAnchor.value)
   }
@@ -238,9 +285,11 @@ onBeforeUnmount(() => {
   <div
     class="relative h-full overflow-y-auto bg-surface-bg"
     :class="isMobileApp ? 'px-3 py-2.5 space-y-3' : 'px-4 md:px-7 py-4 md:py-5 space-y-4'"
+    @touchstart.passive="onTouchStart"
+    @touchend.passive="onTouchEnd"
   >
     <!-- 最近阅读快捷条 -->
-    <section v-if="recentHistory.length > 0 && !isSourceMode" class="space-y-2">
+    <section v-if="recentHistory.length > 0" class="space-y-2">
       <div class="flex items-center justify-between">
         <div class="flex items-center gap-1.5 text-xs font-semibold text-ink">
           <Clock class="w-3.5 h-3.5 text-brand" />
@@ -249,17 +298,20 @@ onBeforeUnmount(() => {
         <button
           type="button"
           class="text-[11px] text-ink-muted hover:text-brand transition cursor-pointer"
-          @click="router.push('/comic/library')"
+          @click="router.push({ path: '/comic/library', query: { tab: 'history' } })"
         >
           查看全部
         </button>
       </div>
-      <div class="flex items-center gap-2.5 overflow-x-auto no-scrollbar pb-0.5">
+      <div
+        data-swipe-ignore
+        class="flex items-center gap-2.5 overflow-x-auto no-scrollbar pb-0.5"
+      >
         <button
           v-for="h in recentHistory"
           :key="`${h.sourceId}:${h.comicId}`"
           type="button"
-          class="shrink-0 w-[210px] sm:w-[235px] flex items-center gap-2.5 p-2 rounded-2xl bg-surface-panel border border-surface-border/75 hover:border-brand/40 transition text-left cursor-pointer"
+          class="shrink-0 w-[205px] sm:w-[230px] flex items-center gap-2.5 p-2 rounded-2xl bg-surface-panel border border-surface-border/75 hover:border-brand/40 transition text-left cursor-pointer"
           @click="resumeComic(h)"
         >
           <div class="w-10 h-[54px] rounded-lg overflow-hidden bg-surface-subtle shrink-0">
@@ -280,9 +332,8 @@ onBeforeUnmount(() => {
       </div>
     </section>
 
-    <!-- 轨道 A：推荐 / 国漫 / 日漫 / 韩漫 统一筛选栏 -->
+    <!-- 全源聚合筛选栏（取消单源下拉，多源流式自动融合去重） -->
     <section
-      v-if="!isSourceMode"
       class="rounded-2xl bg-surface-panel/85 border border-surface-border/75 px-3.5 py-2.5 space-y-2 text-xs"
     >
       <!-- 题材 -->
@@ -290,7 +341,10 @@ onBeforeUnmount(() => {
         <span class="shrink-0 px-2.5 py-0.5 rounded-full bg-brand-soft text-brand text-[11px] font-semibold">
           题材
         </span>
-        <div class="flex-1 min-w-0 flex items-center gap-1 overflow-x-auto no-scrollbar">
+        <div
+          data-swipe-ignore
+          class="flex-1 min-w-0 flex items-center gap-1 overflow-x-auto no-scrollbar"
+        >
           <button
             v-for="g in COMIC_GENRES"
             :key="g"
@@ -303,7 +357,7 @@ onBeforeUnmount(() => {
             "
             @click="
               selectedGenre = g;
-              loadData(true)
+              loadData(true, false)
             "
           >
             {{ g }}
@@ -311,9 +365,9 @@ onBeforeUnmount(() => {
         </div>
       </div>
 
-      <!-- 状态 + 排序 + 当前主力图源切换 -->
+      <!-- 状态 + 排序 + 全源聚合进度/刷新 -->
       <div class="flex flex-wrap items-center justify-between gap-2 pt-0.5">
-        <div class="flex items-center gap-1.5 overflow-x-auto no-scrollbar">
+        <div data-swipe-ignore class="flex items-center gap-1 overflow-x-auto no-scrollbar">
           <button
             v-for="st in statusOptions"
             :key="st.id"
@@ -326,7 +380,7 @@ onBeforeUnmount(() => {
             "
             @click="
               selectedStatus = st.id;
-              loadData(true)
+              loadData(true, false)
             "
           >
             {{ st.label }}
@@ -344,93 +398,30 @@ onBeforeUnmount(() => {
             "
             @click="
               selectedSort = so.id;
-              loadData(true)
+              loadData(true, false)
             "
           >
             {{ so.label }}
           </button>
         </div>
 
-        <!-- 主力图源快切 -->
-        <div class="flex items-center gap-1.5 shrink-0">
-          <Layers class="w-3.5 h-3.5 text-brand" />
-          <select
-            :value="activeSourceId"
-            class="h-7 px-2.5 rounded-full bg-surface-subtle border border-surface-border text-[11.5px] text-ink outline-none focus:border-brand cursor-pointer"
-            @change="switchChannelSource(($event.target as HTMLSelectElement).value)"
-          >
-            <option v-for="s in channelCandidateSources" :key="s.id" :value="s.id">
-              {{ s.name }}{{ s.requiresProxy ? ' (需代理)' : '' }}
-            </option>
-          </select>
+        <div class="flex items-center gap-1.5 shrink-0 text-[11px] text-ink-muted">
+          <span class="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-surface-subtle">
+            <Layers class="w-3 h-3 text-brand" />
+            <template v-if="doneSources < totalSources && totalSources > 0">
+              聚合中 {{ doneSources }}/{{ totalSources }} 源
+            </template>
+            <template v-else>
+              已聚合 {{ totalSources || comicStore.enabledSources.length }} 源
+            </template>
+          </span>
           <button
             type="button"
-            title="刷新"
+            title="强制刷新全源"
             class="w-7 h-7 rounded-full flex items-center justify-center text-ink-muted hover:text-brand hover:bg-surface-subtle transition cursor-pointer"
-            @click="loadData(true)"
+            @click="loadData(true, true)"
           >
-            <RefreshCw class="w-3.5 h-3.5" :class="{ 'animate-spin': loading }" />
-          </button>
-        </div>
-      </div>
-    </section>
-
-    <!-- 轨道 B：图源库直览（选择任意图源 + 原生分类/榜单） -->
-    <section
-      v-else
-      class="rounded-2xl bg-surface-panel/85 border border-surface-border/75 px-3.5 py-2.5 space-y-2.5 text-xs"
-    >
-      <div class="flex items-center gap-2">
-        <span class="shrink-0 px-2.5 py-0.5 rounded-full bg-brand-soft text-brand text-[11px] font-semibold">
-          图源
-        </span>
-        <div class="flex-1 min-w-0 flex items-center gap-1.5 overflow-x-auto no-scrollbar">
-          <button
-            v-for="s in enabledSources"
-            :key="s.id"
-            type="button"
-            class="shrink-0 whitespace-nowrap px-3 py-1 rounded-full transition cursor-pointer inline-flex items-center gap-1"
-            :class="
-              (selectedSourceId || activeSourceId) === s.id
-                ? 'bg-brand text-white font-semibold'
-                : 'bg-surface-subtle text-ink-muted hover:text-ink'
-            "
-            @click="switchChannelSource(s.id)"
-          >
-            <span>{{ s.name }}</span>
-            <span v-if="s.requiresProxy" class="text-[10px] opacity-80">代理</span>
-          </button>
-        </div>
-        <button
-          type="button"
-          class="shrink-0 px-2.5 py-1 rounded-full bg-surface-subtle text-ink-muted hover:text-brand text-[11px] transition cursor-pointer"
-          @click="router.push('/comic/sources')"
-        >
-          管理图源
-        </button>
-      </div>
-
-      <div v-if="sourceCategories.length > 0" class="flex items-center gap-2">
-        <span class="shrink-0 px-2.5 py-0.5 rounded-full bg-surface-subtle text-ink-muted text-[11px] font-medium">
-          分类
-        </span>
-        <div class="flex-1 min-w-0 flex items-center gap-1 overflow-x-auto no-scrollbar">
-          <button
-            v-for="cat in sourceCategories"
-            :key="cat.id"
-            type="button"
-            class="shrink-0 whitespace-nowrap px-2.5 py-1 rounded-full transition cursor-pointer"
-            :class="
-              selectedCategoryId === cat.id
-                ? 'bg-brand-soft text-brand font-semibold'
-                : 'text-ink-muted hover:text-ink hover:bg-surface-subtle'
-            "
-            @click="
-              selectedCategoryId = cat.id;
-              loadData(true)
-            "
-          >
-            {{ cat.name }}
+            <RefreshCw class="w-3.5 h-3.5" :class="{ 'animate-spin': loading || (doneSources < totalSources && totalSources > 0) }" />
           </button>
         </div>
       </div>
@@ -459,7 +450,7 @@ onBeforeUnmount(() => {
         <button
           type="button"
           class="px-3 py-1.5 rounded-full bg-surface-panel border border-surface-border text-xs text-ink hover:border-brand transition cursor-pointer"
-          @click="loadData(true)"
+          @click="loadData(true, true)"
         >
           重试
         </button>
@@ -478,14 +469,14 @@ onBeforeUnmount(() => {
       </div>
     </div>
 
-    <!-- 漫画卡片网格 -->
+    <!-- 全源聚合漫画卡片网格 -->
     <div
       v-else-if="items.length > 0"
       class="grid grid-cols-3 sm:grid-cols-4 md:grid-cols-5 lg:grid-cols-6 gap-3 md:gap-4"
     >
       <article
         v-for="item in items"
-        :key="`${item.sourceId}:${item.id}`"
+        :key="item.key"
         class="group cursor-pointer flex flex-col"
         @click="openComicDetail(item)"
       >
@@ -503,14 +494,14 @@ onBeforeUnmount(() => {
             <BookOpen class="w-7 h-7 opacity-40" />
           </div>
 
-          <!-- 左上角图源角标 -->
+          <!-- 左上角来源/多源聚合角标 -->
           <span
-            class="absolute top-1.5 left-1.5 px-2 py-0.5 rounded-full bg-black/55 backdrop-blur-sm text-white text-[10px] font-medium max-w-[80%] truncate"
+            class="absolute top-1.5 left-1.5 px-2 py-0.5 rounded-full bg-black/60 backdrop-blur-sm text-white text-[10px] font-medium max-w-[82%] truncate"
           >
-            {{ item.sourceName }}
+            {{ item.hits.length > 1 ? `${item.hits.length} 源 · ${item.sourceName}` : item.sourceName }}
           </span>
 
-          <!-- 底部最新话角标 -->
+          <!-- 底部最新话/状态角标 -->
           <div
             v-if="item.latestChapter || item.status"
             class="absolute inset-x-0 bottom-0 px-2 pt-5 pb-1.5 bg-gradient-to-t from-black/80 via-black/40 to-transparent"
@@ -539,11 +530,11 @@ onBeforeUnmount(() => {
     >
       <Sparkles class="w-9 h-9 text-brand/50" />
       <p class="text-sm font-medium text-ink">当前筛选暂无漫画</p>
-      <p class="text-xs text-ink-muted">可以切换筛选条件、换一个主力图源，或前往图源管理测活。</p>
+      <p class="text-xs text-ink-muted">可切换题材/状态，或在「设置 → 源与图源管理」检查图源状态。</p>
       <button
         type="button"
         class="px-4 py-1.5 rounded-full bg-brand text-white text-xs font-semibold cursor-pointer"
-        @click="loadData(true)"
+        @click="loadData(true, true)"
       >
         重新加载
       </button>
@@ -556,13 +547,13 @@ onBeforeUnmount(() => {
         type="button"
         :disabled="loadingMore"
         class="px-5 py-2 rounded-full bg-surface-panel border border-surface-border hover:border-brand text-xs text-ink-muted hover:text-brand inline-flex items-center gap-2 transition cursor-pointer disabled:opacity-50"
-        @click="loadData(false)"
+        @click="loadData(false, false)"
       >
         <Loader2 v-if="loadingMore" class="w-3.5 h-3.5 animate-spin" />
-        <span>{{ loadingMore ? '正在加载更多...' : '加载更多漫画' }}</span>
+        <span>{{ loadingMore ? '正在聚合下一页...' : '加载更多漫画' }}</span>
       </button>
       <span v-else-if="items.length > 0" class="text-[11px] text-ink-faint">
-        — 已到底部 · 当前主力源：{{ activeSourceName }} —
+        — 已聚合 {{ items.length }} 部去重漫画 —
       </span>
     </div>
   </div>

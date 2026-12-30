@@ -192,12 +192,57 @@ onMounted(() => {
   }
   loadData(true)
 })
+
+// 移动端左右滑动切换分类（自动避让内部横向滚动筛选条/最近观看条）
+const discoverTabOrder = ['tv', 'movie', 'anime', 'show', 'source'] as const
+let swipeStartX = 0
+let swipeStartY = 0
+let swipeStartAt = 0
+let swipeIgnored = false
+
+function isInsideHorizontalScroller(target: EventTarget | null): boolean {
+  let el = target as HTMLElement | null
+  while (el) {
+    if (el.dataset?.swipeIgnore !== undefined) return true
+    if (el.classList?.contains('overflow-x-auto') && el.scrollWidth > el.clientWidth + 4) {
+      return true
+    }
+    el = el.parentElement
+  }
+  return false
+}
+
+function onDiscoverTouchStart(evt: TouchEvent) {
+  if (!isMobileApp || evt.touches.length !== 1) return
+  swipeIgnored = isInsideHorizontalScroller(evt.target)
+  if (swipeIgnored) return
+  swipeStartX = evt.touches[0].clientX
+  swipeStartY = evt.touches[0].clientY
+  swipeStartAt = Date.now()
+}
+
+function onDiscoverTouchEnd(evt: TouchEvent) {
+  if (!isMobileApp || swipeIgnored || evt.changedTouches.length !== 1) return
+  const dt = Date.now() - swipeStartAt
+  if (dt > 550) return
+  const dx = evt.changedTouches[0].clientX - swipeStartX
+  const dy = evt.changedTouches[0].clientY - swipeStartY
+  if (Math.abs(dx) < 64 || Math.abs(dx) < Math.abs(dy) * 1.5) return
+  const curIdx = discoverTabOrder.indexOf(appStore.discoverTab)
+  if (curIdx < 0) return
+  const nextIdx = dx < 0 ? curIdx + 1 : curIdx - 1
+  if (nextIdx >= 0 && nextIdx < discoverTabOrder.length) {
+    appStore.setDiscoverTab(discoverTabOrder[nextIdx])
+  }
+}
 </script>
 
 <template>
   <div
     class="relative h-full overflow-y-auto bg-surface-bg"
     :class="isMobileApp ? 'px-3 py-2.5 space-y-2.5' : 'px-3.5 md:px-7 py-3.5 md:py-5 space-y-4 md:space-y-5'"
+    @touchstart.passive="onDiscoverTouchStart"
+    @touchend.passive="onDiscoverTouchEnd"
   >
     <!-- 移动端：爱奇艺风单行横滑紧凑筛选区（绝不折行撑爆首屏） -->
     <section v-if="isMobileApp && browseMode === 'douban'" class="space-y-2 text-[12.5px]">

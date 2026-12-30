@@ -5,19 +5,16 @@ import { Capacitor } from '@capacitor/core'
 import { StatusBar, Style } from '@capacitor/status-bar'
 import {
   BookOpen,
-  Bookmark,
   ChevronLeft,
-  Compass,
   Film,
-  Layers,
   Loader2,
   Moon,
   Pin,
   PlayCircle,
   Search,
-  Server,
   Settings,
-  Sun
+  Sun,
+  User
 } from 'lucide-vue-next'
 import MobileTabBar from './components/MobileTabBar.vue'
 import TitleBar from './components/TitleBar.vue'
@@ -47,30 +44,18 @@ const hideMobileTabBar = computed(
   () => route.path === '/comic/reader' || route.path === '/comic/detail'
 )
 
-const videoNavItems = [
-  { path: '/', label: '首页', icon: Compass },
-  { path: '/search', label: '搜索', icon: Search },
-  { path: '/player', label: '播放', icon: PlayCircle },
-  { path: '/library', label: '片单', icon: Bookmark },
-  { path: '/sources', label: '片源', icon: Server }
+const desktopNavItems = [
+  { path: '/', label: '影视', icon: Film, match: (p: string) => p === '/' || p === '/detail' },
+  { path: '/comic', label: '漫画', icon: BookOpen, match: (p: string) => p === '/comic' || p === '/comic/detail' },
+  { path: '/search', label: '搜索', icon: Search, match: (p: string) => p === '/search' || p === '/comic/search' },
+  { path: '/player', label: '播放', icon: PlayCircle, match: (p: string) => p === '/player' },
+  {
+    path: '/me',
+    label: '我的',
+    icon: User,
+    match: (p: string) => p === '/me' || p === '/library' || p === '/comic/library'
+  }
 ]
-
-const comicNavItems = [
-  { path: '/comic', label: '漫库', icon: Compass },
-  { path: '/comic/search', label: '搜索', icon: Search },
-  { path: '/comic/library', label: '书架', icon: BookOpen },
-  { path: '/comic/sources', label: '图源', icon: Layers }
-]
-
-const activeNavItems = computed(() =>
-  comicStore.mediaMode === 'comic' ? comicNavItems : videoNavItems
-)
-
-function switchMode(mode: 'video' | 'comic') {
-  if (comicStore.mediaMode === mode) return
-  comicStore.setMediaMode(mode)
-  router.push(mode === 'comic' ? '/comic' : '/')
-}
 
 async function togglePin() {
   const next = !appStore.settings?.alwaysOnTop
@@ -90,9 +75,6 @@ function handleDesktopBack() {
 onMounted(() => {
   appStore.init()
   comicStore.init()
-  if (comicStore.mediaMode === 'comic' && route.path === '/') {
-    router.replace('/comic')
-  }
 })
 
 watch(
@@ -139,52 +121,16 @@ watch(
         </button>
       </div>
 
-      <!-- 顶层「影视 | 漫画」双模式切换胶囊 -->
-      <div class="w-full px-1.5 mb-3">
-        <div class="rounded-xl bg-surface-subtle/90 p-0.5 flex flex-col gap-0.5 border border-surface-border/60">
-          <button
-            type="button"
-            title="影视模式"
-            class="w-full py-1.5 rounded-lg flex flex-col items-center justify-center gap-0.5 text-[10px] font-semibold transition cursor-pointer"
-            :class="
-              comicStore.mediaMode === 'video'
-                ? 'bg-brand text-white shadow-soft'
-                : 'text-ink-muted hover:text-ink'
-            "
-            @click="switchMode('video')"
-          >
-            <Film class="w-3.5 h-3.5" />
-            <span>影视</span>
-          </button>
-          <button
-            type="button"
-            title="漫画模式"
-            class="w-full py-1.5 rounded-lg flex flex-col items-center justify-center gap-0.5 text-[10px] font-semibold transition cursor-pointer"
-            :class="
-              comicStore.mediaMode === 'comic'
-                ? 'bg-brand text-white shadow-soft'
-                : 'text-ink-muted hover:text-ink'
-            "
-            @click="switchMode('comic')"
-          >
-            <BookOpen class="w-3.5 h-3.5" />
-            <span>漫画</span>
-          </button>
-        </div>
-      </div>
-
-      <!-- 主导航图标组 -->
-      <div class="flex flex-col items-center gap-2 w-full px-1.5">
+      <!-- 主导航图标组（扁平直达：影视 / 漫画 / 搜索 / 播放 / 我的） -->
+      <div class="flex flex-col items-center gap-2 w-full px-1.5 mt-1">
         <button
-          v-for="nav in activeNavItems"
+          v-for="nav in desktopNavItems"
           :key="nav.path"
           type="button"
-          class="relative w-full py-2 rounded-xl flex flex-col items-center justify-center gap-1 transition cursor-pointer"
+          class="relative w-full py-2.5 rounded-xl flex flex-col items-center justify-center gap-1 transition cursor-pointer"
           :class="
-            route.path === nav.path ||
-            (nav.path === '/' && route.path === '/detail') ||
-            (nav.path === '/comic' && route.path === '/comic/detail')
-              ? 'text-brand font-semibold bg-brand-soft/80'
+            nav.match(route.path)
+              ? 'text-brand font-semibold bg-brand-soft/85'
               : 'text-ink-muted hover:text-ink hover:bg-surface-hover/65'
           "
           @click="router.push(nav.path)"
@@ -230,7 +176,7 @@ watch(
           title="设置"
           class="w-10 h-10 rounded-xl flex items-center justify-center transition cursor-pointer"
           :class="
-            route.path === '/settings'
+            route.path === '/settings' || route.path === '/sources' || route.path === '/comic/sources'
               ? 'text-brand bg-brand-soft'
               : 'text-ink-muted hover:text-ink hover:bg-surface-hover/70'
           "

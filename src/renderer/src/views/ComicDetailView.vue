@@ -13,6 +13,7 @@ import {
   Play,
   RefreshCw,
   ShieldAlert,
+  Sparkles,
   X
 } from 'lucide-vue-next'
 import type { ComicChapter, ComicDetail, ComicSummary } from '@shared/types'
@@ -63,6 +64,11 @@ const historyRecord = computed(() =>
   )
 )
 
+const knownAltCount = computed(() => {
+  const title = detail.value?.title || fallbackTitle.value
+  return comicStore.getKnownAlternatives(title, sourceId.value).length
+})
+
 const resolvedCover = computed(() => {
   const raw = detail.value?.cover || fallbackCover.value
   const refUrl = detail.value?.coverReferer || fallbackCoverReferer.value
@@ -94,6 +100,32 @@ const visibleChapters = computed<ComicChapter[]>(() => {
   return list.slice(start, start + PAGE_SIZE)
 })
 
+function formatStatus(raw?: string): string {
+  const s = String(raw || '').trim()
+  if (!s) return ''
+  const lower = s.toLowerCase()
+  if (lower === 'ongoing' || lower === 'serial' || lower === 'updating') return '连载中'
+  if (lower === 'completed' || lower === 'finished' || lower === 'end' || lower === 'ended') return '已完结'
+  if (lower === 'hiatus') return '休刊中'
+  return s
+}
+
+/**
+ * 详情页黄金 2 秒预热：后台提前预取「应读章节」图片清单 + 前 3 张图片至本地代理缓存
+ */
+function prewarmTargetChapter(d: ComicDetail) {
+  if (!d.chapters.length) return
+  const hist = historyRecord.value
+  let targetIdx = 0
+  if (hist && hist.sourceId === d.sourceId && hist.comicId === d.id) {
+    targetIdx = Math.min(Math.max(0, hist.chapterIndex), d.chapters.length - 1)
+  }
+  const targetCh = d.chapters[targetIdx]
+  if (!targetCh) return
+  const token = `detail:${d.sourceId}:${d.id}:${targetCh.id}`
+  void comicStore.prefetchChapter(d.sourceId, d.id, targetCh.id, d.extra, 3, token)
+}
+
 async function loadDetail(force = false) {
   if (!sourceId.value || !comicId.value) return
   loading.value = true
@@ -102,8 +134,10 @@ async function loadDetail(force = false) {
   try {
     await comicStore.init()
     reverseOrder.value = Boolean(comicStore.readerPrefs.reverseChapterOrder)
-    detail.value = await comicStore.loadDetail(sourceId.value, comicId.value, force)
+    const loaded = await comicStore.loadDetail(sourceId.value, comicId.value, force)
+    detail.value = loaded
     chapterPage.value = 0
+    prewarmTargetChapter(loaded)
   } catch (err) {
     if (err instanceof CloudflareChallengeError) {
       errorMsg.value = err.message
@@ -177,6 +211,11 @@ async function openAlternativeDrawer() {
   showAltModal.value = true
   const title = detail.value?.title || fallbackTitle.value
   if (!title) return
+  // 立刻先显示已归并候选源（0ms 响应），同时后台补齐其余启用源
+  const known = comicStore.getKnownAlternatives(title, sourceId.value)
+  if (known.length > 0) {
+    alternatives.value = known
+  }
   loadingAlts.value = true
   try {
     alternatives.value = await comicStore.findAlternatives(title, sourceId.value)
@@ -197,16 +236,6 @@ function switchToSource(alt: ComicSummary) {
       coverReferer: alt.coverReferer || ''
     }
   })
-}
-
-function formatStatus(raw?: string): string {
-  const s = String(raw || '').trim()
-  if (!s) return ''
-  const lower = s.toLowerCase()
-  if (lower === 'ongoing' || lower === 'serial' || lower === 'updating') return '连载中'
-  if (lower === 'completed' || lower === 'finished' || lower === 'end' || lower === 'ended') return '已完结'
-  if (lower === 'hiatus') return '休刊中'
-  return s
 }
 
 function goBack() {
@@ -233,25 +262,26 @@ onMounted(() => {
 
 <template>
   <div class="h-full overflow-y-auto bg-surface-bg relative">
-    <!-- 顶部沉浸头图区域 -->
+    <!-- 顶部沉浸头图区域（精致莫兰迪渐变 + 紧凑无空洞排版） -->
     <section class="relative overflow-hidden border-b border-surface-border/70">
-      <!-- 模糊背景 -->
       <div
         v-if="resolvedCover"
-        class="absolute inset-0 bg-cover bg-center scale-110 blur-2xl opacity-20 dark:opacity-25 pointer-events-none"
+        class="absolute inset-0 bg-cover bg-center scale-110 blur-2xl opacity-25 dark:opacity-30 pointer-events-none"
         :style="{ backgroundImage: `url(${resolvedCover})` }"
       />
-      <div class="absolute inset-0 bg-gradient-to-b from-surface-bg/55 via-surface-bg/80 to-surface-bg pointer-events-none" />
+      <div
+        class="absolute inset-0 bg-gradient-to-b from-surface-bg/45 via-surface-bg/85 to-surface-bg pointer-events-none"
+      />
 
       <div
-        class="relative max-w-5xl mx-auto px-4 md:px-7 pb-5"
+        class="relative max-w-4xl mx-auto px-4 md:px-7 pb-5 space-y-4"
         :style="isMobileApp ? 'padding-top: calc(env(safe-area-inset-top) + 10px)' : 'padding-top: 18px'"
       >
-        <!-- 顶部返回与换源条 -->
-        <div class="flex items-center justify-between gap-2 mb-4">
+        <!-- 顶部返回与工具条 -->
+        <div class="flex items-center justify-between gap-2">
           <button
             type="button"
-            class="h-9 px-3 rounded-full bg-surface-panel/90 border border-surface-border/80 text-xs font-medium text-ink inline-flex items-center gap-1.5 hover:border-brand transition cursor-pointer"
+            class="h-9 px-3.5 rounded-full bg-surface-panel/90 backdrop-blur-md border border-surface-border/80 text-xs font-medium text-ink inline-flex items-center gap-1.5 hover:border-brand transition cursor-pointer shadow-soft"
             @click="goBack"
           >
             <ArrowLeft class="w-4 h-4" />
@@ -261,16 +291,16 @@ onMounted(() => {
           <div class="flex items-center gap-2">
             <button
               type="button"
-              class="h-9 px-3.5 rounded-full bg-surface-panel/90 border border-surface-border/80 text-xs font-medium text-ink hover:border-brand hover:text-brand inline-flex items-center gap-1.5 transition cursor-pointer"
+              class="h-9 px-3.5 rounded-full bg-surface-panel/90 backdrop-blur-md border border-surface-border/80 text-xs font-medium text-ink hover:border-brand hover:text-brand inline-flex items-center gap-1.5 transition cursor-pointer shadow-soft"
               @click="openAlternativeDrawer"
             >
               <Layers class="w-3.5 h-3.5 text-brand" />
-              <span>全源换源</span>
+              <span>{{ knownAltCount > 0 ? `全源换源 (${knownAltCount + 1})` : '全源换源' }}</span>
             </button>
             <button
               type="button"
               title="刷新详情"
-              class="w-9 h-9 rounded-full bg-surface-panel/90 border border-surface-border/80 flex items-center justify-center text-ink-muted hover:text-brand transition cursor-pointer"
+              class="w-9 h-9 rounded-full bg-surface-panel/90 backdrop-blur-md border border-surface-border/80 flex items-center justify-center text-ink-muted hover:text-brand transition cursor-pointer shadow-soft"
               @click="loadDetail(true)"
             >
               <RefreshCw class="w-3.5 h-3.5" :class="{ 'animate-spin': loading }" />
@@ -278,9 +308,11 @@ onMounted(() => {
           </div>
         </div>
 
-        <!-- 封面 + 元信息 -->
-        <div class="flex gap-4 md:gap-6 items-start">
-          <div class="w-[108px] sm:w-[136px] md:w-[152px] aspect-[3/4] rounded-2xl overflow-hidden bg-surface-subtle border border-surface-border/80 shadow-soft shrink-0">
+        <!-- 封面 + 元信息左右严格齐平（无空白洞） -->
+        <div class="flex gap-4 md:gap-6 items-stretch">
+          <div
+            class="w-[112px] sm:w-[132px] md:w-[144px] aspect-[3/4] rounded-2xl overflow-hidden bg-surface-subtle ring-1 ring-black/10 dark:ring-white/10 shadow-lg shrink-0"
+          >
             <img
               v-if="resolvedCover"
               :src="resolvedCover"
@@ -292,92 +324,109 @@ onMounted(() => {
             </div>
           </div>
 
-          <div class="min-w-0 flex-1 space-y-2.5">
-            <h1 class="text-lg sm:text-xl md:text-2xl font-bold text-ink leading-snug">
-              {{ detail?.title || fallbackTitle || '加载中...' }}
-            </h1>
+          <div class="min-w-0 flex-1 flex flex-col justify-between py-0.5">
+            <div class="space-y-2">
+              <h1 class="text-lg sm:text-xl md:text-2xl font-bold text-ink leading-snug line-clamp-2">
+                {{ detail?.title || fallbackTitle || '加载中...' }}
+              </h1>
 
-            <div class="flex flex-wrap items-center gap-2 text-xs text-ink-muted">
-              <span class="px-2.5 py-0.5 rounded-full bg-brand-soft text-brand font-semibold">
-                {{ detail?.sourceName || comicStore.getSourceById(sourceId)?.name || sourceId }}
-              </span>
-              <span v-if="detail?.status" class="px-2 py-0.5 rounded-full bg-surface-subtle text-ink-muted">
-                {{ formatStatus(detail.status) }}
-              </span>
-              <span v-if="detail?.author">作者：{{ detail.author }}</span>
+              <div class="flex flex-wrap items-center gap-1.5 text-[11.5px]">
+                <span class="px-2.5 py-0.5 rounded-full bg-brand-soft text-brand font-semibold">
+                  {{ detail?.sourceName || comicStore.getSourceById(sourceId)?.name || sourceId }}
+                </span>
+                <span
+                  v-if="detail?.status"
+                  class="px-2.5 py-0.5 rounded-full bg-surface-panel/90 border border-surface-border/75 text-ink-muted font-medium"
+                >
+                  {{ formatStatus(detail.status) }}
+                </span>
+                <span
+                  v-if="detail?.chapters?.length"
+                  class="px-2.5 py-0.5 rounded-full bg-surface-panel/90 border border-surface-border/75 text-ink-muted"
+                >
+                  共 {{ detail.chapters.length }} 话
+                </span>
+              </div>
+
+              <p v-if="detail?.author" class="text-xs text-ink-muted truncate">
+                作者：{{ detail.author }}
+              </p>
             </div>
 
-            <div v-if="detail?.tags && detail.tags.length > 0" class="flex flex-wrap gap-1.5">
+            <div v-if="detail?.tags && detail.tags.length > 0" class="flex flex-wrap gap-1.5 pt-2">
               <span
-                v-for="t in detail.tags.slice(0, 8)"
+                v-for="t in detail.tags.slice(0, 6)"
                 :key="t"
-                class="px-2 py-0.5 rounded-md bg-surface-panel/90 border border-surface-border/70 text-[11px] text-ink-muted"
+                class="px-2 py-0.5 rounded-md bg-surface-panel/85 border border-surface-border/70 text-[10.5px] text-ink-muted"
               >
                 {{ t }}
               </span>
             </div>
-
-            <!-- 简介 -->
-            <div v-if="detail?.description" class="text-xs text-ink-muted leading-relaxed">
-              <p :class="descExpanded ? '' : 'line-clamp-3'">{{ detail.description }}</p>
-              <button
-                v-if="detail.description.length > 85"
-                type="button"
-                class="mt-1 text-[11px] text-brand inline-flex items-center gap-0.5 cursor-pointer"
-                @click="descExpanded = !descExpanded"
-              >
-                <span>{{ descExpanded ? '收起简介' : '展开简介' }}</span>
-                <ChevronUp v-if="descExpanded" class="w-3 h-3" />
-                <ChevronDown v-else class="w-3 h-3" />
-              </button>
-            </div>
-
-            <!-- 操作按钮行 -->
-            <div class="flex flex-wrap items-center gap-2.5 pt-1">
-              <button
-                type="button"
-                :disabled="!detail || detail.chapters.length === 0"
-                class="h-10 px-5 rounded-full bg-brand hover:bg-brand-hover text-white text-xs sm:text-sm font-semibold inline-flex items-center gap-2 shadow-soft transition cursor-pointer disabled:opacity-50"
-                @click="startOrContinueReading"
-              >
-                <Play class="w-4 h-4 fill-current" />
-                <span>
-                  {{
-                    historyRecord && historyRecord.sourceId === sourceId && historyRecord.comicId === comicId
-                      ? `继续阅读 · ${historyRecord.chapterTitle}`
-                      : '开始阅读'
-                  }}
-                </span>
-              </button>
-
-              <button
-                type="button"
-                :disabled="!detail"
-                class="h-10 px-4 rounded-full border text-xs sm:text-sm font-semibold inline-flex items-center gap-1.5 transition cursor-pointer disabled:opacity-50"
-                :class="
-                  inBookshelf
-                    ? 'bg-brand-soft border-brand/40 text-brand'
-                    : 'bg-surface-panel border-surface-border text-ink hover:border-brand'
-                "
-                @click="handleToggleBookshelf"
-              >
-                <BookMarked class="w-4 h-4" />
-                <span>{{ inBookshelf ? '已在书架' : '加入书架' }}</span>
-              </button>
-            </div>
           </div>
+        </div>
+
+        <!-- 简介独立全宽卡（不挤压右侧，视觉干净优雅） -->
+        <div
+          v-if="detail?.description"
+          class="rounded-2xl bg-surface-panel/80 backdrop-blur-sm border border-surface-border/70 px-3.5 py-2.5 text-xs text-ink-muted leading-relaxed"
+        >
+          <p :class="descExpanded ? '' : 'line-clamp-2'">{{ detail.description }}</p>
+          <button
+            v-if="detail.description.length > 68"
+            type="button"
+            class="mt-1 text-[11px] font-medium text-brand inline-flex items-center gap-0.5 cursor-pointer"
+            @click="descExpanded = !descExpanded"
+          >
+            <span>{{ descExpanded ? '收起简介' : '展开全部简介' }}</span>
+            <ChevronUp v-if="descExpanded" class="w-3.5 h-3.5" />
+            <ChevronDown v-else class="w-3.5 h-3.5" />
+          </button>
+        </div>
+
+        <!-- 通栏并排双按钮（左 65% 主按钮开始/继续阅读 + 右 35% 加入/已在书架） -->
+        <div class="flex items-center gap-2.5 pt-0.5">
+          <button
+            type="button"
+            :disabled="!detail || detail.chapters.length === 0"
+            class="flex-[1.65] h-11 px-4 rounded-2xl bg-gradient-to-r from-brand to-emerald-600 hover:brightness-105 active:scale-[0.99] text-white text-sm font-semibold inline-flex items-center justify-center gap-2 shadow-md transition cursor-pointer disabled:opacity-50 min-w-0"
+            @click="startOrContinueReading"
+          >
+            <Play class="w-4 h-4 fill-current shrink-0" />
+            <span class="truncate">
+              {{
+                historyRecord && historyRecord.sourceId === sourceId && historyRecord.comicId === comicId
+                  ? `继续阅读 · ${historyRecord.chapterTitle}`
+                  : '开始阅读'
+              }}
+            </span>
+          </button>
+
+          <button
+            type="button"
+            :disabled="!detail"
+            class="flex-1 h-11 px-3.5 rounded-2xl border text-sm font-semibold inline-flex items-center justify-center gap-1.5 active:scale-[0.99] transition cursor-pointer disabled:opacity-50 shrink-0"
+            :class="
+              inBookshelf
+                ? 'bg-brand-soft border-brand/40 text-brand'
+                : 'bg-surface-panel border-surface-border text-ink hover:border-brand hover:text-brand'
+            "
+            @click="handleToggleBookshelf"
+          >
+            <BookMarked class="w-4 h-4 shrink-0" />
+            <span>{{ inBookshelf ? '已在书架' : '加入书架' }}</span>
+          </button>
         </div>
       </div>
     </section>
 
-    <!-- 详情加载 / 报错 / 过盾 -->
-    <div class="max-w-5xl mx-auto px-4 md:px-7 py-5 space-y-4">
+    <!-- 详情加载 / 报错 / 过盾 / 章节列表 -->
+    <div class="max-w-4xl mx-auto px-4 md:px-7 py-4 space-y-4">
       <div
         v-if="loading && !detail"
         class="py-12 flex flex-col items-center justify-center gap-2.5 text-ink-muted"
       >
         <Loader2 class="w-6 h-6 animate-spin text-brand" />
-        <span class="text-xs">正在解析漫画目录...</span>
+        <span class="text-xs">正在解析漫画目录并预热首话...</span>
       </div>
 
       <div
@@ -409,11 +458,15 @@ onMounted(() => {
       </div>
 
       <!-- 章节列表 -->
-      <section v-if="detail" class="space-y-3">
+      <section v-if="detail" class="space-y-3 pb-8">
         <div class="flex items-center justify-between gap-2">
           <div class="flex items-center gap-2">
             <h2 class="text-sm sm:text-base font-bold text-ink">章节目录</h2>
             <span class="text-xs text-ink-muted">共 {{ detail.chapters.length }} 话</span>
+            <span class="hidden sm:inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-brand-soft/70 text-brand text-[10.5px]">
+              <Sparkles class="w-3 h-3" />
+              已开启极速预热
+            </span>
           </div>
           <button
             type="button"
@@ -426,7 +479,7 @@ onMounted(() => {
         </div>
 
         <!-- 分组页签（超 30 话） -->
-        <div v-if="chapterGroups.length > 0" class="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-1">
+        <div v-if="chapterGroups.length > 0" class="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-0.5">
           <button
             v-for="g in chapterGroups"
             :key="g.idx"
@@ -434,7 +487,7 @@ onMounted(() => {
             class="shrink-0 px-3 py-1 rounded-full text-xs transition cursor-pointer"
             :class="
               chapterPage === g.idx
-                ? 'bg-brand text-white font-semibold'
+                ? 'bg-brand text-white font-semibold shadow-soft'
                 : 'bg-surface-panel border border-surface-border/75 text-ink-muted hover:text-ink'
             "
             @click="chapterPage = g.idx"
@@ -446,7 +499,7 @@ onMounted(() => {
         <!-- 章节按钮网格 -->
         <div
           v-if="visibleChapters.length > 0"
-          class="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-2"
+          class="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-2"
         >
           <button
             v-for="ch in visibleChapters"
@@ -485,6 +538,7 @@ onMounted(() => {
           <div class="flex items-center gap-2">
             <Layers class="w-4 h-4 text-brand" />
             <h3 class="text-sm font-bold text-ink">切换图源</h3>
+            <Loader2 v-if="loadingAlts && alternatives.length > 0" class="w-3.5 h-3.5 animate-spin text-brand" />
           </div>
           <button
             type="button"
@@ -496,7 +550,7 @@ onMounted(() => {
         </div>
 
         <div class="p-4 overflow-y-auto space-y-2">
-          <div v-if="loadingAlts" class="py-10 flex flex-col items-center gap-2 text-xs text-ink-muted">
+          <div v-if="loadingAlts && alternatives.length === 0" class="py-10 flex flex-col items-center gap-2 text-xs text-ink-muted">
             <Loader2 class="w-5 h-5 animate-spin text-brand" />
             <span>正在匹配其余已启用图源...</span>
           </div>
@@ -520,7 +574,7 @@ onMounted(() => {
           </template>
 
           <p v-else class="py-10 text-center text-xs text-ink-muted">
-            其余已启用图源未找到同名漫画，可在「图源管理」中开启更多图源。
+            其余已启用图源未找到同名漫画，可在「设置 → 源与图源管理」开启更多图源。
           </p>
         </div>
       </div>

@@ -1,15 +1,24 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
-import { useRouter } from 'vue-router'
+import { computed, onMounted, ref, watch } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
 import { BookMarked, BookOpen, Clock, Play, Trash2 } from 'lucide-vue-next'
 import type { ComicBookshelfItem, ComicHistoryItem } from '@shared/types'
 import { isMobileApp } from '../bridge/env'
 import { useComicStore } from '../stores/comicStore'
 
+const route = useRoute()
 const router = useRouter()
 const comicStore = useComicStore()
 
-const activeTab = ref<'bookshelf' | 'history'>('bookshelf')
+const activeTab = ref<'bookshelf' | 'history'>(
+  route.query.tab === 'history' ? 'history' : 'bookshelf'
+)
+watch(
+  () => route.query.tab,
+  (t) => {
+    if (t === 'history' || t === 'bookshelf') activeTab.value = t
+  }
+)
 
 const shelf = computed(() => comicStore.bookshelf)
 const history = computed(() => comicStore.history)

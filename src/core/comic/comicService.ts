@@ -1,4 +1,6 @@
 import type {
+  ComicAggregatedDiscoverItem,
+  ComicAggregatedDiscoverUpdate,
   ComicAggregatedResult,
   ComicDetail,
   ComicDiscoverQuery,
@@ -190,6 +192,148 @@ export class ComicService {
         warning: `${active.name} 加载失败：${(err as Error).message || '网络异常'}`
       }
     }
+  }
+
+  /**
+   * 漫画首页全源流式聚合发现：
+   * - 按语区智能路由已启用源（推荐全源，国/日/韩仅路由支持该语区的源防筛选污染）
+   * - 先返回先上屏（流式回调）
+   * - 第 1 页按简繁规范化书名去重合并，多源共同热门 + 榜位靠前优先
+   * - 第 2 页起仅将全新作品稳定追加到尾部，绝不打乱已上屏卡片顺序防跳屏
+   */
+  async discoverAggregatedStream(
+    query: Omit<ComicDiscoverQuery, 'sourceId' | 'categoryId'>,
+    sources: ComicSourceMeta[],
+    onUpdate: (update: ComicAggregatedDiscoverUpdate) => void,
+    existingItems: ComicAggregatedDiscoverItem[] = []
+  ): Promise<ComicAggregatedDiscoverUpdate> {
+    const enabled = sources.filter((s) => s.enabled)
+    const pool = enabled.length > 0 ? enabled : sources.slice(0, 4)
+
+    let targets: ComicSourceMeta[]
+    if (query.channel === 'cn' || query.channel === 'jp' || query.channel === 'kr') {
+      const regionMatched = pool.filter((s) => s.regions.includes(query.channel as 'cn' | 'jp' | 'kr'))
+      targets = regionMatched.length > 0 ? regionMatched : pool
+      // 主语区优先排在前面，首屏更快拿到最贴合语区的精品源
+      targets = [...targets].sort((a, b) => {
+        const aPrimary = a.regions[0] === query.channel ? 0 : 1
+        const bPrimary = b.regions[0] === query.channel ? 0 : 1
+        if (aPrimary !== bPrimary) return aPrimary - bPrimary
+        return a.order - b.order
+      })
+    } else {
+      targets = [...pool]
+    }
+
+    const isFirstPage = (query.page || 1) <= 1
+    const baseOrder: string[] = []
+    const itemMap = new Map<string, ComicAggregatedDiscoverItem>()
+    const rankScore = new Map<string, number>()
+
+    if (!isFirstPage) {
+      for (const prev of existingItems) {
+        baseOrder.push(prev.key)
+        itemMap.set(prev.key, { ...prev, hits: [...prev.hits] })
+      }
+    }
+
+    const appendedKeys: string[] = []
+    let doneSources = 0
+    let anyHasMore = false
+    let firstBypassUrl = ''
+    let lastErrorMsg = ''
+
+    const buildSnapshot = (): ComicAggregatedDiscoverUpdate => {
+      let list: ComicAggregatedDiscoverItem[]
+      if (isFirstPage) {
+        list = Array.from(itemMap.values()).sort((a, b) => {
+          const hitDiff = b.hits.length - a.hits.length
+          if (hitDiff !== 0) return hitDiff
+          return (rankScore.get(b.key) || 0) - (rankScore.get(a.key) || 0)
+        })
+      } else {
+        list = [...baseOrder, ...appendedKeys]
+          .map((k) => itemMap.get(k))
+          .filter((x): x is ComicAggregatedDiscoverItem => Boolean(x))
+      }
+      return {
+        items: list,
+        hasMore: anyHasMore,
+        doneSources,
+        totalSources: targets.length,
+        warning: list.length === 0 && doneSources === targets.length ? lastErrorMsg || undefined : undefined,
+        needsBypassUrl: list.length === 0 ? firstBypassUrl || undefined : undefined
+      }
+    }
+
+    const runOne = async (source: ComicSourceMeta, srcIndex: number) => {
+      const adapter = BUILTIN_COMIC_ADAPTER_MAP.get(source.id)
+      if (!adapter) return
+      const ctx = this.buildCtx(source)
+      try {
+        const res = await adapter.loadCategory(
+          {
+            region: query.channel,
+            genre: query.genre,
+            status: query.status,
+            sort: query.sort,
+            page: Math.max(1, query.page || 1)
+          },
+          ctx
+        )
+        if (res.hasMore && res.items.length > 0) anyHasMore = true
+        const primaryBoost =
+          (query.channel === 'cn' || query.channel === 'jp' || query.channel === 'kr') &&
+          source.regions[0] === query.channel
+            ? 15
+            : 0
+        res.items.forEach((item, rankIdx) => {
+          const key = normalizeComicTitle(item.title) || `${item.sourceId}:${item.id}`
+          const score = Math.max(1, 100 - rankIdx * 3) + primaryBoost - srcIndex
+          const existing = itemMap.get(key)
+          if (!existing) {
+            itemMap.set(key, { ...item, key, hits: [item] })
+            rankScore.set(key, score)
+            if (!isFirstPage) appendedKeys.push(key)
+          } else {
+            if (!existing.hits.some((h) => h.sourceId === item.sourceId && h.id === item.id)) {
+              existing.hits.push(item)
+            }
+            if (!existing.cover && item.cover) {
+              existing.cover = item.cover
+              existing.coverReferer = item.coverReferer
+            }
+            if (!existing.latestChapter && item.latestChapter) {
+              existing.latestChapter = item.latestChapter
+            }
+            if (!existing.author && item.author) {
+              existing.author = item.author
+            }
+            rankScore.set(key, Math.max(rankScore.get(key) || 0, score) + 12)
+          }
+        })
+      } catch (err) {
+        if (err instanceof CloudflareChallengeError && !firstBypassUrl) {
+          firstBypassUrl = err.bypassUrl
+          lastErrorMsg = err.message
+        } else if (!lastErrorMsg) {
+          lastErrorMsg = `${source.name} 加载失败：${(err as Error).message || '网络异常'}`
+        }
+      }
+    }
+
+    // 最多 6 路并发拉取，先回来的源立刻上屏
+    let cursor = 0
+    const workers = Array.from({ length: Math.min(6, targets.length) }, async () => {
+      while (cursor < targets.length) {
+        const idx = cursor++
+        await runOne(targets[idx], idx)
+        doneSources += 1
+        onUpdate(buildSnapshot())
+      }
+    })
+    await Promise.all(workers)
+    return buildSnapshot()
   }
 
   /**

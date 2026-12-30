@@ -1,6 +1,8 @@
 import { defineStore } from 'pinia'
 import type {
   AppMediaMode,
+  ComicAggregatedDiscoverItem,
+  ComicAggregatedDiscoverUpdate,
   ComicAggregatedResult,
   ComicBookshelfItem,
   ComicDetail,
@@ -14,6 +16,7 @@ import type {
   ComicSourceUserPref,
   ComicSummary
 } from '@shared/types'
+import { normalizeComicTitle } from '@shared/comicChapterMatch'
 import {
   ComicService,
   buildComicImageProxyUrl,
@@ -29,14 +32,24 @@ const DEFAULT_READER_PREFS: ComicReaderPrefs = {
   bg: 'dark',
   brightness: 1,
   pageWidthPercent: 78,
-  preloadCount: 4,
+  preloadCount: 12,
   reverseChapterOrder: false,
+  autoNextChapterVertical: false,
   defaultRegionSources: {
     recommend: 'baozimh',
     cn: 'baozimh',
     jp: 'zaimanhua',
     kr: 'hipmh'
   }
+}
+
+export interface ComicDiscoverCacheSlot {
+  items: ComicAggregatedDiscoverItem[]
+  page: number
+  hasMore: boolean
+  doneSources: number
+  totalSources: number
+  updatedAt: number
 }
 
 let cachedService: ComicService | null = null
@@ -78,7 +91,13 @@ export const useComicStore = defineStore('comic', {
     searchTotal: 0,
 
     // 详情页短期内存缓存（用于详情 -> 阅读器秒开及快速切章）
-    detailCache: {} as Record<string, ComicDetail>
+    detailCache: {} as Record<string, ComicDetail>,
+    // 章节图片清单短期内存缓存（用于详情预热 & 跨话预取秒开）
+    chapterPagesCache: {} as Record<string, ComicImagePage[]>,
+    // 漫库各频道/筛选 SWR 缓存（左右滑切分类 0ms 秒切）
+    discoverCache: {} as Record<string, ComicDiscoverCacheSlot>,
+    // 从全源聚合漫库/搜索带入的已知候选源（进详情秒换源，无需苦等重搜）
+    knownHitsByKey: {} as Record<string, ComicSummary[]>
   }),
 
   getters: {
@@ -174,6 +193,57 @@ export const useComicStore = defineStore('comic', {
       return getComicService().discover(query, this.sources, this.readerPrefs)
     },
 
+    rememberAggregatedHits(title: string, hits: ComicSummary[]) {
+      const key = normalizeComicTitle(title)
+      if (!key || !hits || hits.length === 0) return
+      const prev = this.knownHitsByKey[key] || []
+      const map = new Map<string, ComicSummary>()
+      for (const h of [...prev, ...hits]) {
+        map.set(`${h.sourceId}:${h.id}`, h)
+      }
+      this.knownHitsByKey[key] = Array.from(map.values())
+    },
+
+    getKnownAlternatives(title: string, currentSourceId: string): ComicSummary[] {
+      const key = normalizeComicTitle(title)
+      if (!key) return []
+      return (this.knownHitsByKey[key] || []).filter((h) => h.sourceId !== currentSourceId)
+    },
+
+    async discoverAggregated(
+      query: Omit<ComicDiscoverQuery, 'sourceId' | 'categoryId'>,
+      onUpdate: (update: ComicAggregatedDiscoverUpdate) => void,
+      existingItems: ComicAggregatedDiscoverItem[] = []
+    ): Promise<ComicAggregatedDiscoverUpdate> {
+      await this.init()
+      const res = await getComicService().discoverAggregatedStream(
+        query,
+        this.sources,
+        (u) => {
+          onUpdate(u)
+        },
+        existingItems
+      )
+      for (const it of res.items) {
+        if (it.hits.length > 1) {
+          this.rememberAggregatedHits(it.title, it.hits)
+        }
+      }
+      return res
+    },
+
+    setDiscoverCacheSlot(cacheKey: string, slot: ComicDiscoverCacheSlot) {
+      this.discoverCache[cacheKey] = slot
+    },
+
+    getDiscoverCacheSlot(cacheKey: string): ComicDiscoverCacheSlot | undefined {
+      return this.discoverCache[cacheKey]
+    },
+
+    clearDiscoverCache() {
+      this.discoverCache = {}
+    },
+
     async runSearch(keyword: string): Promise<ComicAggregatedResult[]> {
       await this.init()
       const clean = keyword.trim()
@@ -224,17 +294,100 @@ export const useComicStore = defineStore('comic', {
       sourceId: string,
       comicId: string,
       chapterId: string,
-      extra?: Record<string, string>
+      extra?: Record<string, string>,
+      force = false
     ): Promise<ComicImagePage[]> {
       await this.init()
+      const cacheKey = `${sourceId}::${comicId}::${chapterId}`
+      if (!force && this.chapterPagesCache[cacheKey]) {
+        return this.chapterPagesCache[cacheKey]
+      }
       const src = this.getSourceById(sourceId)
       if (!src) throw new Error(`图源不存在: ${sourceId}`)
-      return getComicService().loadChapterImages(src, comicId, chapterId, extra)
+      const list = await getComicService().loadChapterImages(src, comicId, chapterId, extra)
+      if (list.length > 0) {
+        this.chapterPagesCache[cacheKey] = list
+      }
+      return list
+    },
+
+    /**
+     * 调用本地代理原生高并发预拉（绕过浏览器/WebView 同源 6 连接上限）
+     */
+    triggerProxyPrefetch(pages: ComicImagePage[], sourceId: string, token: string): void {
+      const appStore = useAppStore()
+      if (!appStore.proxyBaseUrl || !pages.length) return
+      const src = this.getSourceById(sourceId)
+      const manualProxy =
+        appStore.settings?.proxyMode === 'manual' ? appStore.settings.manualProxyUrl : undefined
+      const items = pages
+        .filter((p) => p?.url && /^https?:\/\//i.test(p.url))
+        .map((p) => {
+          const h = p.headers || {}
+          return {
+            url: p.url,
+            referer: h['Referer'] || h['referer'] || (src ? src.customBaseUrl || src.defaultBaseUrl : ''),
+            origin: h['Origin'] || h['origin'] || '',
+            ua: h['User-Agent'] || h['user-agent'] || '',
+            useProxy: Boolean(src?.requiresProxy),
+            proxy: src?.requiresProxy && manualProxy ? manualProxy : ''
+          }
+        })
+      if (items.length === 0) return
+      fetch(`${appStore.proxyBaseUrl}/proxy/comic-prefetch`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ token, items })
+      }).catch(() => {})
+    },
+
+    /**
+     * 预热指定章节（详情页黄金 2 秒预热 / 阅读 60% 进度跨话预拉下一话前 5 页）
+     */
+    async prefetchChapter(
+      sourceId: string,
+      comicId: string,
+      chapterId: string,
+      extra: Record<string, string> | undefined,
+      maxImages: number,
+      token: string
+    ): Promise<void> {
+      try {
+        const list = await this.loadChapterImages(sourceId, comicId, chapterId, extra)
+        if (list.length > 0) {
+          this.triggerProxyPrefetch(list.slice(0, maxImages), sourceId, token)
+        }
+      } catch {
+        // 静默预热失败不影响主流程
+      }
+    },
+
+    async clearComicImageCache(): Promise<number> {
+      const appStore = useAppStore()
+      this.chapterPagesCache = {}
+      this.discoverCache = {}
+      if (!appStore.proxyBaseUrl) return 0
+      try {
+        const resp = await fetch(`${appStore.proxyBaseUrl}/proxy/comic-cache-clear`)
+        const data = (await resp.json()) as { clearedBytes?: number }
+        return data.clearedBytes || 0
+      } catch {
+        return 0
+      }
     },
 
     async findAlternatives(title: string, currentSourceId: string): Promise<ComicSummary[]> {
       await this.init()
-      return getComicService().findAlternatives(title, currentSourceId, this.sources)
+      const known = this.getKnownAlternatives(title, currentSourceId)
+      const remote = await getComicService().findAlternatives(title, currentSourceId, this.sources)
+      const merged = new Map<string, ComicSummary>()
+      for (const item of [...known, ...remote]) {
+        if (item.sourceId === currentSourceId) continue
+        if (!merged.has(item.sourceId)) merged.set(item.sourceId, item)
+      }
+      const list = Array.from(merged.values())
+      if (list.length > 0) this.rememberAggregatedHits(title, list)
+      return list
     },
 
     async saveSourcePrefs(): Promise<void> {
@@ -251,6 +404,7 @@ export const useComicStore = defineStore('comic', {
       const target = this.sources.find((s) => s.id === sourceId)
       if (!target) return
       target.enabled = enabled
+      this.clearDiscoverCache()
       await this.saveSourcePrefs()
     },
 

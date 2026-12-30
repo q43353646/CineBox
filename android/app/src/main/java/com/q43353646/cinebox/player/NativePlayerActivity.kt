@@ -572,6 +572,7 @@ class NativePlayerActivity : AppCompatActivity() {
     private var isLoadingLines = false
     private var playbackStarted = false
     private var userManuallySwitchedLine = false
+    private var hasRenderedCurrentSessionFrame = false
     private var activeLineIdx = 0
     private var activeEpIdx = 0
     private var desiredEpisodeName = ""
@@ -2248,27 +2249,23 @@ class NativePlayerActivity : AppCompatActivity() {
             activeLineIdx = activeLineIdx.coerceIn(0, max(0, lines.size - 1))
         }
 
-        // 3. 全量排序完成：按规则 A 仅在「包含当前集」的源里顺延优选自动切换（退到后台时不触发后台偷播）
-        if (done && !userManuallySwitchedLine && canAutoStartPlayback()) {
+        // 3. 仅当用户未手动选线、尚未起播且当前线路缺目标集时升级，严禁播放中途静默切线
+        if (done && !userManuallySwitchedLine && !hasRenderedCurrentSessionFrame && canAutoStartPlayback()) {
             val targetEp = desiredEpisodeName.ifBlank { currentEpName }
             val currentHasTarget = targetEp.isBlank() ||
                 NativeEpisodeMatcher.matchEpisodeIndex(lines.getOrNull(activeLineIdx), targetEp, currentLen) >= 0
-
-            val decision = NativeEpisodeMatcher.pickBestAutoSwitchTarget(
-                lines = lines,
-                currentLineKey = currentLineKey,
-                targetEpName = targetEp,
-                currentLineLength = currentLen,
-                failedIndices = failedLineIndices
-            )
-            if (decision != null) {
-                val isUpgradingMissing = !currentHasTarget
-                val targetEpUrl = decision.line.episodes.getOrNull(decision.episodeIndex)?.url
-                val targetIsPenalized = SharedNativeLineHealth.tracker.isPenalized(decision.line.sourceId, targetEpUrl)
-                if (isUpgradingMissing || !targetIsPenalized) {
-                    val keepSec = if (isUpgradingMissing) pendingResumeSecForMissingEp else lastKnownPositionSec
+            if (!currentHasTarget) {
+                val decision = NativeEpisodeMatcher.pickBestAutoSwitchTarget(
+                    lines = lines,
+                    currentLineKey = currentLineKey,
+                    targetEpName = targetEp,
+                    currentLineLength = currentLen,
+                    failedIndices = failedLineIndices
+                )
+                if (decision != null) {
+                    val keepSec = pendingResumeSecForMissingEp
                     pendingResumeSecForMissingEp = 0.0
-                    playEpisode(decision.lineIndex, decision.episodeIndex, keepSec, notifyDanmaku = isUpgradingMissing)
+                    playEpisode(decision.lineIndex, decision.episodeIndex, keepSec, notifyDanmaku = true)
                 }
             }
         }
@@ -2700,6 +2697,7 @@ class NativePlayerActivity : AppCompatActivity() {
                                 }
                             }
                             Player.STATE_READY -> {
+                                hasRenderedCurrentSessionFrame = true
                                 hideLoading()
                                 stallDetector.onPlaying()
                                 hideSlowBufferBanner()
@@ -2775,10 +2773,6 @@ class NativePlayerActivity : AppCompatActivity() {
                         failedLineIndices.add(activeLineIdx)
                         val curLine = lines.getOrNull(activeLineIdx)
                         SharedNativeLineHealth.tracker.markSlow(curLine?.sourceId, currentRawMediaUrl)
-                        if (!autoSwitchOnError) {
-                            showHud("播放失败（${error.errorCodeName}），请切换其他线路")
-                            return
-                        }
                         val curEpName = curLine?.episodes?.getOrNull(activeEpIdx)?.name
                         val fallback = SharedNativeLineHealth.tracker.pickBestFastCandidate(
                             lines = lines,
@@ -2794,10 +2788,17 @@ class NativePlayerActivity : AppCompatActivity() {
                             currentLineLength = curLine?.episodes?.size ?: 0,
                             failedIndices = failedLineIndices
                         )
-                        if (fallback != null) {
+                        val canSilentFallback = autoSwitchOnError && !userManuallySwitchedLine && !hasRenderedCurrentSessionFrame
+                        if (fallback != null && canSilentFallback) {
                             playEpisode(fallback.lineIndex, fallback.episodeIndex, lastKnownPositionSec, notifyDanmaku = false)
+                        } else if (fallback != null) {
+                            slowBufferTargetLineIdx = fallback.lineIndex
+                            slowBufferTargetEpIdx = fallback.episodeIndex
+                            slowBufferBanner.text = "当前线路失败 · 点此切至 ${cleanLineNameAt(fallback.lineIndex)}"
+                            slowBufferBanner.visibility = View.VISIBLE
+                            showHud("当前线路异常，可点击提示切源")
                         } else {
-                            showHud("线路异常，请手动切源")
+                            showHud("播放失败（${error.errorCodeName}），请手动切源")
                         }
                     }
                 })
@@ -2882,17 +2883,22 @@ class NativePlayerActivity : AppCompatActivity() {
                     hideLoading()
                     if (!canAutoStartPlayback()) return@sniff
                     failedLineIndices.add(activeLineIdx)
-                    val fallback = if (autoSwitchOnError) {
-                        NativeEpisodeMatcher.pickFallbackLineForError(
-                            lines = lines,
-                            currentLineIdx = activeLineIdx,
-                            currentEpName = ep.name,
-                            currentLineLength = line.episodes.size,
-                            failedIndices = failedLineIndices
-                        )
-                    } else null
-                    if (fallback != null) {
+                    val fallback = NativeEpisodeMatcher.pickFallbackLineForError(
+                        lines = lines,
+                        currentLineIdx = activeLineIdx,
+                        currentEpName = ep.name,
+                        currentLineLength = line.episodes.size,
+                        failedIndices = failedLineIndices
+                    )
+                    val canSilentFallback = autoSwitchOnError && !userManuallySwitchedLine && !hasRenderedCurrentSessionFrame
+                    if (fallback != null && canSilentFallback) {
                         playEpisode(fallback.lineIndex, fallback.episodeIndex, seekSec, notifyDanmaku = false)
+                    } else if (fallback != null) {
+                        slowBufferTargetLineIdx = fallback.lineIndex
+                        slowBufferTargetEpIdx = fallback.episodeIndex
+                        slowBufferBanner.text = "解析超时 · 点此切至 ${cleanLineNameAt(fallback.lineIndex)}"
+                        slowBufferBanner.visibility = View.VISIBLE
+                        showHud(err ?: "解析超时，请点击提示或手动切源")
                     } else {
                         showHud(err ?: "解析超时，请切换线路")
                     }
@@ -3232,17 +3238,11 @@ class NativePlayerActivity : AppCompatActivity() {
         }
 
         val targetClean = cleanLineNameAt(candidate.lineIndex)
-        if (!userManuallySwitchedLine) {
-            // 默认自动选源态：检测到卡顿直接静默切往最快同集备源
-            hideSlowBufferBanner()
-            playEpisode(candidate.lineIndex, candidate.episodeIndex, lastKnownPositionSec, notifyDanmaku = false)
-        } else {
-            // 用户手动指定源态：不强切，顶部弹出可点击实测速度切源提示
-            slowBufferTargetLineIdx = candidate.lineIndex
-            slowBufferTargetEpIdx = candidate.episodeIndex
-            slowBufferBanner.text = "当前源${reasonLabel} · 切至 $targetClean$speedHint"
-            slowBufferBanner.visibility = View.VISIBLE
-        }
+        // 统一弹出顶部可点击建议条，严禁播放中途未经同意静默切线
+        slowBufferTargetLineIdx = candidate.lineIndex
+        slowBufferTargetEpIdx = candidate.episodeIndex
+        slowBufferBanner.text = "当前源${reasonLabel} · 切至 $targetClean$speedHint"
+        slowBufferBanner.visibility = View.VISIBLE
     }
 
     private fun acceptSlowBufferSwitch() {
@@ -3251,6 +3251,7 @@ class NativePlayerActivity : AppCompatActivity() {
         hideSlowBufferBanner()
         if (tLine < 0 || tEp < 0) return
         if (lines.getOrNull(tLine) == null) return
+        userManuallySwitchedLine = true
         playEpisode(tLine, tEp, lastKnownPositionSec, notifyDanmaku = false)
     }
 

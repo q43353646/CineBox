@@ -655,6 +655,22 @@ export interface ComicAggregatedResult {
   hits: ComicSummary[]
 }
 
+export interface ComicAggregatedDiscoverItem extends ComicSummary {
+  /** 简繁统一去重键 */
+  key: string
+  /** 聚合命中的全部来源（首项为主展示源，其余用于详情页秒换源） */
+  hits: ComicSummary[]
+}
+
+export interface ComicAggregatedDiscoverUpdate {
+  items: ComicAggregatedDiscoverItem[]
+  hasMore: boolean
+  doneSources: number
+  totalSources: number
+  warning?: string
+  needsBypassUrl?: string
+}
+
 export interface ComicBookshelfItem {
   /** 统一规范化书名 key（用于跨源去重） */
   key: string
@@ -694,8 +710,10 @@ export interface ComicReaderPrefs {
   bg: ComicReaderBg
   brightness: number // 0.3 ~ 1.0
   pageWidthPercent: number // 50 ~ 100 (desktop)
-  preloadCount: number // 3 ~ 6
+  preloadCount: number // 3 ~ 12
   reverseChapterOrder: boolean
+  /** 条漫模式滑至章尾是否自动无缝切下一话（默认关闭） */
+  autoNextChapterVertical?: boolean
   defaultRegionSources: {
     recommend?: string
     cn?: string

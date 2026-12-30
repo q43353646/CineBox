@@ -1,4 +1,8 @@
 import crypto from 'crypto'
+import fs from 'fs'
+import http from 'http'
+import os from 'os'
+import path from 'path'
 import { describe, expect, it } from 'vitest'
 import {
   VeneraConvert,
@@ -16,10 +20,12 @@ import {
   scoreComicTitleMatch
 } from '../src/shared/comicChapterMatch'
 import {
+  ComicService,
   buildComicImageProxyUrl,
   mergeComicSourcesWithPrefs
 } from '../src/core/comic/comicService'
 import { BUILTIN_COMIC_ADAPTERS } from '../src/core/comic/builtinSources'
+import { LocalStreamProxy } from '../src/main/proxy/streamProxy'
 import {
   mergeComicBookshelfLists,
   mergeComicHistoryLists,
@@ -309,5 +315,129 @@ describe('webdavSync comic fields backward compatibility', () => {
     expect(syncOut.merged.comicBookshelf).toHaveLength(2)
     expect(syncOut.merged.comicHistory).toHaveLength(1)
     expect(JSON.parse(uploadedBody).comicBookshelf).toHaveLength(2)
+  })
+})
+
+describe('comic aggregated discover & proxy prefetch/disk cache', () => {
+  it('routes region sources, merges duplicates on page 1, and appends page 2 without reordering', async () => {
+    const svc = new ComicService({
+      httpRequest: async (req) => {
+        const p = req.url.includes('page=2') ? 2 : 1
+        if (req.url.includes('zaimanhua.com')) {
+          const comicList =
+            p === 1
+              ? [
+                  { id: 'z1', name: '鬼灭之刃', cover: 'https://img/z1.jpg' },
+                  { id: 'z2', name: '一人之下', cover: 'https://img/z2.jpg' }
+                ]
+              : [{ id: 'z3', name: '大奉打更人', cover: 'https://img/z3.jpg' }]
+          return {
+            status: 200,
+            headers: {},
+            text: JSON.stringify({ data: { comicList } })
+          }
+        }
+        if (req.url.includes('hipapi1')) {
+          const items =
+            p === 1
+              ? [
+                  { mid: 'h1', title: '剑尊归来', vertical_image_url: 'https://img/h1.jpg' },
+                  { mid: 'h2', title: '一人之下', vertical_image_url: 'https://img/h2.jpg' }
+                ]
+              : []
+          return {
+            status: 200,
+            headers: {},
+            text: JSON.stringify({ data: { items } })
+          }
+        }
+        return { status: 200, headers: {}, text: '{}' }
+      },
+      getCookies: async () => [],
+      setCookies: async () => {},
+      deleteCookies: async () => {}
+    })
+
+    const sources = mergeComicSourcesWithPrefs([
+      { id: 'baozimh', enabled: false, order: 0 },
+      { id: 'hipmh', enabled: true, order: 1 },
+      { id: 'zaimanhua', enabled: true, order: 2 },
+      { id: 'goda', enabled: false, order: 3 },
+      { id: 'dongmanla', enabled: false, order: 4 },
+      { id: 'qimiaomh', enabled: false, order: 5 },
+      { id: 'mh160', enabled: false, order: 6 },
+      { id: 'ykmh', enabled: false, order: 7 }
+    ])
+
+    const p1 = await svc.discoverAggregatedStream(
+      { channel: 'cn', page: 1 },
+      sources,
+      () => {},
+      []
+    )
+    // 两源共有的《一人之下》合并去重为 1 条且自动排第 1，总计 3 部而非 4 部
+    expect(p1.items).toHaveLength(3)
+    expect(p1.items[0].title).toBe('一人之下')
+    expect(p1.items[0].hits).toHaveLength(2)
+
+    const p1Order = p1.items.map((x) => x.title)
+    const p2 = await svc.discoverAggregatedStream(
+      { channel: 'cn', page: 2 },
+      sources,
+      () => {},
+      p1.items
+    )
+    // 第 2 页必须完全保留第 1 页顺序并将新作品追加到尾部
+    expect(p2.items.slice(0, 3).map((x) => x.title)).toEqual(p1Order)
+    expect(p2.items[3]?.title).toBe('大奉打更人')
+  })
+
+  it('serves comic images via /proxy/comic-prefetch + L1 memory / L2 disk LRU cache and supports clearing', async () => {
+    let upstreamHits = 0
+    const imgBytes = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3, 4])
+    const upstream = http.createServer((_req, res) => {
+      upstreamHits += 1
+      res.writeHead(200, { 'Content-Type': 'image/png' })
+      res.end(imgBytes)
+    })
+    await new Promise<void>((resolve) => upstream.listen(0, '127.0.0.1', resolve))
+    const upAddr = upstream.address()
+    const upPort = typeof upAddr === 'object' && upAddr ? upAddr.port : 0
+    const imgUrl = `http://127.0.0.1:${upPort}/page1.png`
+
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cinebox-comic-cache-'))
+    const proxy = new LocalStreamProxy()
+    proxy.configureDiskCache(path.join(tmpDir, 'stream-cache'))
+    await proxy.start()
+    const base = proxy.getBaseUrl()
+
+    try {
+      // 1. 触发原生后台预拉
+      const preResp = await fetch(`${base}/proxy/comic-prefetch`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ token: 't1', items: [{ url: imgUrl, referer: 'none' }] })
+      })
+      expect(preResp.status).toBe(202)
+      await new Promise((r) => setTimeout(r, 150))
+
+      // 2. 拉取同一张图应 100% 命中本地内存缓存，不再访问上游
+      const r1 = await fetch(`${base}/proxy/comic-image?url=${encodeURIComponent(imgUrl)}&referer=none`)
+      expect(r1.status).toBe(200)
+      expect(r1.headers.get('x-cinebox-comic-cache')).toBe('HIT-MEM')
+      expect(upstreamHits).toBe(1)
+
+      // 3. 清理漫画缓存后再次拉取应重新走上游（MISS）
+      const clr = await fetch(`${base}/proxy/comic-cache-clear`)
+      expect(clr.status).toBe(200)
+      const r2 = await fetch(`${base}/proxy/comic-image?url=${encodeURIComponent(imgUrl)}&referer=none`)
+      expect(r2.status).toBe(200)
+      expect(r2.headers.get('x-cinebox-comic-cache')).toBe('MISS')
+      expect(upstreamHits).toBe(2)
+    } finally {
+      await proxy.stop()
+      await new Promise<void>((resolve) => upstream.close(() => resolve()))
+      fs.rmSync(tmpDir, { recursive: true, force: true })
+    }
   })
 })

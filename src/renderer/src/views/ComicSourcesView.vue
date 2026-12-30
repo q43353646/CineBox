@@ -202,17 +202,22 @@ onMounted(() => {
             </div>
 
             <!-- 启用开关 -->
+            <!-- 真正的圆点滑动开关 -->
             <button
               type="button"
               role="switch"
               :aria-checked="src.enabled"
-              class="relative w-11 h-6 rounded-full transition-colors shrink-0 cursor-pointer"
-              :class="src.enabled ? 'bg-brand' : 'bg-surface-border'"
+              class="relative inline-flex items-center w-12 h-6 rounded-full p-0.5 transition-colors duration-200 shrink-0 cursor-pointer border"
+              :class="
+                src.enabled
+                  ? 'bg-brand border-brand'
+                  : 'bg-surface-subtle border-surface-border dark:bg-white/15'
+              "
               @click="comicStore.toggleSourceEnabled(src.id, !src.enabled)"
             >
               <span
-                class="block w-4.5 h-4.5 rounded-full bg-white shadow transition-transform mt-[3px]"
-                :class="src.enabled ? 'translate-x-[23px]' : 'translate-x-[3px]'"
+                class="inline-block w-5 h-5 rounded-full bg-white shadow-md transition-transform duration-200"
+                :class="src.enabled ? 'translate-x-5' : 'translate-x-0'"
               />
             </button>
           </div>
@@ -337,17 +342,22 @@ onMounted(() => {
               </p>
             </div>
 
+            <!-- 真正的圆点滑动开关 -->
             <button
               type="button"
               role="switch"
               :aria-checked="src.enabled"
-              class="relative w-11 h-6 rounded-full transition-colors shrink-0 cursor-pointer"
-              :class="src.enabled ? 'bg-brand' : 'bg-surface-border'"
+              class="relative inline-flex items-center w-12 h-6 rounded-full p-0.5 transition-colors duration-200 shrink-0 cursor-pointer border"
+              :class="
+                src.enabled
+                  ? 'bg-brand border-brand'
+                  : 'bg-surface-subtle border-surface-border dark:bg-white/15'
+              "
               @click="comicStore.toggleSourceEnabled(src.id, !src.enabled)"
             >
               <span
-                class="block w-4.5 h-4.5 rounded-full bg-white shadow transition-transform mt-[3px]"
-                :class="src.enabled ? 'translate-x-[23px]' : 'translate-x-[3px]'"
+                class="inline-block w-5 h-5 rounded-full bg-white shadow-md transition-transform duration-200"
+                :class="src.enabled ? 'translate-x-5' : 'translate-x-0'"
               />
             </button>
           </div>

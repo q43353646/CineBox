@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
+import { useRoute } from 'vue-router'
 import {
   ArrowLeft,
   ArrowRight,
@@ -21,6 +22,7 @@ import type { WebDavConfig } from '@shared/types'
 import { useAppStore } from '../stores/appStore'
 import { useComicStore } from '../stores/comicStore'
 
+const route = useRoute()
 const appStore = useAppStore()
 const comicStore = useComicStore()
 
@@ -92,6 +94,21 @@ watch(
     }
   },
   { immediate: true, deep: true }
+)
+
+watch(
+  () => [route.query.section, route.query.open, isConfigured.value],
+  ([sec, openMode]) => {
+    if (sec !== 'sync' && !openMode) return
+    if (openMode === 'server') {
+      syncFormFromStore()
+      viewMode.value = isConfigured.value ? 'detail' : 'server'
+    } else if (openMode === 'detail') {
+      syncFormFromStore()
+      viewMode.value = 'detail'
+    }
+  },
+  { immediate: true }
 )
 
 function openDetail() {
@@ -475,7 +492,7 @@ async function triggerSync(scope: 'watch' | 'rules' | 'all') {
 
     <!-- 视图 3：同步服务器配置表单 -->
     <template v-else>
-      <div class="flex items-center gap-2.5">
+      <div v-if="route.query.open !== 'server'" class="flex items-center gap-2.5">
         <button
           type="button"
           class="p-1.5 rounded-full hover:bg-surface-subtle text-ink-muted hover:text-ink transition cursor-pointer"

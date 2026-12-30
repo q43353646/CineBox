@@ -39,18 +39,11 @@ const comicTabs: Array<{ id: ComicRegionChannel; label: string }> = [
   { id: 'recommend', label: '推荐' },
   { id: 'cn', label: '国漫' },
   { id: 'jp', label: '日漫' },
-  { id: 'kr', label: '韩漫' },
-  { id: 'source', label: '图源库' }
+  { id: 'kr', label: '韩漫' }
 ]
 
 const isDiscoverPage = computed(() => route.path === '/')
 const isComicDiscoverPage = computed(() => route.path === '/comic')
-
-function switchTopMode(mode: 'video' | 'comic') {
-  if (comicStore.mediaMode === mode) return
-  comicStore.setMediaMode(mode)
-  router.push(mode === 'comic' ? '/comic' : '/')
-}
 
 function selectComicTab(id: ComicRegionChannel) {
   comicStore.setDiscoverChannel(id)
@@ -60,9 +53,10 @@ function selectComicTab(id: ComicRegionChannel) {
 }
 
 const settingsSectionTitles: Record<string, string> = {
+  sourceHub: '源与图源管理',
   playback: '播放设置',
   danmaku: '弹幕设置',
-  sources: '片源与过滤',
+  sources: '过滤与订阅',
   appearance: '外观与网络',
   sync: '同步设置',
   storage: '存储与更新',
@@ -123,11 +117,8 @@ function selectDiscoverTab(id: DiscoverTabId) {
 function submitSearch() {
   const q = keyword.value.trim()
   if (!q) return
-  if (comicStore.mediaMode === 'comic' || route.path.startsWith('/comic')) {
-    router.push({ path: '/comic/search', query: { q, ts: String(Date.now()) } })
-    return
-  }
-  router.push({ path: '/search', query: { q, ts: String(Date.now()) } })
+  const tab = route.path.startsWith('/comic') ? 'comic' : 'video'
+  router.push({ path: '/search', query: { tab, q, ts: String(Date.now()) } })
 }
 
 async function toggleMaximize() {
@@ -155,34 +146,9 @@ function closeWindow() {
         <div class="flex items-center gap-2 shrink-0">
           <img :src="logoImg" alt="CineBox" class="w-7 h-7 rounded-lg object-cover" />
           <span class="font-bold tracking-tight text-brand text-[16px]">CineBox</span>
-        </div>
-
-        <!-- 移动端顶栏紧凑「影视 | 漫画」双模式切换胶囊 -->
-        <div class="flex items-center p-0.5 rounded-full bg-surface-subtle border border-surface-border/70">
-          <button
-            type="button"
-            class="px-3 py-1 rounded-full text-[12px] font-semibold transition"
-            :class="
-              comicStore.mediaMode === 'video'
-                ? 'bg-brand text-white shadow-soft'
-                : 'text-ink-muted'
-            "
-            @click="switchTopMode('video')"
-          >
-            影视
-          </button>
-          <button
-            type="button"
-            class="px-3 py-1 rounded-full text-[12px] font-semibold transition"
-            :class="
-              comicStore.mediaMode === 'comic'
-                ? 'bg-brand text-white shadow-soft'
-                : 'text-ink-muted'
-            "
-            @click="switchTopMode('comic')"
-          >
-            漫画
-          </button>
+          <span class="px-2 py-0.5 rounded-full bg-brand-soft text-brand text-[10.5px] font-semibold">
+            {{ isComicDiscoverPage ? '漫画' : '影视' }}
+          </span>
         </div>
 
         <div class="flex items-center gap-1.5 shrink-0">
@@ -254,7 +220,13 @@ function closeWindow() {
     <div v-else class="h-12 px-3.5 sm:px-5 flex items-center justify-between gap-2">
       <div class="flex items-center gap-2 min-w-0">
         <button
-          v-if="route.path === '/sources' || route.path === '/settings' || route.path === '/comic/sources'"
+          v-if="
+            route.path === '/sources' ||
+            route.path === '/settings' ||
+            route.path === '/comic/sources' ||
+            route.path === '/library' ||
+            route.path === '/comic/library'
+          "
           type="button"
           class="w-8 h-8 rounded-full flex items-center justify-center text-ink-muted active:bg-surface-subtle"
           @click="handleMobileBack"
@@ -349,13 +321,13 @@ function closeWindow() {
     <!-- 中央可拖拽空白区 -->
     <div class="drag-region flex-1 h-full min-w-[24px]" @dblclick="toggleMaximize" />
 
-    <!-- 右侧搜索框（自动跟随影视/漫画模式） -->
+    <!-- 右侧搜索框（自动跟随当前页面影视/漫画） -->
     <form class="no-drag shrink-0 w-[260px] lg:w-[310px] mr-3" @submit.prevent="submitSearch">
       <div class="relative w-full">
         <input
           v-model="keyword"
           type="text"
-          :placeholder="comicStore.mediaMode === 'comic' ? '搜索国漫、日漫、韩漫...' : '搜索你感兴趣的影视、动漫...'"
+          :placeholder="route.path.startsWith('/comic') ? '搜索国漫、日漫、韩漫...' : '搜索你感兴趣的影视、动漫...'"
           class="w-full h-9 pl-4 pr-10 rounded-lg bg-surface-subtle border border-transparent text-[13px] text-ink placeholder-ink-faint focus:outline-none focus:bg-surface-bg focus:border-brand/50 transition"
         />
         <button
