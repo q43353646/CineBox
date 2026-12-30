@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, defineAsyncComponent, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import {
   BookMarked,
@@ -28,12 +28,20 @@ import { useAppStore } from '../stores/appStore'
 import { useComicStore } from '../stores/comicStore'
 import { usePlayerStore } from '../stores/playerStore'
 
+const DesktopMeView = defineAsyncComponent(() => import('./DesktopMeView.vue'))
+
 const router = useRouter()
 const appStore = useAppStore()
 const comicStore = useComicStore()
 const playerStore = usePlayerStore()
 const checkingUpdate = ref(false)
 const syncing = ref(false)
+
+const totalVideoSourceCount = computed(
+  () =>
+    appStore.sources.filter((s) => s.enabled).length +
+    appStore.webRules.filter((r) => r.enabled).length
+)
 
 const webdavEnabled = computed(
   () => Boolean(appStore.settings?.webdav?.enabled && appStore.settings?.webdav?.serverUrl)
@@ -75,7 +83,12 @@ function findComicProgress(item: ComicBookshelfItem): string {
   const hit = comicStore.history.find(
     (h) => (h.sourceId === item.sourceId && h.comicId === item.comicId) || h.key === item.key
   )
-  return hit?.chapterTitle ? `读至 ${hit.chapterTitle}` : item.latestChapter || '未开始'
+  if (hit) {
+    const p = (hit.pageIndex || 0) + 1
+    const pagePart = hit.totalPages ? `${Math.min(p, hit.totalPages)}/${hit.totalPages}页` : `${p}页`
+    return `${hit.chapterTitle || `第${hit.chapterIndex + 1}话`} · ${pagePart}`
+  }
+  return item.latestChapter || '未开始'
 }
 
 function openSyncDirect() {
@@ -190,7 +203,10 @@ onMounted(() => {
 </script>
 
 <template>
-  <div class="h-full overflow-y-auto bg-surface-bg">
+  <!-- PC 桌面端渲染专属 B 站风宽屏「我的」空间，彻底脱离移动端布局 -->
+  <DesktopMeView v-if="!isMobileApp" />
+
+  <div v-else class="h-full overflow-y-auto bg-surface-bg">
     <div
       class="mx-auto space-y-3.5 pb-10"
       :class="isMobileApp ? 'max-w-2xl px-3.5 py-3' : 'max-w-4xl px-6 py-5 space-y-4'"
@@ -221,7 +237,7 @@ onMounted(() => {
                 </span>
               </div>
               <p class="text-[11.5px] text-ink-muted mt-0.5 truncate">
-                影视 {{ appStore.sources.filter((s) => s.enabled).length }} 源 · 漫画 {{ comicStore.enabledSources.length }} 源 · 纯净追剧追漫
+                影视 {{ totalVideoSourceCount }} 源 · 漫画 {{ comicStore.enabledSources.length }} 源 · 纯净追剧追漫
               </p>
             </div>
           </div>

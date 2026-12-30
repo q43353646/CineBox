@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, nextTick, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import {
   ArrowDownCircle,
@@ -26,6 +26,31 @@ const appStore = useAppStore()
 const comicStore = useComicStore()
 const keyword = ref('')
 const isMaximized = ref(false)
+const mobileVideoNavRef = ref<HTMLElement | null>(null)
+const mobileComicNavRef = ref<HTMLElement | null>(null)
+
+async function centerActiveMobileTab(navEl: HTMLElement | null) {
+  if (!isMobileApp || !navEl) return
+  await nextTick()
+  const activeBtn = navEl.querySelector<HTMLElement>('[data-active-tab="true"]')
+  if (activeBtn && typeof activeBtn.scrollIntoView === 'function') {
+    activeBtn.scrollIntoView({ behavior: 'smooth', inline: 'center', block: 'nearest' })
+  }
+}
+
+watch(
+  () => appStore.discoverTab,
+  () => {
+    void centerActiveMobileTab(mobileVideoNavRef.value)
+  }
+)
+
+watch(
+  () => comicStore.discoverChannel,
+  () => {
+    void centerActiveMobileTab(mobileComicNavRef.value)
+  }
+)
 
 const discoverTabs: Array<{ id: DiscoverTabId; label: string }> = [
   { id: 'tv', label: '电视剧' },
@@ -176,34 +201,36 @@ function closeWindow() {
         </div>
       </div>
 
-      <nav v-if="isDiscoverPage" class="flex items-center gap-1 overflow-x-auto no-scrollbar">
+      <nav ref="mobileVideoNavRef" v-if="isDiscoverPage" class="flex items-center gap-1 overflow-x-auto no-scrollbar">
         <button
           v-for="tab in discoverTabs"
           :key="tab.id"
           type="button"
-          class="relative px-3 py-1.5 text-[13px] shrink-0 transition"
+          :data-active-tab="appStore.discoverTab === tab.id ? 'true' : undefined"
+          class="relative px-3 py-1.5 text-[13px] shrink-0 transition-all duration-200"
           :class="
-            appStore.discoverTab === tab.id ? 'text-brand font-semibold' : 'text-ink-muted font-medium'
+            appStore.discoverTab === tab.id ? 'text-brand font-bold scale-[1.04]' : 'text-ink-muted font-medium'
           "
           @click="selectDiscoverTab(tab.id)"
         >
           {{ tab.label }}
           <span
             v-if="appStore.discoverTab === tab.id"
-            class="absolute left-1/2 -translate-x-1/2 bottom-0 w-4 h-[2.5px] rounded-full bg-brand"
+            class="absolute left-1/2 -translate-x-1/2 bottom-0 w-4 h-[2.5px] rounded-full bg-brand transition-all duration-200"
           />
         </button>
       </nav>
 
-      <nav v-else class="flex items-center gap-1 overflow-x-auto no-scrollbar">
+      <nav ref="mobileComicNavRef" v-else class="flex items-center gap-1 overflow-x-auto no-scrollbar">
         <button
           v-for="tab in comicTabs"
           :key="tab.id"
           type="button"
-          class="relative px-3 py-1.5 text-[13px] shrink-0 transition"
+          :data-active-tab="comicStore.discoverChannel === tab.id ? 'true' : undefined"
+          class="relative px-3 py-1.5 text-[13px] shrink-0 transition-all duration-200"
           :class="
             comicStore.discoverChannel === tab.id
-              ? 'text-brand font-semibold'
+              ? 'text-brand font-bold scale-[1.04]'
               : 'text-ink-muted font-medium'
           "
           @click="selectComicTab(tab.id)"
@@ -211,7 +238,7 @@ function closeWindow() {
           {{ tab.label }}
           <span
             v-if="comicStore.discoverChannel === tab.id"
-            class="absolute left-1/2 -translate-x-1/2 bottom-0 w-4 h-[2.5px] rounded-full bg-brand"
+            class="absolute left-1/2 -translate-x-1/2 bottom-0 w-4 h-[2.5px] rounded-full bg-brand transition-all duration-200"
           />
         </button>
       </nav>

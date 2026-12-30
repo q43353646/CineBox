@@ -62,6 +62,11 @@ function closeSourceHub() {
   router.replace('/settings')
 }
 
+const enabledApiCount = computed(() => appStore.sources.filter((x) => x.enabled).length)
+const enabledWebRuleCount = computed(() => appStore.webRules.filter((r) => r.enabled).length)
+const totalVideoSourceCount = computed(() => enabledApiCount.value + enabledWebRuleCount.value)
+const enabledComicSourceCount = computed(() => comicStore.enabledSources.length)
+
 const mobileMenuGroups = computed(() => {
   const cur = s.value
   const webdavReady = Boolean(cur?.webdav?.enabled && cur?.webdav?.serverUrl)
@@ -69,7 +74,7 @@ const mobileMenuGroups = computed(() => {
     {
       id: 'sourceHub',
       label: '源与图源管理',
-      desc: `影视 ${appStore.sources.filter((x) => x.enabled).length} 采集站 · 漫画 ${comicStore.enabledSources.length}/${comicStore.sources.length} 图源`,
+      desc: `影视 ${totalVideoSourceCount.value} 源（${enabledApiCount.value} 采集 + ${enabledWebRuleCount.value} 网页）· 漫画 ${enabledComicSourceCount.value}/${comicStore.sources.length} 图源`,
       icon: Layers
     },
     {
@@ -333,14 +338,12 @@ async function manualCheckUpdate() {
 }
 
 function scrollToSection(id: string) {
-  if (id === 'sourceHub') {
-    openSourceHub(sourceHubTab.value)
-    return
-  }
   activeAnchor.value = id
   const el = document.getElementById(`sec-${id}`)
   if (el) {
     el.scrollIntoView({ behavior: 'smooth', block: 'start' })
+  } else if (id === 'sourceHub') {
+    openSourceHub(sourceHubTab.value)
   }
 }
 
@@ -473,6 +476,64 @@ onMounted(async () => {
       @scroll="onScroll"
     >
       <div :class="isMobileApp ? 'max-w-2xl mx-auto space-y-6 pb-12' : 'max-w-3xl space-y-10 pb-16'">
+        <!-- 0. PC 桌面端最显眼第一屏：分开显示的影视频源与漫画图源管理入口（点击进各自二级菜单） -->
+        <section v-if="!isMobileApp" id="sec-sourceHub" class="space-y-3.5">
+          <div class="flex items-center justify-between pb-2 border-b border-surface-border">
+            <h2 class="text-[16px] font-bold text-ink">源与图源管理</h2>
+            <span class="text-xs text-ink-muted">点击卡片进入对应二级管理页</span>
+          </div>
+
+          <div class="grid grid-cols-1 md:grid-cols-2 gap-3">
+            <button
+              type="button"
+              class="group text-left rounded-2xl bg-surface-panel border border-surface-border/80 hover:border-brand p-4 flex items-center justify-between gap-3 shadow-soft transition cursor-pointer"
+              @click="openSourceHub('video')"
+            >
+              <div class="flex items-center gap-3.5 min-w-0">
+                <div class="w-11 h-11 rounded-2xl bg-brand-soft text-brand flex items-center justify-center shrink-0">
+                  <Film class="w-5 h-5" />
+                </div>
+                <div class="min-w-0">
+                  <p class="text-sm font-bold text-ink group-hover:text-brand transition">
+                    影视频源与网页规则
+                  </p>
+                  <p class="text-xs text-ink-muted mt-0.5 truncate">
+                    共启用 <strong class="text-ink">{{ totalVideoSourceCount }}</strong> 源（{{ enabledApiCount }} 采集 + {{ enabledWebRuleCount }} 网页）
+                  </p>
+                </div>
+              </div>
+              <div class="inline-flex items-center gap-1 text-xs font-semibold text-brand shrink-0">
+                <span>管理</span>
+                <ChevronRight class="w-4 h-4 group-hover:translate-x-0.5 transition-transform" />
+              </div>
+            </button>
+
+            <button
+              type="button"
+              class="group text-left rounded-2xl bg-surface-panel border border-surface-border/80 hover:border-brand p-4 flex items-center justify-between gap-3 shadow-soft transition cursor-pointer"
+              @click="openSourceHub('comic')"
+            >
+              <div class="flex items-center gap-3.5 min-w-0">
+                <div class="w-11 h-11 rounded-2xl bg-teal-500/15 text-teal-600 dark:text-teal-300 flex items-center justify-center shrink-0">
+                  <BookOpen class="w-5 h-5" />
+                </div>
+                <div class="min-w-0">
+                  <p class="text-sm font-bold text-ink group-hover:text-brand transition">
+                    漫画图源管理
+                  </p>
+                  <p class="text-xs text-ink-muted mt-0.5 truncate">
+                    已启用 <strong class="text-ink">{{ enabledComicSourceCount }} / {{ comicStore.sources.length }}</strong> 源 · 测活 / 改域名 / 过盾
+                  </p>
+                </div>
+              </div>
+              <div class="inline-flex items-center gap-1 text-xs font-semibold text-brand shrink-0">
+                <span>管理</span>
+                <ChevronRight class="w-4 h-4 group-hover:translate-x-0.5 transition-transform" />
+              </div>
+            </button>
+          </div>
+        </section>
+
         <!-- 1. 播放设置 -->
         <section v-if="showSection('playback')" id="sec-playback" class="space-y-4">
           <div v-if="!isMobileApp" class="flex items-center justify-between pb-2 border-b border-surface-border">

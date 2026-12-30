@@ -195,6 +195,16 @@ function openReader(chapterIndex: number, pageIndex = 0) {
   })
 }
 
+function openChapterFromGrid(ch: ComicChapter) {
+  const hist = historyRecord.value
+  const sameChapter =
+    hist &&
+    hist.sourceId === sourceId.value &&
+    hist.comicId === comicId.value &&
+    hist.chapterIndex === ch.index
+  openReader(ch.index, sameChapter ? hist.pageIndex || 0 : 0)
+}
+
 function startOrContinueReading() {
   const chapters = detail.value?.chapters || []
   if (chapters.length === 0) return
@@ -205,6 +215,19 @@ function startOrContinueReading() {
     return
   }
   openReader(0, 0)
+}
+
+function formatResumeLabel(): string {
+  const hist = historyRecord.value
+  if (!hist || hist.sourceId !== sourceId.value || hist.comicId !== comicId.value) {
+    return '开始阅读'
+  }
+  const chTitle = hist.chapterTitle || `第 ${hist.chapterIndex + 1} 话`
+  const p = (hist.pageIndex || 0) + 1
+  if (hist.totalPages && hist.totalPages > 0) {
+    return `继续阅读 · ${chTitle} (${Math.min(p, hist.totalPages)}/${hist.totalPages}页)`
+  }
+  return p > 1 ? `继续阅读 · ${chTitle} (第${p}页)` : `继续阅读 · ${chTitle}`
 }
 
 async function openAlternativeDrawer() {
@@ -393,11 +416,7 @@ onMounted(() => {
           >
             <Play class="w-4 h-4 fill-current shrink-0" />
             <span class="truncate">
-              {{
-                historyRecord && historyRecord.sourceId === sourceId && historyRecord.comicId === comicId
-                  ? `继续阅读 · ${historyRecord.chapterTitle}`
-                  : '开始阅读'
-              }}
+              {{ formatResumeLabel() }}
             </span>
           </button>
 
@@ -514,7 +533,7 @@ onMounted(() => {
                 ? 'bg-brand-soft border-brand text-brand font-semibold'
                 : 'bg-surface-panel border-surface-border/75 text-ink hover:border-brand/60 hover:text-brand'
             "
-            @click="openReader(ch.index, 0)"
+            @click="openChapterFromGrid(ch)"
           >
             {{ ch.title }}
           </button>

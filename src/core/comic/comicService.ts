@@ -25,6 +25,15 @@ import {
 } from './builtinSources'
 import { CloudflareChallengeError, type ComicRuntimeTransport } from './veneraRuntime'
 
+const PREFERRED_COVER_SOURCES = new Set(['baozimh', 'hipmh', 'zaimanhua', 'goda'])
+const DIRTY_COMIC_TITLE_RE = /^(?:第?\s*\d+(?:\.\d+)?\s*[话話回章集卷期]|更新至|最新|ch\.?\s*\d+|\d+)$/i
+
+function isValidAggregatedComicTitle(title: string): boolean {
+  const t = String(title || '').trim()
+  if (t.length < 2) return false
+  return !DIRTY_COMIC_TITLE_RE.test(t)
+}
+
 export const COMIC_GENRES = [
   '全部',
   '热血',
@@ -288,6 +297,7 @@ export class ComicService {
             ? 15
             : 0
         res.items.forEach((item, rankIdx) => {
+          if (!isValidAggregatedComicTitle(item.title)) return
           const key = normalizeComicTitle(item.title) || `${item.sourceId}:${item.id}`
           const score = Math.max(1, 100 - rankIdx * 3) + primaryBoost - srcIndex
           const existing = itemMap.get(key)
@@ -299,7 +309,12 @@ export class ComicService {
             if (!existing.hits.some((h) => h.sourceId === item.sourceId && h.id === item.id)) {
               existing.hits.push(item)
             }
-            if (!existing.cover && item.cover) {
+            // 优先使用高稳直连源的封面替换冷门老站易挂封面
+            const shouldUpgradeCover =
+              Boolean(item.cover) &&
+              (!existing.cover ||
+                (PREFERRED_COVER_SOURCES.has(item.sourceId) && !PREFERRED_COVER_SOURCES.has(existing.sourceId)))
+            if (shouldUpgradeCover) {
               existing.cover = item.cover
               existing.coverReferer = item.coverReferer
             }

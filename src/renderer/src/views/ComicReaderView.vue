@@ -87,6 +87,8 @@ let saveHistoryTimer: ReturnType<typeof setTimeout> | null = null
 let activeChapterPrefetchToken = ''
 let nextChapterPrefetchedIdx = -1
 let autoNextTriggeredAt = 0
+let restoringTargetPage: number | null = null
+let restoringUntilMs = 0
 
 const prefs = computed(() => comicStore.readerPrefs)
 const mode = computed<ComicReaderMode>(() => prefs.value.mode || 'vertical')
@@ -238,34 +240,47 @@ function preloadAround(anchorIdx: number) {
   }
 }
 
+function flushSaveHistoryNow() {
+  if (saveHistoryTimer) {
+    clearTimeout(saveHistoryTimer)
+    saveHistoryTimer = null
+  }
+  const d = detail.value
+  const ch = currentChapter.value
+  if (!d || !ch || pages.value.length === 0) return
+  void comicStore.upsertHistory({
+    key: normalizeComicTitle(d.title) || `${d.sourceId}:${d.id}`,
+    sourceId: d.sourceId,
+    sourceName: d.sourceName,
+    comicId: d.id,
+    title: d.title,
+    cover: d.cover,
+    coverReferer: d.coverReferer,
+    chapterId: ch.id,
+    chapterTitle: ch.title,
+    chapterIndex: chapterIndex.value,
+    totalChapters: d.chapters.length,
+    pageIndex: currentPage.value,
+    totalPages: totalPages.value,
+    updatedAt: Date.now()
+  })
+}
+
 function scheduleSaveHistory() {
   if (saveHistoryTimer) clearTimeout(saveHistoryTimer)
   saveHistoryTimer = setTimeout(() => {
-    const d = detail.value
-    const ch = currentChapter.value
-    if (!d || !ch) return
-    comicStore.upsertHistory({
-      key: normalizeComicTitle(d.title) || `${d.sourceId}:${d.id}`,
-      sourceId: d.sourceId,
-      sourceName: d.sourceName,
-      comicId: d.id,
-      title: d.title,
-      cover: d.cover,
-      coverReferer: d.coverReferer,
-      chapterId: ch.id,
-      chapterTitle: ch.title,
-      chapterIndex: chapterIndex.value,
-      totalChapters: d.chapters.length,
-      pageIndex: currentPage.value,
-      totalPages: totalPages.value,
-      updatedAt: Date.now()
-    })
-  }, 400)
+    saveHistoryTimer = null
+    flushSaveHistoryNow()
+  }, 320)
 }
 
 async function loadChapter(targetIdx: number, initialPage = 0) {
   const d = detail.value
   if (!d || d.chapters.length === 0) return
+  // 切换章节前先同步落盘当前阅读进度
+  if (pages.value.length > 0 && currentChapter.value) {
+    flushSaveHistoryNow()
+  }
   const clamped = Math.min(Math.max(0, targetIdx), d.chapters.length - 1)
   chapterIndex.value = clamped
   const ch = d.chapters[clamped]
@@ -274,6 +289,8 @@ async function loadChapter(targetIdx: number, initialPage = 0) {
   resetZoom()
   activeChapterPrefetchToken = `${d.sourceId}:${d.id}:${clamped}:${Date.now()}`
   nextChapterPrefetchedIdx = -1
+  restoringTargetPage = null
+  restoringUntilMs = 0
   loadingChapter.value = true
   errorMsg.value = ''
   bypassUrl.value = ''
@@ -291,16 +308,34 @@ async function loadChapter(targetIdx: number, initialPage = 0) {
     )
     pageStatuses.value = list.map(() => 'pending')
     pageHeights.value = list.map(() => 720)
-    currentPage.value = Math.min(Math.max(0, initialPage), Math.max(0, list.length - 1))
+    const targetPage = Math.min(Math.max(0, initialPage), Math.max(0, list.length - 1))
+    currentPage.value = targetPage
 
     if (list.length === 0) {
       errorMsg.value = '该章节未返回图片，可点击右上角「换源」切到其他图源继续看。'
-    } else {
-      preloadAround(currentPage.value)
-      scheduleSaveHistory()
-      await nextTick()
-      if (mode.value === 'vertical' && currentPage.value > 0) {
-        scrollToVerticalPage(currentPage.value)
+      loadingChapter.value = false
+      return
+    }
+
+    if (mode.value === 'vertical' && targetPage > 0) {
+      restoringTargetPage = targetPage
+      restoringUntilMs = Date.now() + 1600
+    }
+
+    preloadAround(targetPage)
+    // 必须先结束 loadingChapter 让条漫滚动容器挂载进 DOM，再精准滚到目标页
+    loadingChapter.value = false
+    flushSaveHistoryNow()
+    await nextTick()
+    if (mode.value === 'vertical') {
+      if (targetPage > 0) {
+        scrollToVerticalPage(targetPage)
+        requestAnimationFrame(() => {
+          scrollToVerticalPage(targetPage)
+          requestAnimationFrame(() => {
+            scrollToVerticalPage(targetPage)
+          })
+        })
       } else if (verticalScrollRef.value) {
         verticalScrollRef.value.scrollTop = 0
       }
@@ -312,7 +347,6 @@ async function loadChapter(targetIdx: number, initialPage = 0) {
     } else {
       errorMsg.value = (err as Error).message || '章节图片加载失败'
     }
-  } finally {
     loadingChapter.value = false
   }
 }
@@ -323,10 +357,24 @@ async function initReader() {
   loadingChapter.value = true
   errorMsg.value = ''
   try {
-    detail.value = await comicStore.loadDetail(sourceId.value, comicId.value)
-    const qCh = Number(route.query.chapterIndex || 0)
-    const qPage = Number(route.query.pageIndex || 0)
-    await loadChapter(Number.isFinite(qCh) ? qCh : 0, Number.isFinite(qPage) ? qPage : 0)
+    const loaded = await comicStore.loadDetail(sourceId.value, comicId.value)
+    detail.value = loaded
+    const qChRaw = route.query.chapterIndex
+    const qPageRaw = route.query.pageIndex
+    const chIdx = Number.isFinite(Number(qChRaw)) ? Number(qChRaw) : 0
+    let pageIdx = qPageRaw !== undefined && qPageRaw !== '' && Number.isFinite(Number(qPageRaw))
+      ? Number(qPageRaw)
+      : -1
+    if (pageIdx < 0) {
+      const key = normalizeComicTitle(loaded.title) || `${loaded.sourceId}:${loaded.id}`
+      const hist = comicStore.history.find(
+        (h) =>
+          (h.sourceId === loaded.sourceId && h.comicId === loaded.id && h.chapterIndex === chIdx) ||
+          (h.key === key && h.chapterIndex === chIdx)
+      )
+      pageIdx = hist?.pageIndex ?? 0
+    }
+    await loadChapter(chIdx, Math.max(0, pageIdx))
   } catch (err) {
     if (err instanceof CloudflareChallengeError) {
       errorMsg.value = err.message
@@ -343,7 +391,14 @@ function scrollToVerticalPage(idx: number) {
   if (!container) return
   const el = container.querySelector<HTMLElement>(`[data-comic-page="${idx}"]`)
   if (el) {
-    el.scrollIntoView({ behavior: 'auto', block: 'start' })
+    container.scrollTop = el.offsetTop
+  }
+}
+
+function releaseRestoreLock() {
+  if (restoringTargetPage !== null) {
+    restoringTargetPage = null
+    restoringUntilMs = 0
   }
 }
 
@@ -353,6 +408,20 @@ function onVerticalScroll() {
     scrollRaf = 0
     const container = verticalScrollRef.value
     if (!container || pages.value.length === 0) return
+
+    // 断点页码恢复保护期内，禁止首帧 scrollTop=0 将已恢复的第 N 页误覆盖回第 1 页
+    if (restoringTargetPage !== null) {
+      if (Date.now() < restoringUntilMs) {
+        const targetEl = container.querySelector<HTMLElement>(`[data-comic-page="${restoringTargetPage}"]`)
+        if (targetEl && Math.abs(container.scrollTop - targetEl.offsetTop) > container.clientHeight * 0.8) {
+          container.scrollTop = targetEl.offsetTop
+          return
+        }
+        return
+      }
+      restoringTargetPage = null
+    }
+
     const scrollMid = container.scrollTop + container.clientHeight * 0.35
     const nodes = container.querySelectorAll<HTMLElement>('[data-comic-page]')
     let bestIdx = currentPage.value
@@ -387,7 +456,18 @@ function onImageLoaded(idx: number, evt: Event) {
   pageStatuses.value[idx] = 'loaded'
   const img = evt.target as HTMLImageElement
   if (img && img.offsetHeight > 60) {
+    const prevH = pageHeights.value[idx] || 720
     pageHeights.value[idx] = img.offsetHeight
+    // 断点恢复窗口内，若目标页或上方邻近图高度变化，立即重锚防止页面漂移
+    if (
+      mode.value === 'vertical' &&
+      restoringTargetPage !== null &&
+      Date.now() < restoringUntilMs &&
+      idx <= restoringTargetPage &&
+      Math.abs(img.offsetHeight - prevH) > 4
+    ) {
+      scrollToVerticalPage(restoringTargetPage)
+    }
   }
 }
 
@@ -697,6 +777,7 @@ async function setPageWidth(val: number) {
 }
 
 function goBack() {
+  flushSaveHistoryNow()
   if (window.history.length > 1) {
     router.back()
   } else {
@@ -705,6 +786,10 @@ function goBack() {
       query: { sourceId: sourceId.value, comicId: comicId.value }
     })
   }
+}
+
+function onVisibilityChange() {
+  if (document.hidden) flushSaveHistoryNow()
 }
 
 watch(
@@ -716,6 +801,8 @@ watch(
 
 onMounted(() => {
   window.addEventListener('keydown', onKeyDown)
+  window.addEventListener('pagehide', flushSaveHistoryNow)
+  document.addEventListener('visibilitychange', onVisibilityChange)
   if (Capacitor.isNativePlatform()) {
     StatusBar.hide().catch(() => {})
   }
@@ -723,7 +810,10 @@ onMounted(() => {
 })
 
 onBeforeUnmount(() => {
+  flushSaveHistoryNow()
   window.removeEventListener('keydown', onKeyDown)
+  window.removeEventListener('pagehide', flushSaveHistoryNow)
+  document.removeEventListener('visibilitychange', onVisibilityChange)
   if (saveHistoryTimer) clearTimeout(saveHistoryTimer)
   if (scrollRaf) cancelAnimationFrame(scrollRaf)
   revokeObjectUrls()
@@ -804,6 +894,8 @@ onBeforeUnmount(() => {
       ref="verticalScrollRef"
       class="w-full h-full overflow-y-auto overflow-x-hidden"
       @scroll.passive="onVerticalScroll"
+      @wheel.passive="releaseRestoreLock"
+      @touchmove.passive="releaseRestoreLock"
       @click="handleStageClick"
     >
       <div

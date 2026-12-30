@@ -1179,8 +1179,13 @@ const ykmhAdapter: BuiltinComicAdapter = {
     const items = doc.querySelectorAll('li.list-comic, ul#contList > li').map((li) => {
       const a = li.querySelector('a.comic_img, a')
       const cid = a?.attributes['href'] || ''
-      const title = li.querySelector('a.comic_img')?.attributes['title'] || li.querySelector('p a, a.txtA')?.text?.trim() || ''
       const img = li.querySelector('img')
+      const title =
+        li.querySelector('a.txtA, .title a')?.text?.trim() ||
+        li.querySelector('a.comic_img, a.image-link')?.attributes['title']?.trim() ||
+        img?.attributes['alt']?.trim() ||
+        li.querySelector('p a')?.text?.trim() ||
+        ''
       const cover = fixUrl(img?.attributes['src'] || img?.attributes['data-src'], ctx.baseUrl)
       return {
         id: cid,
@@ -1204,8 +1209,13 @@ const ykmhAdapter: BuiltinComicAdapter = {
     const items = doc.querySelectorAll('li.list-comic, ul#contList > li').map((li) => {
       const a = li.querySelector('a.comic_img, a')
       const cid = a?.attributes['href'] || ''
-      const title = a?.attributes['title'] || li.querySelector('p a, a.txtA')?.text?.trim() || ''
       const img = li.querySelector('img')
+      const title =
+        li.querySelector('a.txtA, .title a')?.text?.trim() ||
+        a?.attributes['title']?.trim() ||
+        img?.attributes['alt']?.trim() ||
+        li.querySelector('p a')?.text?.trim() ||
+        ''
       return {
         id: cid,
         sourceId: 'ykmh',

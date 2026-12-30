@@ -59,6 +59,12 @@ const comicProgressPercent = computed(() => {
   return Math.min(100, Math.round((comicStore.searchDone / comicStore.searchTotal) * 100))
 })
 
+const enabledVideoApiCount = computed(() => appStore.sources.filter((s) => s.enabled).length)
+const enabledVideoWebCount = computed(() => appStore.webRules.filter((r) => r.enabled).length)
+const totalEnabledVideoSources = computed(
+  () => enabledVideoApiCount.value + enabledVideoWebCount.value
+)
+
 const isBusy = computed(() => (activeTab.value === 'comic' ? comicSearching.value : videoSearching.value))
 
 const videoHotKeywords = ['庆余年', '狂飙', '凡人修仙传', '三体', '唐朝诡事录', '莲花楼', '流浪地球', '漫长的季节']
@@ -266,13 +272,13 @@ onMounted(async () => {
       :class="isMobileApp ? 'rounded-2xl p-3 space-y-2.5' : 'rounded-3xl p-4 md:p-5 space-y-3.5'"
     >
       <!-- 分段切换胶囊 -->
-      <div class="flex items-center justify-between gap-2">
+      <div class="flex flex-wrap items-center justify-between gap-2">
         <div
-          class="inline-flex items-center p-1 rounded-full bg-surface-subtle border border-surface-border/75"
+          class="inline-flex items-center p-1 rounded-full bg-surface-subtle border border-surface-border/75 shrink-0"
         >
           <button
             type="button"
-            class="px-4 py-1.5 rounded-full text-xs font-semibold inline-flex items-center gap-1.5 transition cursor-pointer"
+            class="px-3.5 sm:px-4 py-1.5 rounded-full text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 transition cursor-pointer"
             :class="
               activeTab === 'video'
                 ? 'bg-brand text-white shadow-soft'
@@ -280,12 +286,12 @@ onMounted(async () => {
             "
             @click="switchTab('video')"
           >
-            <Film class="w-3.5 h-3.5" />
+            <Film class="w-3.5 h-3.5 shrink-0" />
             <span>影视搜索</span>
           </button>
           <button
             type="button"
-            class="px-4 py-1.5 rounded-full text-xs font-semibold inline-flex items-center gap-1.5 transition cursor-pointer"
+            class="px-3.5 sm:px-4 py-1.5 rounded-full text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 transition cursor-pointer"
             :class="
               activeTab === 'comic'
                 ? 'bg-brand text-white shadow-soft'
@@ -293,14 +299,14 @@ onMounted(async () => {
             "
             @click="switchTab('comic')"
           >
-            <BookOpen class="w-3.5 h-3.5" />
+            <BookOpen class="w-3.5 h-3.5 shrink-0" />
             <span>漫画搜索</span>
           </button>
         </div>
 
         <button
           type="button"
-          class="text-[11px] text-ink-muted hover:text-brand transition cursor-pointer"
+          class="text-[11px] text-ink-muted hover:text-brand whitespace-nowrap shrink-0 transition cursor-pointer"
           @click="
             router.push({
               path: '/settings',
@@ -308,11 +314,16 @@ onMounted(async () => {
             })
           "
         >
-          {{
-            activeTab === 'comic'
-              ? `已启用 ${comicStore.enabledSources.length} 个图源`
-              : `已启用 ${appStore.sources.filter((s) => s.enabled).length} 个片源`
-          }}
+          <template v-if="activeTab === 'comic'">
+            {{ isMobileApp ? `${comicStore.enabledSources.length}/${comicStore.sources.length} 图源` : `已启用 ${comicStore.enabledSources.length} / ${comicStore.sources.length} 个图源` }}
+          </template>
+          <template v-else>
+            {{
+              isMobileApp
+                ? `${totalEnabledVideoSources} 源 (${enabledVideoApiCount}+${enabledVideoWebCount})`
+                : `已启用 ${totalEnabledVideoSources} 个片源（${enabledVideoApiCount} 采集 + ${enabledVideoWebCount} 网页）`
+            }}
+          </template>
         </button>
       </div>
 
