@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, nextTick, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import {
   ArrowDownCircle,
@@ -15,14 +15,42 @@ import {
 import logoImg from '../assets/logo.png'
 import { isMobileApp } from '../bridge/env'
 import { type DiscoverTabId, useAppStore } from '../stores/appStore'
+import { useComicStore } from '../stores/comicStore'
+import type { ComicRegionChannel } from '@shared/types'
 
 const isDesktopWin = !isMobileApp
 
 const route = useRoute()
 const router = useRouter()
 const appStore = useAppStore()
+const comicStore = useComicStore()
 const keyword = ref('')
 const isMaximized = ref(false)
+const mobileVideoNavRef = ref<HTMLElement | null>(null)
+const mobileComicNavRef = ref<HTMLElement | null>(null)
+
+async function centerActiveMobileTab(navEl: HTMLElement | null) {
+  if (!isMobileApp || !navEl) return
+  await nextTick()
+  const activeBtn = navEl.querySelector<HTMLElement>('[data-active-tab="true"]')
+  if (activeBtn && typeof activeBtn.scrollIntoView === 'function') {
+    activeBtn.scrollIntoView({ behavior: 'smooth', inline: 'center', block: 'nearest' })
+  }
+}
+
+watch(
+  () => appStore.discoverTab,
+  () => {
+    void centerActiveMobileTab(mobileVideoNavRef.value)
+  }
+)
+
+watch(
+  () => comicStore.discoverChannel,
+  () => {
+    void centerActiveMobileTab(mobileComicNavRef.value)
+  }
+)
 
 const discoverTabs: Array<{ id: DiscoverTabId; label: string }> = [
   { id: 'tv', label: '电视剧' },
@@ -32,12 +60,28 @@ const discoverTabs: Array<{ id: DiscoverTabId; label: string }> = [
   { id: 'source', label: '源站直览' }
 ]
 
+const comicTabs: Array<{ id: ComicRegionChannel; label: string }> = [
+  { id: 'recommend', label: '推荐' },
+  { id: 'cn', label: '国漫' },
+  { id: 'jp', label: '日漫' },
+  { id: 'kr', label: '韩漫' }
+]
+
 const isDiscoverPage = computed(() => route.path === '/')
+const isComicDiscoverPage = computed(() => route.path === '/comic')
+
+function selectComicTab(id: ComicRegionChannel) {
+  comicStore.setDiscoverChannel(id)
+  if (route.path !== '/comic') {
+    router.push('/comic')
+  }
+}
 
 const settingsSectionTitles: Record<string, string> = {
+  sourceHub: '源与图源管理',
   playback: '播放设置',
   danmaku: '弹幕设置',
-  sources: '片源与过滤',
+  sources: '过滤与订阅',
   appearance: '外观与网络',
   sync: '同步设置',
   storage: '存储与更新',
@@ -63,6 +107,16 @@ const pageTitle = computed(() => {
       return '影片详情'
     case '/me':
       return '我的'
+    case '/comic':
+      return '漫库'
+    case '/comic/search':
+      return '漫画搜索'
+    case '/comic/detail':
+      return '漫画详情'
+    case '/comic/library':
+      return '我的书架'
+    case '/comic/sources':
+      return '漫画图源'
     default:
       return ''
   }
@@ -88,7 +142,8 @@ function selectDiscoverTab(id: DiscoverTabId) {
 function submitSearch() {
   const q = keyword.value.trim()
   if (!q) return
-  router.push({ path: '/search', query: { q, ts: String(Date.now()) } })
+  const tab = route.path.startsWith('/comic') ? 'comic' : 'video'
+  router.push({ path: '/search', query: { tab, q, ts: String(Date.now()) } })
 }
 
 async function toggleMaximize() {
@@ -107,15 +162,18 @@ function closeWindow() {
 <template>
   <!-- Android 移动端与平板统一顶部栏（基于平台判定，绝不回退为桌面窗口顶栏） -->
   <header
-    v-if="isMobileApp && route.path !== '/detail' && route.path !== '/player'"
+    v-if="isMobileApp && route.path !== '/detail' && route.path !== '/player' && route.path !== '/comic/detail' && route.path !== '/comic/reader'"
     class="shrink-0 bg-surface-bg border-b border-surface-border select-none"
     style="padding-top: env(safe-area-inset-top)"
   >
-    <div v-if="isDiscoverPage" class="px-3.5 sm:px-5 pt-2 pb-1 space-y-1">
+    <div v-if="isDiscoverPage || isComicDiscoverPage" class="px-3.5 sm:px-5 pt-2 pb-1 space-y-1">
       <div class="flex items-center justify-between gap-2.5">
         <div class="flex items-center gap-2 shrink-0">
           <img :src="logoImg" alt="CineBox" class="w-7 h-7 rounded-lg object-cover" />
           <span class="font-bold tracking-tight text-brand text-[16px]">CineBox</span>
+          <span class="px-2 py-0.5 rounded-full bg-brand-soft text-brand text-[10.5px] font-semibold">
+            {{ isComicDiscoverPage ? '漫画' : '影视' }}
+          </span>
         </div>
 
         <div class="flex items-center gap-1.5 shrink-0">
@@ -143,21 +201,44 @@ function closeWindow() {
         </div>
       </div>
 
-      <nav class="flex items-center gap-1 overflow-x-auto no-scrollbar">
+      <nav ref="mobileVideoNavRef" v-if="isDiscoverPage" class="flex items-center gap-1 overflow-x-auto no-scrollbar">
         <button
           v-for="tab in discoverTabs"
           :key="tab.id"
           type="button"
-          class="relative px-3 py-1.5 text-[13px] shrink-0 transition"
+          :data-active-tab="appStore.discoverTab === tab.id ? 'true' : undefined"
+          class="relative px-3 py-1.5 text-[13px] shrink-0 transition-all duration-200"
           :class="
-            appStore.discoverTab === tab.id ? 'text-brand font-semibold' : 'text-ink-muted font-medium'
+            appStore.discoverTab === tab.id ? 'text-brand font-bold scale-[1.04]' : 'text-ink-muted font-medium'
           "
           @click="selectDiscoverTab(tab.id)"
         >
           {{ tab.label }}
           <span
             v-if="appStore.discoverTab === tab.id"
-            class="absolute left-1/2 -translate-x-1/2 bottom-0 w-4 h-[2.5px] rounded-full bg-brand"
+            class="absolute left-1/2 -translate-x-1/2 bottom-0 w-4 h-[2.5px] rounded-full bg-brand transition-all duration-200"
+          />
+        </button>
+      </nav>
+
+      <nav ref="mobileComicNavRef" v-else class="flex items-center gap-1 overflow-x-auto no-scrollbar">
+        <button
+          v-for="tab in comicTabs"
+          :key="tab.id"
+          type="button"
+          :data-active-tab="comicStore.discoverChannel === tab.id ? 'true' : undefined"
+          class="relative px-3 py-1.5 text-[13px] shrink-0 transition-all duration-200"
+          :class="
+            comicStore.discoverChannel === tab.id
+              ? 'text-brand font-bold scale-[1.04]'
+              : 'text-ink-muted font-medium'
+          "
+          @click="selectComicTab(tab.id)"
+        >
+          {{ tab.label }}
+          <span
+            v-if="comicStore.discoverChannel === tab.id"
+            class="absolute left-1/2 -translate-x-1/2 bottom-0 w-4 h-[2.5px] rounded-full bg-brand transition-all duration-200"
           />
         </button>
       </nav>
@@ -166,7 +247,13 @@ function closeWindow() {
     <div v-else class="h-12 px-3.5 sm:px-5 flex items-center justify-between gap-2">
       <div class="flex items-center gap-2 min-w-0">
         <button
-          v-if="route.path === '/sources' || route.path === '/settings'"
+          v-if="
+            route.path === '/sources' ||
+            route.path === '/settings' ||
+            route.path === '/comic/sources' ||
+            route.path === '/library' ||
+            route.path === '/comic/library'
+          "
           type="button"
           class="w-8 h-8 rounded-full flex items-center justify-center text-ink-muted active:bg-surface-subtle"
           @click="handleMobileBack"
@@ -231,6 +318,28 @@ function closeWindow() {
       </button>
     </nav>
 
+    <!-- 漫库发现页：国漫/日漫/韩漫/图源库标签 -->
+    <nav v-else-if="isComicDiscoverPage" class="no-drag flex items-center gap-1 ml-1">
+      <button
+        v-for="tab in comicTabs"
+        :key="tab.id"
+        type="button"
+        class="relative px-3.5 py-2 text-[14px] transition cursor-pointer"
+        :class="
+          comicStore.discoverChannel === tab.id
+            ? 'text-brand font-semibold'
+            : 'text-ink-muted hover:text-ink font-medium'
+        "
+        @click="selectComicTab(tab.id)"
+      >
+        {{ tab.label }}
+        <span
+          v-if="comicStore.discoverChannel === tab.id"
+          class="absolute left-1/2 -translate-x-1/2 bottom-0.5 w-5 h-[3px] rounded-full bg-brand"
+        />
+      </button>
+    </nav>
+
     <!-- 其余页面：简洁标题 -->
     <div v-else class="no-drag flex items-center ml-1">
       <span class="text-[15px] font-semibold text-ink">{{ pageTitle }}</span>
@@ -239,13 +348,13 @@ function closeWindow() {
     <!-- 中央可拖拽空白区 -->
     <div class="drag-region flex-1 h-full min-w-[24px]" @dblclick="toggleMaximize" />
 
-    <!-- 右侧搜索框（B站同款浅灰圆角搜索框） -->
+    <!-- 右侧搜索框（自动跟随当前页面影视/漫画） -->
     <form class="no-drag shrink-0 w-[260px] lg:w-[310px] mr-3" @submit.prevent="submitSearch">
       <div class="relative w-full">
         <input
           v-model="keyword"
           type="text"
-          placeholder="搜索你感兴趣的影视、动漫..."
+          :placeholder="route.path.startsWith('/comic') ? '搜索国漫、日漫、韩漫...' : '搜索你感兴趣的影视、动漫...'"
           class="w-full h-9 pl-4 pr-10 rounded-lg bg-surface-subtle border border-transparent text-[13px] text-ink placeholder-ink-faint focus:outline-none focus:bg-surface-bg focus:border-brand/50 transition"
         />
         <button

@@ -5,6 +5,13 @@ import type {
   AppSettings,
   CatalogQuery,
   CatalogResponse,
+  ComicBookshelfItem,
+  ComicBypassResult,
+  ComicHistoryItem,
+  ComicHttpRequestPayload,
+  ComicHttpResponsePayload,
+  ComicReaderPrefs,
+  ComicSourceUserPref,
   DanmakuCandidate,
   DanmakuItem,
   DanmakuResult,
@@ -61,12 +68,24 @@ interface CineHttpPlugin {
     timeoutMs?: number
     requiresProxy?: boolean
     manualProxyUrl?: string
+    useComicCookies?: boolean
   }): Promise<{
     status: number
     headers: Record<string, string>
     text?: string
     base64?: string
+    finalUrl?: string
   }>
+  getComicCookies(options: { url: string }): Promise<{ cookies: string; userAgent: string }>
+  setComicCookies(options: {
+    url: string
+    cookies: Array<{ name: string; value: string; domain?: string }>
+  }): Promise<{ ok: boolean }>
+  deleteComicCookies(options: { url: string }): Promise<{ ok: boolean }>
+}
+
+interface CineWebBypassPlugin {
+  openBypass(options: { url: string }): Promise<ComicBypassResult>
 }
 
 interface CineProxyPlugin {
@@ -116,8 +135,24 @@ const CineProxy = registerPlugin<CineProxyPlugin>('CineProxy')
 const CineSniffer = registerPlugin<CineSnifferPlugin>('CineSniffer')
 const CineUpdater = registerPlugin<CineUpdaterPlugin>('CineUpdater')
 const CinePlayer = registerPlugin<CinePlayerPlugin>('CinePlayer')
+const CineWebBypass = registerPlugin<CineWebBypassPlugin>('CineWebBypass')
 
-const APP_VERSION = '1.4.0'
+const DEFAULT_COMIC_READER_PREFS: ComicReaderPrefs = {
+  mode: 'vertical',
+  bg: 'dark',
+  brightness: 1,
+  pageWidthPercent: 78,
+  preloadCount: 4,
+  reverseChapterOrder: false,
+  defaultRegionSources: {
+    recommend: 'baozimh',
+    cn: 'baozimh',
+    jp: 'zaimanhua',
+    kr: 'hipmh'
+  }
+}
+
+const APP_VERSION = '2.0.0'
 const REPO_OWNER = 'q43353646'
 const REPO_NAME = 'CineBox'
 const RELEASES_API = `https://api.github.com/repos/${REPO_OWNER}/${REPO_NAME}/releases/latest`
@@ -258,6 +293,49 @@ export function createAndroidCineBoxApi(): Window['cinebox'] {
   let historyCache: WatchHistoryItem[] | null = null
   let searchHistoryCache: string[] | null = null
   let favoritesCache: FavoriteItem[] | null = null
+  let comicBookshelfCache: ComicBookshelfItem[] | null = null
+  let comicHistoryCache: ComicHistoryItem[] | null = null
+  let comicSourcePrefsCache: ComicSourceUserPref[] | null = null
+  let comicReaderPrefsCache: ComicReaderPrefs | null = null
+
+  async function loadComicBookshelf(): Promise<ComicBookshelfItem[]> {
+    if (!comicBookshelfCache) {
+      comicBookshelfCache = await prefGet<ComicBookshelfItem[]>('comicBookshelf', [])
+    }
+    return [...comicBookshelfCache]
+  }
+
+  async function loadComicHistory(): Promise<ComicHistoryItem[]> {
+    if (!comicHistoryCache) {
+      comicHistoryCache = await prefGet<ComicHistoryItem[]>('comicHistory', [])
+    }
+    return [...comicHistoryCache]
+  }
+
+  async function loadComicSourcePrefs(): Promise<ComicSourceUserPref[]> {
+    if (!comicSourcePrefsCache) {
+      comicSourcePrefsCache = await prefGet<ComicSourceUserPref[]>('comicSourcePrefs', [])
+    }
+    return [...comicSourcePrefsCache]
+  }
+
+  async function loadComicReaderPrefs(): Promise<ComicReaderPrefs> {
+    if (!comicReaderPrefsCache) {
+      const saved = await prefGet<Partial<ComicReaderPrefs>>('comicReaderPrefs', {})
+      comicReaderPrefsCache = {
+        ...DEFAULT_COMIC_READER_PREFS,
+        ...saved,
+        defaultRegionSources: {
+          ...DEFAULT_COMIC_READER_PREFS.defaultRegionSources,
+          ...(saved.defaultRegionSources || {})
+        }
+      }
+    }
+    return {
+      ...comicReaderPrefsCache,
+      defaultRegionSources: { ...comicReaderPrefsCache.defaultRegionSources }
+    }
+  }
   let skipConfigsCache: Record<string, SkipConfig> | null = null
   let localDanmakuCache: Record<string, DanmakuItem[]> | null = null
   let localReviewsCache: Record<string, MediaReviewItem[]> | null = null
@@ -1170,12 +1248,17 @@ export function createAndroidCineBoxApi(): Window['cinebox'] {
 
     syncWebDav: async (scope: WebDavSyncScope = 'all'): Promise<WebDavSyncResult> => {
       const s = await loadSettings()
-      const [history, favorites, sources, webRules] = await Promise.all([
-        loadHistory(),
-        loadFavorites(),
-        loadSources(),
-        loadWebRules()
-      ])
+      const [history, favorites, sources, webRules, comicBookshelf, comicHistory, comicSourcePrefs, comicReaderPrefs] =
+        await Promise.all([
+          loadHistory(),
+          loadFavorites(),
+          loadSources(),
+          loadWebRules(),
+          loadComicBookshelf(),
+          loadComicHistory(),
+          loadComicSourcePrefs(),
+          loadComicReaderPrefs()
+        ])
       const { result, merged } = await performWebDavSync(
         s.webdav,
         {
@@ -1183,7 +1266,11 @@ export function createAndroidCineBoxApi(): Window['cinebox'] {
           favorites,
           danmakuBlockWords: s.danmakuBlockWords || [],
           sources,
-          webRules
+          webRules,
+          comicBookshelf,
+          comicHistory,
+          comicSourcePrefs,
+          comicReaderPrefs
         },
         scope,
         transport
@@ -1197,6 +1284,13 @@ export function createAndroidCineBoxApi(): Window['cinebox'] {
             poster: stripLocalImageProxyUrl(h.poster)
           }))
           await prefSet('history', historyCache)
+          if (Array.isArray(merged.comicHistory)) {
+            comicHistoryCache = merged.comicHistory.map((h) => ({
+              ...h,
+              cover: stripLocalImageProxyUrl(h.cover)
+            }))
+            await prefSet('comicHistory', comicHistoryCache)
+          }
         }
         if (wantWatch && s.webdav.syncFavorites) {
           favoritesCache = merged.favorites.map((f) => ({
@@ -1204,12 +1298,34 @@ export function createAndroidCineBoxApi(): Window['cinebox'] {
             poster: stripLocalImageProxyUrl(f.poster)
           }))
           await prefSet('favorites', favoritesCache)
+          if (Array.isArray(merged.comicBookshelf)) {
+            comicBookshelfCache = merged.comicBookshelf.map((b) => ({
+              ...b,
+              cover: stripLocalImageProxyUrl(b.cover)
+            }))
+            await prefSet('comicBookshelf', comicBookshelfCache)
+          }
         }
         if (wantRules && s.webdav.syncSources) {
           sourcesCache = merged.sources
           webRulesCache = merged.webRules
           await prefSet('sources', sourcesCache)
           await prefSet('webRules', webRulesCache)
+          if (Array.isArray(merged.comicSourcePrefs)) {
+            comicSourcePrefsCache = merged.comicSourcePrefs
+            await prefSet('comicSourcePrefs', comicSourcePrefsCache)
+          }
+        }
+        if (merged.comicReaderPrefs) {
+          comicReaderPrefsCache = {
+            ...DEFAULT_COMIC_READER_PREFS,
+            ...merged.comicReaderPrefs,
+            defaultRegionSources: {
+              ...DEFAULT_COMIC_READER_PREFS.defaultRegionSources,
+              ...(merged.comicReaderPrefs.defaultRegionSources || {})
+            }
+          }
+          await prefSet('comicReaderPrefs', comicReaderPrefsCache)
         }
         await api.updateSettings({
           ...(wantRules && s.webdav.syncDanmakuBlockWords
@@ -1298,6 +1414,174 @@ export function createAndroidCineBoxApi(): Window['cinebox'] {
         disposed = true
         handle?.remove().catch(() => {})
       }
+    },
+
+    // ---- Comic Module (Android Capacitor HTTP + Shared CookieStore + Bypass + Persistence) ----
+    comicHttpRequest: async (payload: ComicHttpRequestPayload): Promise<ComicHttpResponsePayload> => {
+      const s = await loadSettings()
+      const manualProxyUrl =
+        payload.requiresProxy && s.proxyMode === 'manual' ? s.manualProxyUrl : undefined
+      if (Capacitor.isNativePlatform()) {
+        const res = await CineHttp.request({
+          url: payload.url,
+          method: payload.method || 'GET',
+          headers: payload.headers,
+          body: payload.body,
+          responseType: payload.responseType || 'text',
+          timeoutMs: payload.timeoutMs || 12000,
+          requiresProxy: Boolean(payload.requiresProxy),
+          manualProxyUrl,
+          useComicCookies: true
+        })
+        return {
+          status: res.status,
+          headers: res.headers || {},
+          text: res.text || '',
+          base64: res.base64,
+          finalUrl: res.finalUrl || payload.url
+        }
+      }
+      const resp = await fetch(payload.url, {
+        method: payload.method || 'GET',
+        headers: payload.headers,
+        body: payload.body
+      })
+      const text = payload.responseType === 'base64' ? '' : await resp.text()
+      return { status: resp.status, headers: {}, text, finalUrl: resp.url || payload.url }
+    },
+
+    comicGetCookies: async (url: string) => {
+      if (!Capacitor.isNativePlatform()) return []
+      const res = await CineHttp.getComicCookies({ url }).catch(() => ({ cookies: '', userAgent: '' }))
+      const host = (() => {
+        try {
+          return new URL(url).hostname
+        } catch {
+          return ''
+        }
+      })()
+      return (res.cookies || '')
+        .split(';')
+        .map((p) => {
+          const eq = p.indexOf('=')
+          if (eq <= 0) return null
+          return { name: p.slice(0, eq).trim(), value: p.slice(eq + 1).trim(), domain: host }
+        })
+        .filter((x): x is { name: string; value: string; domain: string } => Boolean(x))
+    },
+
+    comicSetCookies: async (payload: {
+      url: string
+      cookies: Array<{ name: string; value: string; domain?: string }>
+    }) => {
+      if (Capacitor.isNativePlatform()) {
+        await CineHttp.setComicCookies(payload).catch(() => {})
+      }
+      return true
+    },
+
+    comicDeleteCookies: async (url: string) => {
+      if (Capacitor.isNativePlatform()) {
+        await CineHttp.deleteComicCookies({ url }).catch(() => {})
+      }
+      return true
+    },
+
+    comicOpenBypass: async (url: string): Promise<ComicBypassResult> => {
+      if (!Capacitor.isNativePlatform()) {
+        return { ok: false, cookies: '', userAgent: navigator.userAgent, error: '仅原生客户端支持内置过盾' }
+      }
+      return CineWebBypass.openBypass({ url })
+    },
+
+    comicGetBookshelf: async () => loadComicBookshelf(),
+
+    comicToggleBookshelf: async (item: Omit<ComicBookshelfItem, 'addedAt' | 'updatedAt'>) => {
+      const list = await loadComicBookshelf()
+      const exists = list.some((b) => b.key === item.key)
+      let next: ComicBookshelfItem[]
+      let saved: boolean
+      if (exists) {
+        next = list.filter((b) => b.key !== item.key)
+        saved = false
+      } else {
+        const now = Date.now()
+        next = [
+          {
+            ...item,
+            cover: stripLocalImageProxyUrl(item.cover),
+            addedAt: now,
+            updatedAt: now
+          },
+          ...list
+        ]
+        saved = true
+      }
+      comicBookshelfCache = next
+      await prefSet('comicBookshelf', next)
+      return { saved, list: [...next] }
+    },
+
+    comicGetHistory: async () => loadComicHistory(),
+
+    comicUpsertHistory: async (item: ComicHistoryItem) => {
+      const s = await loadSettings()
+      if (s.incognitoMode) return loadComicHistory()
+      const list = await loadComicHistory()
+      const clean: ComicHistoryItem = {
+        ...item,
+        cover: stripLocalImageProxyUrl(item.cover),
+        updatedAt: item.updatedAt || Date.now()
+      }
+      const next = [clean, ...list.filter((h) => h.key !== clean.key)].slice(0, 300)
+      comicHistoryCache = next
+      await prefSet('comicHistory', next)
+      return [...next]
+    },
+
+    comicRemoveHistory: async (key: string) => {
+      const list = await loadComicHistory()
+      const next = list.filter((h) => h.key !== key)
+      comicHistoryCache = next
+      await prefSet('comicHistory', next)
+      return [...next]
+    },
+
+    comicClearHistory: async () => {
+      comicHistoryCache = []
+      await prefSet('comicHistory', [])
+      return []
+    },
+
+    comicGetSourcePrefs: async () => loadComicSourcePrefs(),
+
+    comicSaveSourcePrefs: async (prefs: ComicSourceUserPref[]) => {
+      const next = (prefs || []).map((p, i) => ({
+        id: p.id,
+        enabled: Boolean(p.enabled),
+        order: typeof p.order === 'number' ? p.order : i,
+        ...(p.customBaseUrl ? { customBaseUrl: p.customBaseUrl.trim().replace(/\/+$/, '') } : {})
+      }))
+      comicSourcePrefsCache = next
+      await prefSet('comicSourcePrefs', next)
+      return [...next]
+    },
+
+    comicGetReaderPrefs: async () => loadComicReaderPrefs(),
+
+    comicUpdateReaderPrefs: async (patch: Partial<ComicReaderPrefs>) => {
+      const cur = await loadComicReaderPrefs()
+      const next: ComicReaderPrefs = {
+        ...cur,
+        ...patch,
+        defaultRegionSources: {
+          ...cur.defaultRegionSources,
+          ...(patch.defaultRegionSources || {})
+        }
+      }
+      comicReaderPrefsCache = next
+      await prefSet('comicReaderPrefs', next)
+      return { ...next, defaultRegionSources: { ...next.defaultRegionSources } }
     },
 
     // ---- Android In-App GitHub Releases Auto Updater ----

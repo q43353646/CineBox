@@ -4,6 +4,13 @@ import type {
   AppSettings,
   CatalogQuery,
   CatalogResponse,
+  ComicBookshelfItem,
+  ComicBypassResult,
+  ComicHistoryItem,
+  ComicHttpRequestPayload,
+  ComicHttpResponsePayload,
+  ComicReaderPrefs,
+  ComicSourceUserPref,
   DanmakuCandidate,
   DanmakuItem,
   DanmakuResult,
@@ -288,6 +295,38 @@ const api = {
   onNativePlayerDanmakuSettingsChange: (
     _cb: (patch: Partial<AppSettings>) => void
   ): (() => void) => () => {},
+
+  // ---- Comic Module (HTTP + Cookies + Bypass + Persistence) ----
+  comicHttpRequest: (payload: ComicHttpRequestPayload) =>
+    ipcRenderer.invoke('comic:httpRequest', payload) as Promise<ComicHttpResponsePayload>,
+  comicGetCookies: (url: string) =>
+    ipcRenderer.invoke('comic:getCookies', url) as Promise<Array<{ name: string; value: string; domain: string }>>,
+  comicSetCookies: (payload: { url: string; cookies: Array<{ name: string; value: string; domain?: string }> }) =>
+    ipcRenderer.invoke('comic:setCookies', payload) as Promise<boolean>,
+  comicDeleteCookies: (url: string) =>
+    ipcRenderer.invoke('comic:deleteCookies', url) as Promise<boolean>,
+  comicOpenBypass: (url: string) =>
+    ipcRenderer.invoke('comic:openBypass', url) as Promise<ComicBypassResult>,
+  comicGetBookshelf: () => ipcRenderer.invoke('comic:getBookshelf') as Promise<ComicBookshelfItem[]>,
+  comicToggleBookshelf: (item: Omit<ComicBookshelfItem, 'addedAt' | 'updatedAt'>) =>
+    ipcRenderer.invoke('comic:toggleBookshelf', item) as Promise<{
+      saved: boolean
+      list: ComicBookshelfItem[]
+    }>,
+  comicGetHistory: () => ipcRenderer.invoke('comic:getHistory') as Promise<ComicHistoryItem[]>,
+  comicUpsertHistory: (item: ComicHistoryItem) =>
+    ipcRenderer.invoke('comic:upsertHistory', item) as Promise<ComicHistoryItem[]>,
+  comicRemoveHistory: (key: string) =>
+    ipcRenderer.invoke('comic:removeHistory', key) as Promise<ComicHistoryItem[]>,
+  comicClearHistory: () => ipcRenderer.invoke('comic:clearHistory') as Promise<ComicHistoryItem[]>,
+  comicGetSourcePrefs: () =>
+    ipcRenderer.invoke('comic:getSourcePrefs') as Promise<ComicSourceUserPref[]>,
+  comicSaveSourcePrefs: (prefs: ComicSourceUserPref[]) =>
+    ipcRenderer.invoke('comic:saveSourcePrefs', prefs) as Promise<ComicSourceUserPref[]>,
+  comicGetReaderPrefs: () =>
+    ipcRenderer.invoke('comic:getReaderPrefs') as Promise<ComicReaderPrefs>,
+  comicUpdateReaderPrefs: (patch: Partial<ComicReaderPrefs>) =>
+    ipcRenderer.invoke('comic:updateReaderPrefs', patch) as Promise<ComicReaderPrefs>,
 
   // ---- Auto Updater ----
   getUpdateState: () => ipcRenderer.invoke('updater:getState') as Promise<UpdateState>,

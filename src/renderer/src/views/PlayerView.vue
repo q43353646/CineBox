@@ -141,6 +141,7 @@ let skipOutroTriggered = false
 let failedLineIndices = new Set<number>()
 let currentResolvedRawUrl = ''
 let userManuallySwitchedLine = false
+let hasRenderedCurrentSessionFrame = false
 let desiredEpisodeName = ''
 let pendingResumeSecForMissingEp = 0
 let activeStreamRequestId = ''
@@ -308,7 +309,7 @@ async function applyDanmakuToPlayer() {
     antiOverlap: !(s?.danmakuMassiveMode ?? false),
     synchronousPlayback: s?.danmakuFollowSpeed ?? true,
     visible: danmakuVisible.value,
-    heatmap: true,
+    heatmap: false,
     emitter: false
   })
   await danmukuPlugin.load(list)
@@ -804,17 +805,10 @@ function handleStallTriggered(reason: StallTriggerReason) {
       : ''
   const speedSuffix = speedText ? ` · ${speedText}` : ''
 
-  if (!userManuallySwitchedLine) {
-    // 默认自动选源态：检测到锯齿卡顿 / 持续缓冲 / 极低带宽直接静默切至最快同集备源
-    const keepSec = Math.floor(art.currentTime || 0)
-    slowBufferSuggestion.value = null
-    switchLine(faster.lineIndex, keepSec, true, faster.episodeIndex)
-  } else {
-    // 用户手动选源态：不强切，顶部弹出带实测网速的轻提示条由用户一键切换
-    slowBufferSuggestion.value = {
-      ...faster,
-      reasonText: reasonLabel
-    }
+  // 统一通过顶部轻提示条由用户一键切换，严禁在播放中途未经同意静默切线
+  slowBufferSuggestion.value = {
+    ...faster,
+    reasonText: reasonLabel
   }
 }
 
@@ -1054,7 +1048,7 @@ async function initPlayerForCurrentEpisode(seekSec = 0) {
     antiOverlap: !(appStore.settings?.danmakuMassiveMode ?? false),
     synchronousPlayback: appStore.settings?.danmakuFollowSpeed ?? true,
     visible: danmakuVisible.value,
-    heatmap: true,
+    heatmap: false,
     emitter: false
   })
 
@@ -1312,6 +1306,7 @@ async function initPlayerForCurrentEpisode(seekSec = 0) {
   })
 
   art.on('video:playing', () => {
+    hasRenderedCurrentSessionFrame = true
     stallDetector.onPlaying()
     slowBufferSuggestion.value = null
   })
@@ -1350,8 +1345,6 @@ function handleFatalPlaybackError(reason: string) {
       .reportSlowLine({ sourceId: currentLine.value.sourceId, url: currentResolvedRawUrl })
       .catch(() => {})
   }
-  if (!appStore.settings?.autoSwitchOnError) return
-
   const fastFallback = findFasterCompatibleLine(true)
   const fallback = fastFallback
     ? {
@@ -1366,9 +1359,27 @@ function handleFatalPlaybackError(reason: string) {
         currentLineLength: episodes.value.length,
         failedIndices: failedLineIndices
       })
+
+  const canSilentInitialFallback =
+    Boolean(appStore.settings?.autoSwitchOnError) &&
+    !userManuallySwitchedLine &&
+    !hasRenderedCurrentSessionFrame
+
   if (fallback && fallback.line) {
-    const keepSec = art ? Math.floor(art.currentTime || pendingSeekSec) : pendingSeekSec
-    switchLine(fallback.lineIndex, keepSec, true, fallback.episodeIndex)
+    if (canSilentInitialFallback) {
+      const keepSec = art ? Math.floor(art.currentTime || pendingSeekSec) : pendingSeekSec
+      switchLine(fallback.lineIndex, keepSec, true, fallback.episodeIndex)
+    } else {
+      slowBufferSuggestion.value = {
+        lineIndex: fallback.lineIndex,
+        episodeIndex: fallback.episodeIndex,
+        sourceName: getCleanLineName(fallback.lineIndex),
+        latencyMs: fallback.line.latencyMs || 0,
+        measuredKbps: fallback.line.measuredKbps || 0,
+        reasonText: '播放失败'
+      }
+      appStore.showToast('当前线路播放失败，可点击提示条切至备选线路', 'error')
+    }
   } else {
     appStore.showToast('线路异常，请手动切源', 'error')
   }
@@ -1519,6 +1530,7 @@ async function bootstrapSession() {
   stallDetector.resetForNewLine(false)
   probeRunId += 1
   userManuallySwitchedLine = false
+  hasRenderedCurrentSessionFrame = false
   desiredEpisodeName = ''
   pendingResumeSecForMissingEp = 0
   autoSwitchingText.value = ''
@@ -1654,35 +1666,25 @@ async function bootstrapSession() {
     }
     syncArtControlLabels()
 
-    // 若用户未手动切源，仅在「包含当前集」的线路中顺延优选自动切换，绝不降级切集
-    if (!userManuallySwitchedLine) {
+    // 仅在首次未手动选线、尚未正常出图且当前源缺目标集时才自动升级，严禁播放中途静默乱切
+    if (!userManuallySwitchedLine && !hasRenderedCurrentSessionFrame) {
       const targetEpForAuto = desiredEpisodeName || currentEpisode.value?.name || ''
       const currentHasDesired =
         !targetEpForAuto ||
         (currentLine.value &&
           matchEpisodeIndexInLine(currentLine.value, targetEpForAuto, episodes.value.length) >= 0)
-      const decision = pickBestAutoSwitchTarget({
-        lines: lines.value,
-        currentLineKey: currentPlayingKey,
-        currentEp: targetEpForAuto,
-        currentLineLength: episodes.value.length,
-        failedIndices: failedLineIndices,
-        lineKeyOf
-      })
-      if (decision) {
-        const isUpgradingMissingEp = !currentHasDesired
-        const targetEpUrl = decision.line.episodes[decision.episodeIndex]?.url
-        const targetPenalized = sharedLineHealth.isPenalized(decision.line.sourceId, targetEpUrl)
-        if (isUpgradingMissingEp || !targetPenalized) {
-          const keepSec = isUpgradingMissingEp
-            ? pendingResumeSecForMissingEp
-            : art
-              ? Math.floor(art.currentTime || 0)
-              : 0
-          await switchLine(decision.lineIndex, keepSec, true, decision.episodeIndex)
-          if (isUpgradingMissingEp) {
-            loadDanmakuForCurrentEpisode()
-          }
+      if (!currentHasDesired) {
+        const decision = pickBestAutoSwitchTarget({
+          lines: lines.value,
+          currentLineKey: currentPlayingKey,
+          currentEp: targetEpForAuto,
+          currentLineLength: episodes.value.length,
+          failedIndices: failedLineIndices,
+          lineKeyOf
+        })
+        if (decision) {
+          await switchLine(decision.lineIndex, pendingResumeSecForMissingEp, true, decision.episodeIndex)
+          loadDanmakuForCurrentEpisode()
         }
       }
     }

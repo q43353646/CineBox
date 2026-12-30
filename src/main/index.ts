@@ -12,6 +12,7 @@ import { StreamSniffer } from './services/streamSniffer'
 import { WebRuleEngine, destroyWebRuleEngineAgents } from './services/webRuleEngine'
 import { LocalStore } from './store/localStore'
 import { AppUpdaterManager } from './updater/autoUpdater'
+import { ComicHostBridge } from './services/comicHostBridge'
 
 const gotTheLock = app.requestSingleInstanceLock()
 if (!gotTheLock) {
@@ -21,6 +22,7 @@ if (!gotTheLock) {
 let mainWindow: BrowserWindow | null = null
 let tray: Tray | null = null
 let activeStreamSniffer: StreamSniffer | null = null
+let activeComicBridge: ComicHostBridge | null = null
 let autoUpdateTimer: ReturnType<typeof setTimeout> | null = null
 let exitCleanedUp = false
 const proxy = new LocalStreamProxy()
@@ -44,6 +46,11 @@ function cleanupBeforeExit(destroyWindows = false): void {
   }
   try {
     activeStreamSniffer?.destroyAll()
+  } catch {
+    // ignore
+  }
+  try {
+    activeComicBridge?.destroy()
   } catch {
     // ignore
   }
@@ -164,6 +171,9 @@ app.whenReady().then(async () => {
   await proxy.start()
 
   const proxyResolver = new SystemProxyResolver()
+  const comicBridge = new ComicHostBridge(store, proxyResolver)
+  activeComicBridge = comicBridge
+  proxy.attachComicBridge(comicBridge)
   const sourceEngine = new SourceEngine()
   const webRuleEngine = new WebRuleEngine()
   const streamSniffer = new StreamSniffer()
@@ -191,7 +201,8 @@ app.whenReady().then(async () => {
     catalogService,
     detailService,
     danmakuManager,
-    updater
+    updater,
+    comicBridge
   })
 
   mainWindow = createWindow(store)

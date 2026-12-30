@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
+import { useRoute } from 'vue-router'
 import {
   ArrowLeft,
   ArrowRight,
@@ -19,8 +20,11 @@ import {
 } from 'lucide-vue-next'
 import type { WebDavConfig } from '@shared/types'
 import { useAppStore } from '../stores/appStore'
+import { useComicStore } from '../stores/comicStore'
 
+const route = useRoute()
 const appStore = useAppStore()
+const comicStore = useComicStore()
 
 // 三态导航：overview（同步设置卡片）-> detail（多设备同步控制）-> server（连接 WebDAV 表单）
 const viewMode = ref<'overview' | 'detail' | 'server'>('overview')
@@ -92,6 +96,21 @@ watch(
   { immediate: true, deep: true }
 )
 
+watch(
+  () => [route.query.section, route.query.open, isConfigured.value],
+  ([sec, openMode]) => {
+    if (sec !== 'sync' && !openMode) return
+    if (openMode === 'server') {
+      syncFormFromStore()
+      viewMode.value = isConfigured.value ? 'detail' : 'server'
+    } else if (openMode === 'detail') {
+      syncFormFromStore()
+      viewMode.value = 'detail'
+    }
+  },
+  { immediate: true }
+)
+
 function openDetail() {
   syncFormFromStore()
   viewMode.value = 'detail'
@@ -160,7 +179,7 @@ async function triggerSync(scope: 'watch' | 'rules' | 'all') {
   try {
     const res = await window.cinebox.syncWebDav(scope)
     if (res.ok) {
-      await appStore.reloadAfterSync()
+      await Promise.all([appStore.reloadAfterSync(), comicStore.reloadAfterSync()])
       const c = res.counts
       const detail =
         scope === 'watch' && c
@@ -473,7 +492,7 @@ async function triggerSync(scope: 'watch' | 'rules' | 'all') {
 
     <!-- 视图 3：同步服务器配置表单 -->
     <template v-else>
-      <div class="flex items-center gap-2.5">
+      <div v-if="route.query.open !== 'server'" class="flex items-center gap-2.5">
         <button
           type="button"
           class="p-1.5 rounded-full hover:bg-surface-subtle text-ink-muted hover:text-ink transition cursor-pointer"

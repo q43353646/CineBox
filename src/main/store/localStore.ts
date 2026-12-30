@@ -5,6 +5,10 @@ import { app } from 'electron'
 import { stripLocalImageProxyUrl } from '../../shared/posterUrl'
 import type {
   AppSettings,
+  ComicBookshelfItem,
+  ComicHistoryItem,
+  ComicReaderPrefs,
+  ComicSourceUserPref,
   DanmakuItem,
   FavoriteItem,
   MediaReviewItem,
@@ -14,6 +18,21 @@ import type {
   WebDavConfig,
   WebSiteRule
 } from '../../shared/types'
+
+export const DEFAULT_COMIC_READER_PREFS: ComicReaderPrefs = {
+  mode: 'vertical',
+  bg: 'dark',
+  brightness: 1,
+  pageWidthPercent: 78,
+  preloadCount: 4,
+  reverseChapterOrder: false,
+  defaultRegionSources: {
+    recommend: 'baozimh',
+    cn: 'baozimh',
+    jp: 'zaimanhua',
+    kr: 'hipmh'
+  }
+}
 
 export const DEFAULT_WEBDAV_CONFIG: WebDavConfig = {
   enabled: false,
@@ -124,6 +143,10 @@ export class LocalStore {
   private settings: AppSettings = { ...DEFAULT_SETTINGS }
   private localDanmaku: Record<string, DanmakuItem[]> = {}
   private localReviews: Record<string, MediaReviewItem[]> = {}
+  private comicBookshelf: ComicBookshelfItem[] = []
+  private comicHistory: ComicHistoryItem[] = []
+  private comicSourcePrefs: ComicSourceUserPref[] = []
+  private comicReaderPrefs: ComicReaderPrefs = { ...DEFAULT_COMIC_READER_PREFS }
 
   constructor(customDataDir?: string) {
     this.dataDir = customDataDir || path.join(app.getPath('userData'), 'cinebox-data')
@@ -266,6 +289,18 @@ export class LocalStore {
     }
     this.localDanmaku = this.readJson<Record<string, DanmakuItem[]>>('local-danmaku', {})
     this.localReviews = this.readJson<Record<string, MediaReviewItem[]>>('local-reviews', {})
+    this.comicBookshelf = this.readJson<ComicBookshelfItem[]>('comic-bookshelf', [])
+    this.comicHistory = this.readJson<ComicHistoryItem[]>('comic-history', [])
+    this.comicSourcePrefs = this.readJson<ComicSourceUserPref[]>('comic-source-prefs', [])
+    const savedReaderPrefs = this.readJson<Partial<ComicReaderPrefs>>('comic-reader-prefs', {})
+    this.comicReaderPrefs = {
+      ...DEFAULT_COMIC_READER_PREFS,
+      ...savedReaderPrefs,
+      defaultRegionSources: {
+        ...DEFAULT_COMIC_READER_PREFS.defaultRegionSources,
+        ...(savedReaderPrefs.defaultRegionSources || {})
+      }
+    }
   }
 
   // ---- Sources ----
@@ -470,5 +505,110 @@ export class LocalStore {
     this.searchHistory = []
     this.writeJson('search-history', this.searchHistory)
     return []
+  }
+
+  // ---- Comic Bookshelf, Reading History, Source Prefs & Reader Prefs ----
+  getComicBookshelf(): ComicBookshelfItem[] {
+    return [...this.comicBookshelf]
+  }
+
+  replaceComicBookshelf(items: ComicBookshelfItem[]): ComicBookshelfItem[] {
+    this.comicBookshelf = (items || [])
+      .map((i) => ({ ...i, cover: stripLocalImageProxyUrl(i.cover) }))
+      .sort((a, b) => (b.addedAt || 0) - (a.addedAt || 0))
+    this.writeJson('comic-bookshelf', this.comicBookshelf)
+    return this.getComicBookshelf()
+  }
+
+  toggleComicBookshelf(
+    item: Omit<ComicBookshelfItem, 'addedAt' | 'updatedAt'>
+  ): { saved: boolean; list: ComicBookshelfItem[] } {
+    const exists = this.comicBookshelf.some((b) => b.key === item.key)
+    if (exists) {
+      this.comicBookshelf = this.comicBookshelf.filter((b) => b.key !== item.key)
+      this.writeJson('comic-bookshelf', this.comicBookshelf)
+      return { saved: false, list: this.getComicBookshelf() }
+    }
+    const now = Date.now()
+    this.comicBookshelf.unshift({
+      ...item,
+      cover: stripLocalImageProxyUrl(item.cover),
+      addedAt: now,
+      updatedAt: now
+    })
+    this.writeJson('comic-bookshelf', this.comicBookshelf)
+    return { saved: true, list: this.getComicBookshelf() }
+  }
+
+  getComicHistory(): ComicHistoryItem[] {
+    return [...this.comicHistory]
+  }
+
+  replaceComicHistory(items: ComicHistoryItem[]): ComicHistoryItem[] {
+    this.comicHistory = (items || [])
+      .map((h) => ({ ...h, cover: stripLocalImageProxyUrl(h.cover) }))
+      .sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0))
+      .slice(0, 300)
+    this.writeJson('comic-history', this.comicHistory)
+    return this.getComicHistory()
+  }
+
+  upsertComicHistory(item: ComicHistoryItem): ComicHistoryItem[] {
+    if (this.settings.incognitoMode) return this.getComicHistory()
+    const clean: ComicHistoryItem = {
+      ...item,
+      cover: stripLocalImageProxyUrl(item.cover),
+      updatedAt: item.updatedAt || Date.now()
+    }
+    this.comicHistory = [clean, ...this.comicHistory.filter((h) => h.key !== clean.key)].slice(0, 300)
+    this.writeJson('comic-history', this.comicHistory)
+    return this.getComicHistory()
+  }
+
+  removeComicHistory(key: string): ComicHistoryItem[] {
+    this.comicHistory = this.comicHistory.filter((h) => h.key !== key)
+    this.writeJson('comic-history', this.comicHistory)
+    return this.getComicHistory()
+  }
+
+  clearComicHistory(): ComicHistoryItem[] {
+    this.comicHistory = []
+    this.writeJson('comic-history', this.comicHistory)
+    return []
+  }
+
+  getComicSourcePrefs(): ComicSourceUserPref[] {
+    return [...this.comicSourcePrefs]
+  }
+
+  saveComicSourcePrefs(prefs: ComicSourceUserPref[]): ComicSourceUserPref[] {
+    this.comicSourcePrefs = (prefs || []).map((p, i) => ({
+      id: p.id,
+      enabled: Boolean(p.enabled),
+      order: typeof p.order === 'number' ? p.order : i,
+      ...(p.customBaseUrl ? { customBaseUrl: p.customBaseUrl.trim().replace(/\/+$/, '') } : {})
+    }))
+    this.writeJson('comic-source-prefs', this.comicSourcePrefs)
+    return this.getComicSourcePrefs()
+  }
+
+  getComicReaderPrefs(): ComicReaderPrefs {
+    return {
+      ...this.comicReaderPrefs,
+      defaultRegionSources: { ...this.comicReaderPrefs.defaultRegionSources }
+    }
+  }
+
+  updateComicReaderPrefs(patch: Partial<ComicReaderPrefs>): ComicReaderPrefs {
+    this.comicReaderPrefs = {
+      ...this.comicReaderPrefs,
+      ...patch,
+      defaultRegionSources: {
+        ...this.comicReaderPrefs.defaultRegionSources,
+        ...(patch.defaultRegionSources || {})
+      }
+    }
+    this.writeJson('comic-reader-prefs', this.comicReaderPrefs)
+    return this.getComicReaderPrefs()
   }
 }

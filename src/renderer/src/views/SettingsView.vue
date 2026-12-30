@@ -1,14 +1,18 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, defineAsyncComponent, nextTick, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import {
+  ArrowLeft,
+  BookOpen,
   CheckCircle2,
   ChevronRight,
   Cloud,
+  Film,
   FolderOpen,
   Globe,
   Info,
   Keyboard,
+  Layers,
   Loader2,
   MessageSquare,
   Monitor,
@@ -23,13 +27,21 @@ import {
 import type { AppSettings, DanmakuProviderId } from '@shared/types'
 import { isMobileApp } from '../bridge/env'
 import { useAppStore } from '../stores/appStore'
+import { useComicStore } from '../stores/comicStore'
 import WebDavSettings from '../components/WebDavSettings.vue'
+
+const SourcesView = defineAsyncComponent(() => import('./SourcesView.vue'))
+const ComicSourcesView = defineAsyncComponent(() => import('./ComicSourcesView.vue'))
 
 const route = useRoute()
 const router = useRouter()
 const appStore = useAppStore()
+const comicStore = useComicStore()
 const scrollContainer = ref<HTMLElement | null>(null)
 const activeAnchor = ref('playback')
+
+const isSourceHubMode = computed(() => route.query.section === 'sourceHub')
+const sourceHubTab = ref<'video' | 'comic'>(route.query.tab === 'comic' ? 'comic' : 'video')
 
 const activeMobileSection = computed(() =>
   isMobileApp && typeof route.query.section === 'string' ? route.query.section : ''
@@ -41,10 +53,30 @@ function openMobileSection(id: string) {
   router.push({ path: '/settings', query: { section: id } })
 }
 
+function openSourceHub(tab: 'video' | 'comic' = 'video') {
+  sourceHubTab.value = tab
+  router.push({ path: '/settings', query: { section: 'sourceHub', tab } })
+}
+
+function closeSourceHub() {
+  router.replace('/settings')
+}
+
+const enabledApiCount = computed(() => appStore.sources.filter((x) => x.enabled).length)
+const enabledWebRuleCount = computed(() => appStore.webRules.filter((r) => r.enabled).length)
+const totalVideoSourceCount = computed(() => enabledApiCount.value + enabledWebRuleCount.value)
+const enabledComicSourceCount = computed(() => comicStore.enabledSources.length)
+
 const mobileMenuGroups = computed(() => {
   const cur = s.value
   const webdavReady = Boolean(cur?.webdav?.enabled && cur?.webdav?.serverUrl)
   return [
+    {
+      id: 'sourceHub',
+      label: '源与图源管理',
+      desc: `影视 ${totalVideoSourceCount.value} 源（${enabledApiCount.value} 采集 + ${enabledWebRuleCount.value} 网页）· 漫画 ${enabledComicSourceCount.value}/${comicStore.sources.length} 图源`,
+      icon: Layers
+    },
     {
       id: 'playback',
       label: '播放设置',
@@ -93,10 +125,11 @@ const mobileMenuGroups = computed(() => {
 })
 
 const tocItems = [
+  { id: 'sourceHub', label: '源与图源管理', icon: Layers },
   { id: 'playback', label: '播放设置', icon: PlayCircle },
   { id: 'danmaku', label: '弹幕设置', icon: MessageSquare },
   { id: 'shortcuts', label: '快捷键说明', icon: Keyboard },
-  { id: 'sources', label: '片源与过滤', icon: Shield },
+  { id: 'sources', label: '过滤与订阅', icon: Shield },
   { id: 'appearance', label: '外观与网络', icon: Palette },
   { id: 'sync', label: '同步设置', icon: Cloud },
   { id: 'storage', label: '存储与更新', icon: Sliders },
@@ -280,6 +313,12 @@ async function clearDanmakuCache() {
   appStore.showToast('已清理弹幕内存缓存', 'success')
 }
 
+async function clearComicImageCache() {
+  const bytes = await comicStore.clearComicImageCache()
+  const mb = (bytes / 1024 / 1024).toFixed(1)
+  appStore.showToast(bytes > 0 ? `已清理漫画图片缓存（释放 ${mb} MB）` : '已清理漫画图片缓存', 'success')
+}
+
 async function clearWatchHistory() {
   await appStore.clearHistory()
   appStore.showToast('已清空所有观看历史', 'success')
@@ -303,6 +342,8 @@ function scrollToSection(id: string) {
   const el = document.getElementById(`sec-${id}`)
   if (el) {
     el.scrollIntoView({ behavior: 'smooth', block: 'start' })
+  } else if (id === 'sourceHub') {
+    openSourceHub(sourceHubTab.value)
   }
 }
 
@@ -319,18 +360,89 @@ function onScroll() {
   }
 }
 
+watch(
+  () => [route.query.section, route.query.tab],
+  async ([sec, tab]) => {
+    if (tab === 'comic' || tab === 'video') {
+      sourceHubTab.value = tab
+    }
+    if (!isMobileApp && typeof sec === 'string' && sec && sec !== 'sourceHub') {
+      await nextTick()
+      scrollToSection(sec)
+    }
+  },
+  { immediate: true }
+)
+
 onMounted(async () => {
   if (!appStore.settings) {
     await appStore.init()
   }
+  comicStore.init()
   syncLocalRefsFromStore()
   refreshProxyStatus()
+  if (!isMobileApp && typeof route.query.section === 'string' && route.query.section !== 'sourceHub') {
+    await nextTick()
+    scrollToSection(route.query.section)
+  }
 })
 </script>
 
 <template>
+  <!-- 独立满高二级子视图：源与图源管理（PC 与移动端统一零双滚动条） -->
+  <div v-if="isSourceHubMode" class="h-full flex flex-col bg-surface-bg overflow-hidden">
+    <div
+      class="shrink-0 px-4 md:px-7 py-2.5 border-b border-surface-border bg-surface-panel/90 flex items-center gap-3"
+      :class="isMobileApp ? 'justify-center' : 'justify-between'"
+    >
+      <button
+        v-if="!isMobileApp"
+        type="button"
+        class="h-8 px-3 rounded-full bg-surface-bg border border-surface-border hover:border-brand text-xs font-medium text-ink inline-flex items-center gap-1.5 transition cursor-pointer shrink-0"
+        @click="closeSourceHub"
+      >
+        <ArrowLeft class="w-3.5 h-3.5" />
+        <span>返回设置</span>
+      </button>
+
+      <div class="inline-flex items-center p-1 rounded-full bg-surface-subtle border border-surface-border/75">
+        <button
+          type="button"
+          class="px-3.5 py-1 rounded-full text-xs font-semibold inline-flex items-center gap-1.5 transition cursor-pointer"
+          :class="
+            sourceHubTab === 'video'
+              ? 'bg-brand text-white shadow-soft'
+              : 'text-ink-muted hover:text-ink'
+          "
+          @click="sourceHubTab = 'video'"
+        >
+          <Film class="w-3.5 h-3.5" />
+          <span>影视频源</span>
+        </button>
+        <button
+          type="button"
+          class="px-3.5 py-1 rounded-full text-xs font-semibold inline-flex items-center gap-1.5 transition cursor-pointer"
+          :class="
+            sourceHubTab === 'comic'
+              ? 'bg-brand text-white shadow-soft'
+              : 'text-ink-muted hover:text-ink'
+          "
+          @click="sourceHubTab = 'comic'"
+        >
+          <BookOpen class="w-3.5 h-3.5" />
+          <span>漫画图源</span>
+        </button>
+      </div>
+    </div>
+
+    <div class="flex-1 min-h-0 overflow-hidden">
+      <SourcesView v-if="sourceHubTab === 'video'" />
+      <ComicSourcesView v-else />
+    </div>
+  </div>
+
   <!-- Android 移动端与平板：设置一级分类导航菜单（点进对应精简二级子页） -->
-  <div v-if="s && isMobileMenu" class="h-full overflow-y-auto bg-surface-bg px-4 py-4">
+  <div v-else-if="s && isMobileMenu" class="h-full overflow-y-auto bg-surface-bg px-4 py-4">
     <div class="max-w-2xl mx-auto space-y-2.5 pb-10">
       <button
         v-for="group in mobileMenuGroups"
@@ -364,6 +476,64 @@ onMounted(async () => {
       @scroll="onScroll"
     >
       <div :class="isMobileApp ? 'max-w-2xl mx-auto space-y-6 pb-12' : 'max-w-3xl space-y-10 pb-16'">
+        <!-- 0. PC 桌面端最显眼第一屏：分开显示的影视频源与漫画图源管理入口（点击进各自二级菜单） -->
+        <section v-if="!isMobileApp" id="sec-sourceHub" class="space-y-3.5">
+          <div class="flex items-center justify-between pb-2 border-b border-surface-border">
+            <h2 class="text-[16px] font-bold text-ink">源与图源管理</h2>
+            <span class="text-xs text-ink-muted">点击卡片进入对应二级管理页</span>
+          </div>
+
+          <div class="grid grid-cols-1 md:grid-cols-2 gap-3">
+            <button
+              type="button"
+              class="group text-left rounded-2xl bg-surface-panel border border-surface-border/80 hover:border-brand p-4 flex items-center justify-between gap-3 shadow-soft transition cursor-pointer"
+              @click="openSourceHub('video')"
+            >
+              <div class="flex items-center gap-3.5 min-w-0">
+                <div class="w-11 h-11 rounded-2xl bg-brand-soft text-brand flex items-center justify-center shrink-0">
+                  <Film class="w-5 h-5" />
+                </div>
+                <div class="min-w-0">
+                  <p class="text-sm font-bold text-ink group-hover:text-brand transition">
+                    影视频源与网页规则
+                  </p>
+                  <p class="text-xs text-ink-muted mt-0.5 truncate">
+                    共启用 <strong class="text-ink">{{ totalVideoSourceCount }}</strong> 源（{{ enabledApiCount }} 采集 + {{ enabledWebRuleCount }} 网页）
+                  </p>
+                </div>
+              </div>
+              <div class="inline-flex items-center gap-1 text-xs font-semibold text-brand shrink-0">
+                <span>管理</span>
+                <ChevronRight class="w-4 h-4 group-hover:translate-x-0.5 transition-transform" />
+              </div>
+            </button>
+
+            <button
+              type="button"
+              class="group text-left rounded-2xl bg-surface-panel border border-surface-border/80 hover:border-brand p-4 flex items-center justify-between gap-3 shadow-soft transition cursor-pointer"
+              @click="openSourceHub('comic')"
+            >
+              <div class="flex items-center gap-3.5 min-w-0">
+                <div class="w-11 h-11 rounded-2xl bg-teal-500/15 text-teal-600 dark:text-teal-300 flex items-center justify-center shrink-0">
+                  <BookOpen class="w-5 h-5" />
+                </div>
+                <div class="min-w-0">
+                  <p class="text-sm font-bold text-ink group-hover:text-brand transition">
+                    漫画图源管理
+                  </p>
+                  <p class="text-xs text-ink-muted mt-0.5 truncate">
+                    已启用 <strong class="text-ink">{{ enabledComicSourceCount }} / {{ comicStore.sources.length }}</strong> 源 · 测活 / 改域名 / 过盾
+                  </p>
+                </div>
+              </div>
+              <div class="inline-flex items-center gap-1 text-xs font-semibold text-brand shrink-0">
+                <span>管理</span>
+                <ChevronRight class="w-4 h-4 group-hover:translate-x-0.5 transition-transform" />
+              </div>
+            </button>
+          </div>
+        </section>
+
         <!-- 1. 播放设置 -->
         <section v-if="showSection('playback')" id="sec-playback" class="space-y-4">
           <div v-if="!isMobileApp" class="flex items-center justify-between pb-2 border-b border-surface-border">
@@ -1258,6 +1428,14 @@ onMounted(async () => {
               >
                 <MessageSquare class="w-4 h-4 text-brand" />
                 <span>清理弹幕缓存</span>
+              </button>
+              <button
+                type="button"
+                class="action-card"
+                @click="clearComicImageCache"
+              >
+                <BookOpen class="w-4 h-4 text-brand" />
+                <span>清理漫画缓存</span>
               </button>
               <button
                 type="button"

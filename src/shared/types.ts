@@ -548,3 +548,201 @@ export interface UpdateState {
   error?: string
   isPortable?: boolean
 }
+
+// ============================================================
+// Comic Module Types (Windows + Android Unified)
+// ============================================================
+
+export type AppMediaMode = 'video' | 'comic'
+export type ComicRegionChannel = 'recommend' | 'cn' | 'jp' | 'kr' | 'source'
+export type ComicReaderMode = 'vertical' | 'ltr' | 'rtl' | 'double'
+export type ComicReaderBg = 'dark' | 'paper' | 'light'
+
+export interface ComicSourceMeta {
+  id: string
+  name: string
+  description: string
+  defaultBaseUrl: string
+  regions: Array<'cn' | 'jp' | 'kr' | 'other'>
+  requiresProxy: boolean
+  supportsBypass?: boolean
+  defaultEnabled: boolean
+  /** 覆盖域名（用户在图源管理页手动修改） */
+  customBaseUrl?: string
+  enabled: boolean
+  order: number
+  status?: 'unknown' | 'ok' | 'error' | 'cf'
+  latencyMs?: number
+  lastCheckedAt?: number
+  lastError?: string
+}
+
+export interface ComicSourceUserPref {
+  id: string
+  enabled: boolean
+  order: number
+  customBaseUrl?: string
+}
+
+export interface ComicCategoryTab {
+  id: string
+  name: string
+  param?: string
+}
+
+export interface ComicSummary {
+  id: string
+  sourceId: string
+  sourceName: string
+  title: string
+  cover: string
+  coverReferer?: string
+  author?: string
+  latestChapter?: string
+  status?: string
+  tags?: string[]
+  updatedAt?: string
+}
+
+export interface ComicChapter {
+  id: string
+  title: string
+  index: number
+  order?: number
+}
+
+export interface ComicDetail extends ComicSummary {
+  description: string
+  chapters: ComicChapter[]
+  /** 供源在加载章节图片时携带的额外上下文（如 mid/ccz 等） */
+  extra?: Record<string, string>
+}
+
+export interface ComicImagePage {
+  url: string
+  headers?: Record<string, string>
+  /** 若源需要像素块重排，提供 Venera modifyImage 脚本源码 */
+  modifyImageScript?: string
+}
+
+export interface ComicDiscoverQuery {
+  channel: ComicRegionChannel
+  genre?: string
+  status?: 'all' | 'serial' | 'completed'
+  sort?: 'hot' | 'latest'
+  sourceId?: string
+  categoryId?: string
+  page: number
+}
+
+export interface ComicDiscoverResponse {
+  items: ComicSummary[]
+  hasMore: boolean
+  activeSourceId: string
+  activeSourceName: string
+  categories?: ComicCategoryTab[]
+  warning?: string
+  needsBypassUrl?: string
+}
+
+export interface ComicAggregatedResult {
+  key: string
+  title: string
+  cover: string
+  coverReferer?: string
+  author?: string
+  latestChapter?: string
+  hits: ComicSummary[]
+}
+
+export interface ComicAggregatedDiscoverItem extends ComicSummary {
+  /** 简繁统一去重键 */
+  key: string
+  /** 聚合命中的全部来源（首项为主展示源，其余用于详情页秒换源） */
+  hits: ComicSummary[]
+}
+
+export interface ComicAggregatedDiscoverUpdate {
+  items: ComicAggregatedDiscoverItem[]
+  hasMore: boolean
+  doneSources: number
+  totalSources: number
+  warning?: string
+  needsBypassUrl?: string
+}
+
+export interface ComicBookshelfItem {
+  /** 统一规范化书名 key（用于跨源去重） */
+  key: string
+  sourceId: string
+  sourceName: string
+  comicId: string
+  title: string
+  /** 始终落盘原始封面 URL，严禁落盘 127.0.0.1:<随机端口> */
+  cover: string
+  coverReferer?: string
+  author?: string
+  latestChapter?: string
+  addedAt: number
+  updatedAt: number
+}
+
+export interface ComicHistoryItem {
+  key: string
+  sourceId: string
+  sourceName: string
+  comicId: string
+  title: string
+  /** 始终落盘原始封面 URL */
+  cover: string
+  coverReferer?: string
+  chapterId: string
+  chapterTitle: string
+  chapterIndex: number
+  totalChapters?: number
+  pageIndex: number
+  totalPages?: number
+  updatedAt: number
+}
+
+export interface ComicReaderPrefs {
+  mode: ComicReaderMode
+  bg: ComicReaderBg
+  brightness: number // 0.3 ~ 1.0
+  pageWidthPercent: number // 50 ~ 100 (desktop)
+  preloadCount: number // 3 ~ 12
+  reverseChapterOrder: boolean
+  /** 条漫模式滑至章尾是否自动无缝切下一话（默认关闭） */
+  autoNextChapterVertical?: boolean
+  defaultRegionSources: {
+    recommend?: string
+    cn?: string
+    jp?: string
+    kr?: string
+  }
+}
+
+export interface ComicHttpRequestPayload {
+  url: string
+  method?: string
+  headers?: Record<string, string>
+  body?: string
+  responseType?: 'text' | 'base64'
+  timeoutMs?: number
+  requiresProxy?: boolean
+}
+
+export interface ComicHttpResponsePayload {
+  status: number
+  headers: Record<string, string>
+  text: string
+  base64?: string
+  finalUrl?: string
+}
+
+export interface ComicBypassResult {
+  ok: boolean
+  cookies: string
+  userAgent: string
+  error?: string
+}

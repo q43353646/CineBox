@@ -1,4 +1,8 @@
 import type {
+  ComicBookshelfItem,
+  ComicHistoryItem,
+  ComicReaderPrefs,
+  ComicSourceUserPref,
   FavoriteItem,
   VideoSource,
   WatchHistoryItem,
@@ -19,6 +23,11 @@ export interface SyncDataBundle {
   danmakuBlockWords: string[]
   sources: VideoSource[]
   webRules: WebSiteRule[]
+  /** 漫画模块轻量云同步数据（向后兼容旧版 cinebox-sync.json） */
+  comicBookshelf?: ComicBookshelfItem[]
+  comicHistory?: ComicHistoryItem[]
+  comicSourcePrefs?: ComicSourceUserPref[]
+  comicReaderPrefs?: ComicReaderPrefs
 }
 
 const SYNC_DIR_NAME = 'CineBox'
@@ -212,6 +221,54 @@ export function mergeWebRules(local: WebSiteRule[], remote: WebSiteRule[]): WebS
   return Array.from(map.values())
 }
 
+export function mergeComicBookshelfLists(
+  local: ComicBookshelfItem[],
+  remote: ComicBookshelfItem[]
+): ComicBookshelfItem[] {
+  const map = new Map<string, ComicBookshelfItem>()
+  for (const item of [...remote, ...local]) {
+    if (!item?.key) continue
+    const prev = map.get(item.key)
+    const ts = item.updatedAt || item.addedAt || 0
+    const prevTs = prev ? prev.updatedAt || prev.addedAt || 0 : -1
+    if (!prev || ts >= prevTs) {
+      map.set(item.key, { ...item })
+    }
+  }
+  return Array.from(map.values()).sort((a, b) => (b.addedAt || 0) - (a.addedAt || 0))
+}
+
+export function mergeComicHistoryLists(
+  local: ComicHistoryItem[],
+  remote: ComicHistoryItem[]
+): ComicHistoryItem[] {
+  const map = new Map<string, ComicHistoryItem>()
+  for (const item of [...remote, ...local]) {
+    if (!item?.key) continue
+    const prev = map.get(item.key)
+    if (!prev || (item.updatedAt || 0) >= (prev.updatedAt || 0)) {
+      map.set(item.key, { ...item })
+    }
+  }
+  return Array.from(map.values())
+    .sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0))
+    .slice(0, 300)
+}
+
+export function mergeComicSourcePrefs(
+  local: ComicSourceUserPref[],
+  remote: ComicSourceUserPref[]
+): ComicSourceUserPref[] {
+  const map = new Map<string, ComicSourceUserPref>()
+  for (const p of remote) {
+    if (p?.id) map.set(p.id, { ...p })
+  }
+  for (const p of local) {
+    if (p?.id) map.set(p.id, { ...p })
+  }
+  return Array.from(map.values()).sort((a, b) => (a.order ?? 999) - (b.order ?? 999))
+}
+
 export async function performWebDavSync(
   cfg: WebDavConfig,
   local: Omit<SyncDataBundle, 'version' | 'updatedAt'>,
@@ -300,6 +357,29 @@ export async function performWebDavSync(
       ? mergeWebRules(local.webRules, Array.isArray(remoteBundle.webRules) ? remoteBundle.webRules : [])
       : local.webRules
 
+  const localComicShelf = Array.isArray(local.comicBookshelf) ? local.comicBookshelf : []
+  const remoteComicShelf = Array.isArray(remoteBundle.comicBookshelf) ? remoteBundle.comicBookshelf : []
+  const mergedComicShelf =
+    wantWatch && cfg.syncFavorites
+      ? mergeComicBookshelfLists(localComicShelf, remoteComicShelf)
+      : localComicShelf
+
+  const localComicHistory = Array.isArray(local.comicHistory) ? local.comicHistory : []
+  const remoteComicHistory = Array.isArray(remoteBundle.comicHistory) ? remoteBundle.comicHistory : []
+  const mergedComicHistory =
+    wantWatch && cfg.syncHistory
+      ? mergeComicHistoryLists(localComicHistory, remoteComicHistory)
+      : localComicHistory
+
+  const localComicSources = Array.isArray(local.comicSourcePrefs) ? local.comicSourcePrefs : []
+  const remoteComicSources = Array.isArray(remoteBundle.comicSourcePrefs) ? remoteBundle.comicSourcePrefs : []
+  const mergedComicSources =
+    wantRules && cfg.syncSources
+      ? mergeComicSourcePrefs(localComicSources, remoteComicSources)
+      : localComicSources
+
+  const mergedComicReaderPrefs = local.comicReaderPrefs || remoteBundle.comicReaderPrefs
+
   const now = Date.now()
   // 写入云端时，对于本次未参与同步的字段尽量保留远端原值避免覆盖
   const remotePayload: SyncDataBundle = {
@@ -334,7 +414,26 @@ export async function performWebDavSync(
         ? mergedWebRules
         : Array.isArray(remoteBundle.webRules)
           ? remoteBundle.webRules
-          : local.webRules
+          : local.webRules,
+    comicBookshelf:
+      wantWatch && cfg.syncFavorites
+        ? mergedComicShelf
+        : remoteComicShelf.length > 0
+          ? remoteComicShelf
+          : localComicShelf,
+    comicHistory:
+      wantWatch && cfg.syncHistory
+        ? mergedComicHistory
+        : remoteComicHistory.length > 0
+          ? remoteComicHistory
+          : localComicHistory,
+    comicSourcePrefs:
+      wantRules && cfg.syncSources
+        ? mergedComicSources
+        : remoteComicSources.length > 0
+          ? remoteComicSources
+          : localComicSources,
+    ...(mergedComicReaderPrefs ? { comicReaderPrefs: mergedComicReaderPrefs } : {})
   }
 
   const localMerged: SyncDataBundle = {
@@ -344,7 +443,11 @@ export async function performWebDavSync(
     favorites: mergedFavorites,
     danmakuBlockWords: mergedBlockWords,
     sources: mergedSources,
-    webRules: mergedWebRules
+    webRules: mergedWebRules,
+    comicBookshelf: mergedComicShelf,
+    comicHistory: mergedComicHistory,
+    comicSourcePrefs: mergedComicSources,
+    ...(mergedComicReaderPrefs ? { comicReaderPrefs: mergedComicReaderPrefs } : {})
   }
 
   // 2. 上传合并后的快照（先确保目录存在）

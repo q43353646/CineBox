@@ -1,20 +1,20 @@
 <script setup lang="ts">
-import { onMounted, watch } from 'vue'
+import { computed, onMounted, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { Capacitor } from '@capacitor/core'
 import { StatusBar, Style } from '@capacitor/status-bar'
 import {
-  Bookmark,
+  BookOpen,
   ChevronLeft,
-  Compass,
+  Film,
   Loader2,
   Moon,
   Pin,
   PlayCircle,
   Search,
-  Server,
   Settings,
-  Sun
+  Sun,
+  User
 } from 'lucide-vue-next'
 import MobileTabBar from './components/MobileTabBar.vue'
 import TitleBar from './components/TitleBar.vue'
@@ -26,6 +26,7 @@ import {
   mobilePlaybackStatus
 } from './bridge/mobilePlayerLauncher'
 import { useAppStore } from './stores/appStore'
+import { useComicStore } from './stores/comicStore'
 import { usePlayerStore } from './stores/playerStore'
 import { exitMediaView } from './router'
 import { isMediaViewPath } from '@shared/navigationHistory'
@@ -35,14 +36,25 @@ const isDesktopWin = !isMobileApp
 const route = useRoute()
 const router = useRouter()
 const appStore = useAppStore()
+const comicStore = useComicStore()
 const playerStore = usePlayerStore()
 
-const navItems = [
-  { path: '/', label: '首页', icon: Compass },
-  { path: '/search', label: '搜索', icon: Search },
-  { path: '/player', label: '播放', icon: PlayCircle },
-  { path: '/library', label: '片单', icon: Bookmark },
-  { path: '/sources', label: '片源', icon: Server }
+const isComicReader = computed(() => route.path === '/comic/reader')
+const hideMobileTabBar = computed(
+  () => route.path === '/comic/reader' || route.path === '/comic/detail'
+)
+
+const desktopNavItems = [
+  { path: '/', label: '影视', icon: Film, match: (p: string) => p === '/' || p === '/detail' },
+  { path: '/comic', label: '漫画', icon: BookOpen, match: (p: string) => p === '/comic' || p === '/comic/detail' },
+  { path: '/search', label: '搜索', icon: Search, match: (p: string) => p === '/search' || p === '/comic/search' },
+  { path: '/player', label: '播放', icon: PlayCircle, match: (p: string) => p === '/player' },
+  {
+    path: '/me',
+    label: '我的',
+    icon: User,
+    match: (p: string) => p === '/me' || p === '/library' || p === '/comic/library'
+  }
 ]
 
 async function togglePin() {
@@ -62,7 +74,22 @@ function handleDesktopBack() {
 
 onMounted(() => {
   appStore.init()
+  comicStore.init()
 })
+
+watch(
+  () => route.path,
+  (p) => {
+    if (p.startsWith('/comic') && comicStore.mediaMode !== 'comic') {
+      comicStore.setMediaMode('comic')
+    } else if (
+      (p === '/' || p === '/search' || p === '/detail' || p === '/player' || p === '/library' || p === '/sources') &&
+      comicStore.mediaMode !== 'video'
+    ) {
+      comicStore.setMediaMode('video')
+    }
+  }
+)
 
 watch(
   () => appStore.themeMode,
@@ -77,13 +104,13 @@ watch(
 
 <template>
   <div class="h-screen w-screen flex bg-surface-bg text-ink overflow-hidden">
-    <!-- B站桌面端风格极浅灰窄侧栏（仅 Windows Electron 桌面端显示，Android 手机与平板一律走移动端底部导航） -->
+    <!-- B站桌面端风格极浅灰窄侧栏（仅 Windows Electron 桌面端显示，阅读器沉浸态隐藏） -->
     <aside
-      v-if="isDesktopWin"
+      v-if="isDesktopWin && !isComicReader"
       class="w-[68px] shrink-0 bg-surface-panel border-r border-surface-border flex flex-col items-center py-3 select-none"
     >
       <!-- 顶部返回按钮（对齐顶栏高度） -->
-      <div class="h-9 flex items-center justify-center mb-3">
+      <div class="h-9 flex items-center justify-center mb-2">
         <button
           type="button"
           title="返回上一页"
@@ -94,16 +121,16 @@ watch(
         </button>
       </div>
 
-      <!-- 主导航图标组 -->
-      <div class="flex flex-col items-center gap-2 w-full px-1.5">
+      <!-- 主导航图标组（扁平直达：影视 / 漫画 / 搜索 / 播放 / 我的） -->
+      <div class="flex flex-col items-center gap-2 w-full px-1.5 mt-1">
         <button
-          v-for="nav in navItems"
+          v-for="nav in desktopNavItems"
           :key="nav.path"
           type="button"
-          class="relative w-full py-2 rounded-xl flex flex-col items-center justify-center gap-1 transition cursor-pointer"
+          class="relative w-full py-2.5 rounded-xl flex flex-col items-center justify-center gap-1 transition cursor-pointer"
           :class="
-            route.path === nav.path || (nav.path === '/' && route.path === '/detail')
-              ? 'text-brand font-semibold bg-brand-soft/80'
+            nav.match(route.path)
+              ? 'text-brand font-semibold bg-brand-soft/85'
               : 'text-ink-muted hover:text-ink hover:bg-surface-hover/65'
           "
           @click="router.push(nav.path)"
@@ -149,7 +176,7 @@ watch(
           title="设置"
           class="w-10 h-10 rounded-xl flex items-center justify-center transition cursor-pointer"
           :class="
-            route.path === '/settings'
+            route.path === '/settings' || route.path === '/sources' || route.path === '/comic/sources'
               ? 'text-brand bg-brand-soft'
               : 'text-ink-muted hover:text-ink hover:bg-surface-hover/70'
           "
@@ -162,11 +189,11 @@ watch(
 
     <!-- 右侧主区：纯白顶栏 + 内容画布 -->
     <div class="flex-1 min-w-0 flex flex-col overflow-hidden bg-surface-bg">
-      <TitleBar />
+      <TitleBar v-if="!isComicReader" />
       <main class="flex-1 min-w-0 min-h-0 overflow-hidden bg-surface-bg">
         <router-view />
       </main>
-      <MobileTabBar v-if="isMobileApp" />
+      <MobileTabBar v-if="isMobileApp && !hideMobileTabBar" />
     </div>
 
     <!-- 移动端直启原生播放器解析遮罩（支持一键取消） -->
