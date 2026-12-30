@@ -4,7 +4,7 @@
 
 # CineBox
 
-**CineBox · v1.4.0 (Windows + Android + Android TV)**
+**CineBox · v2.0.0 (Windows + Android + Android TV)**
 
 <br>
 
@@ -12,8 +12,8 @@
   <img src="https://img.shields.io/badge/Electron-35-47848F?style=flat-square&logo=electron&logoColor=white" alt="Electron" />
   <img src="https://img.shields.io/badge/Android-Capacitor%207%20%2B%20Media3-3DDC84?style=flat-square&logo=android&logoColor=white" alt="Android" />
   <img src="https://img.shields.io/badge/Android%20TV-Pure%20Native%20Media3-22C55E?style=flat-square&logo=android&logoColor=white" alt="Android TV" />
-  <img src="https://img.shields.io/badge/Platform-Windows%20%7C%20Android%20%7C%20TV-0078D4?style=flat-square" alt="Platform" />
-  <img src="https://img.shields.io/badge/UI-Vue%203%20%2B%20TypeScript-42B883?style=flat-square" alt="UI" />
+  <img src="https://img.shields.io/badge/Comic-12%20Pure%20Sources-10B981?style=flat-square" alt="Comic Module" />
+  <img src="https://img.shields.io/badge/UI-Vue%203%20%2B%20TypeScript-42B883?style=flat-square&logo=vue.js&logoColor=white" alt="UI" />
   <img src="https://img.shields.io/badge/Sync-WebDAV-16A34A?style=flat-square" alt="WebDAV Sync" />
 </div>
 <br />
@@ -31,7 +31,7 @@
 
 <br>
 
-莫兰迪森林绿双主题美学 · 集**全网双轨聚合搜片、多通道弹幕、本地单源加速去广告、原生大屏电视投屏（CineBox TV / DLNA）、WebDAV 云同步与三端自动更新**于一体的 Windows / Android / Android TV 跨平台本地影音工作台
+莫兰迪森林绿双主题美学 · 集**全网双轨聚合影视、跨平台纯净漫画（国漫/日漫/韩漫）、多通道弹幕、本地单源加速去广告、原生大屏电视投屏（CineBox TV / DLNA）、WebDAV 多端云同步与三端自动更新**于一体的 Windows / Android / Android TV 跨平台本地影音与阅读工作台
 
 ### [前往 Releases 下载最新 Windows 安装版 / 便携版 / Android 手机与 TV APK](https://github.com/q43353646/CineBox/releases/latest)
 
@@ -43,7 +43,11 @@
 
 ---
 
-**CineBox** 是一款覆盖 **Windows 桌面端（Electron + Vue 3 + TypeScript + ArtPlayer）**、**Android 移动端（Capacitor 7 + Kotlin 原生插件 + Media3 ExoPlayer）** 与 **Android TV 电视接收端（纯原生 Kotlin + Media3 ExoPlayer，零 WebView）** 的跨平台影视聚合与弹幕客户端。采用 **标准采集源（MacCMS）+ 在线影视/番剧网页规则（CSS / XPath / REST API）** 双轨并发架构，内置本地流代理（DoH 多边缘竞速、206 分块并发、广告切片剥离与自洁磁盘环形缓存）、多通道弹幕聚合、WebDAV 多端云同步，三端均支持对接 GitHub Releases 自动更新。
+**CineBox** 是一款覆盖 **Windows 桌面端（Electron 35 + Vue 3 + TypeScript + ArtPlayer）**、**Android 移动端（Capacitor 7 + Kotlin 原生插件 + Media3 ExoPlayer）** 与 **Android TV 电视接收端（纯原生 Kotlin + Media3 ExoPlayer，零 WebView）** 的跨平台「影视 + 漫画」双栖聚合客户端。
+
+- **影视端**：采用 **标准采集源（MacCMS）+ 在线影视/番剧网页规则（CSS / XPath / REST API）** 双轨并发架构，内置本地流代理（DoH 多边缘竞速、206 分块并发、HLS 去广告切片剥离与自洁磁盘环形缓存）、多通道弹幕聚合、严格手动锁线与双模大屏投屏。
+- **漫画端**：Windows 与 Android 全量原生集成，内置 **12 个纯净精选漫画源（零 18+）**，支持全源流式聚合发现、跨源聚合搜索与一键换源、4 级极速高并发预加载管道及**精确到页码**的续看记忆。
+- **多端协同**：支持 WebDAV 双向云同步与三端独立对接 GitHub Releases 自动更新。
 
 ---
 
@@ -52,24 +56,61 @@
 ### PC 端（Windows）
 
 <div align="center">
-  <img src="assets/preview.png" width="860" alt="CineBox PC 端主界面预览" />
+  <img src="assets/video_preview.png" width="860" alt="CineBox PC 端深色影视首页，支持多维筛选、继续观看与海报墙" />
+  <br />
+  <sub>PC 端影视首页：扁平化左侧导航、多维筛选、继续观看条与高密度海报墙</sub>
   <br /><br />
-  <img src="assets/video.png" width="860" alt="CineBox PC 端播放与弹幕界面预览" />
+  <img src="assets/pc_video.png" width="860" alt="CineBox PC 端弹幕播放、去广告、实测延迟选源与分集面板" />
+  <br />
+  <sub>PC 端播放器：实时多通道弹幕、去广告开关、多源实测延迟换线与分集面板</sub>
+  <br /><br />
+  <img src="assets/comics_preview.png" width="860" alt="CineBox PC 端漫画聚合发现页，支持多源聚合筛选与继续阅读" />
+  <br />
+  <sub>PC 端漫画聚合页：推荐 / 国漫 / 日漫 / 韩漫全源流式聚合、继续阅读与多源标签</sub>
 </div>
 
 ### 移动端（Android）
 
 <div align="center">
-  <img src="assets/app_preview.jpg" width="300" alt="CineBox 移动端发现首页" />
+  <img src="assets/app_preview.png" width="300" alt="CineBox 移动端浅色影视首页，支持真 1:1 滑动切频道与四栏底栏" />
   &nbsp;&nbsp;&nbsp;&nbsp;
-  <img src="assets/app_video1.jpg" width="300" alt="CineBox 移动端竖屏弹幕播放与详情选集页" />
+  <img src="assets/app_comics.png" width="300" alt="CineBox 移动端漫画聚合首页，支持多源聚合筛选与进度续看" />
+  <br />
+  <sub>移动端首页：影视 / 漫画双频道独立聚合，支持 1:1 跟手横滑切换分类与扁平四栏导航</sub>
   <br /><br />
-  <img src="assets/app_video2.jpg" width="760" alt="CineBox 移动端横屏全屏弹幕播放页" />
+  <img src="assets/app_video.png" width="760" alt="CineBox 移动端横屏全屏弹幕播放页，支持 TV 投屏、去广告与锁屏" />
+  <br />
+  <sub>移动端全屏播放器：60fps 原生弹幕、TV 投屏、去广告开关、清晰度 / 倍速与防误触锁屏</sub>
 </div>
 
 ---
 
-## v1.4.0 更新亮点 What's New
+## v2.0.0 更新亮点 What's New
+
+### 1. 全新跨平台纯净漫画模块（Windows + Android）
+- **12 个精选纯净图源（零 18+）**：默认启用 8 个国内直连主力源，另提供 4 个需代理海外扩展源按需开启，全面覆盖国漫、日漫、韩漫；支持单源自定义防失联域名与交互式过盾；图源管理升级为直观的可视化开关列表。
+- **全源流式聚合发现与跨源换源**：漫画首页不再局限于单源浏览，直接流式聚合所有已启用图源并按作品归并标注多源数量；支持 `推荐 / 国漫 / 日漫 / 韩漫` 频道切换、题材/状态/排序筛选、全源聚合搜索及详情页一键换源。
+- **4 级极速预加载引擎**：双端本地代理新增 `/proxy/comic-prefetch`（8–10 路并发拉图）+ L1 40MB 内存 / L2 300MB 磁盘双层 LRU 缓存 + 6 秒慢节点单图自愈重试 + 详情页静默预热首话 + 阅读过 60% 自动预读下一话，大幅消除翻页白屏等待。
+- **精准页级续看记忆**：不仅记录上次阅读章节，更精确保存至**具体页码**（如第 120 / 257 页）；滑动翻页节流记录，退出阅读页或切后台同步落盘，下次进入直接定位上次阅读位置。
+
+### 2. 双端导航架构与 B 站风个人空间重构
+- **扁平化极简导航**：移动端底栏精简为 `影视 / 漫画 / 搜索 / 我的` 四栏，PC 端左侧边栏收敛为 `影视 / 漫画 / 搜索 / 播放 / 我的`；聚合搜索页支持 `影视搜索 / 漫画搜索` 一键切换，并统计显示完整启用的总源数（影视采集源 + 网页规则合计、漫画图源数）。
+- **双端独立定制「我的」个人空间**：
+  - **PC 端**：告别照搬移动端布局，全新设计桌面宽屏个人空间，含顶部概览卡片、快捷入口与 **四大独立网格分栏**（`影视历史 | 漫画历史 | 影视片单 | 漫画书架`），影视与漫画记录完全分栏不混杂。
+  - **移动端**：参考主流影音客户端重塑「我的」页面，清爽卡片分区展示影视片单、漫画书架、独立观看与阅读历史以及同步设置入口；同步修复云盘配置入口跳转偏差。
+- **统一资源中心二级归口**：将影视片源与漫画图源整合收归至「设置 -> 资源管理」二级菜单（PC 端支持清晰分类直达），页面层级更干净。
+
+### 3. 移动端手势交互、严格手动锁线与净屏精修
+- **真 1:1 跟手横滑切换分类**：移动端影视首页（电视剧/电影/追番/综艺/源站）与漫画首页（推荐/国漫/日漫/韩漫）升级为真 1:1 手势 `ViewPager` 水平滑动切换，带跟手位移与丝滑回弹过渡动画。
+- **影视双端严格手动锁线**：用户手动点击切换线路后立即锁定选择，未经同意绝不在后台自动切走；仅在遇到持续卡顿时给出温和的可选切换提示。
+- **净屏与细节打磨**：彻底移除视频播放器进度条下方冗余热力图及底部留白；重塑漫画详情页海报头图与主操作按钮布局，消除阅读器顶部与底部重复换源入口；优化移动端漫画首页筛选区与继续阅读区排布。
+
+---
+
+## 历史版本记录
+
+<details>
+<summary><b>展开查看 v1.4.0 更新记录（CineBox TV 原生电视端、三端单源加速内核与全端交互精修）</b></summary>
 
 ### 1. 全新 CineBox TV 原生电视接收端 + 传统 DLNA 投屏重构
 - **独立纯原生电视 APK（`CineBox-TV-1.4.0.apk`）**：零 WebView 轻量体积（约 7 MB），内置 Media3 ExoPlayer 与 60fps 大屏弹幕，支持手机局域网自动发现（UDP 19896）与手动 IP 直连（HTTP 19898）。电视端自主拉流播放并独立连播下一集，手机息屏或退出不影响观看；自带开机待命、遥控器全功能菜单、低内存盒子防护与独立应用内更新。
@@ -86,9 +127,7 @@
 - **后台持久搜片**：搜索未完成时提前点进影片后后台继续检索，返回搜索页自动恢复完整最新结果与进度。
 - **移动端弹幕设置与信息净化**：视频内弹幕设置支持调节显示区域、行高、字体大小、不透明度与速度；统一净化片源名称并解析真实分辨率（`720P / 1080P / 4K`）；综艺等长标题剧集自动切换双列完整显示；全端清理多余提示文案与后台自动弹窗。
 
----
-
-## 历史版本记录
+</details>
 
 <details>
 <summary><b>展开查看 v1.3.3 更新记录（双端全链路防卡顿引擎重构与本地流代理内核升级）</b></summary>
@@ -176,14 +215,15 @@
 
 | 特性模块 | 说明 |
 | :--- | :--- |
+| **影视 + 漫画双栖聚合** | Windows 与 Android 一体化支持全网影视追番与 12 个纯净漫画源（国漫 / 日漫 / 韩漫，零 18+），搜索、书架/片单、历史独立分区互不干扰。 |
+| **4 级极速漫画预加载** | 本地高并发预取代理 + L1 内存 / L2 300MB 磁盘双层 LRU 缓存 + 6 秒慢节点自愈重试 + 详情预热与跨话预读，并精确记忆上次阅读页码。 |
+| **双端 B 站风个人空间** | PC 端宽屏四分栏（`影视历史 / 漫画历史 / 影视片单 / 漫画书架`）与移动端卡片式个人空间独立设计，数据一览无余。 |
 | **三端分发与自动更新** | GitHub Releases 同时提供 **Windows 安装版（应用内静默更新）**、**Windows 单文件便携版**、**Android 移动端 APK** 与 **Android TV 接收端 APK**，三端严格隔离资产、自动检测更新互不串装。 |
-| **WebDAV 多端云同步** | Windows 与 Android 通过标准 WebDAV 双向同步观看历史、追剧收藏、弹幕屏蔽词及片源规则，多设备无缝接续。 |
-| **双轨后台持久搜片** | 并发检索标准采集 API 与在线网页/番剧规则，提前点进影片后后台仍持续检索，返回即得完整结果。 |
-| **智能集数匹配与真实分辨率** | 精准解析集号与真实视频分辨率（`720P / 1080P / 4K`），长标题剧集自动双列完整展示；换源与容灾绝不降级错集。 |
+| **WebDAV 多端云同步** | Windows 与 Android 通过标准 WebDAV 双向同步观看历史、追剧收藏、弹幕屏蔽词及源规则，多设备无缝接续。 |
+| **双轨后台持久搜片与精准锁线** | 并发检索标准采集 API 与在线网页/番剧规则，实时统计总源数；智能集数匹配与真实分辨率解析，支持用户手动锁线绝不擅自切源。 |
 | **多通道弹幕聚合** | Windows 端支持 15 平台全通道弹幕聚合，Android 端支持 5 大国内视频站直连弹幕及播放内区域/行高/字号/透明度细调，TV 端支持 60fps 大屏弹幕。 |
-| **单源加速与去广告代理** | 三端内置本地流代理，集成 DoH 多边缘 IP 竞速、Strict-206 分块并发、自洁磁盘环形缓存、前台暂停偷缓冲、HLS 去广告与锯齿卡顿智能切源；PC 端支持一键拉起 PotPlayer / MPV / VLC。 |
-| **移动端影院与双模电视投屏** | Android 端内置腾讯视频风竖屏一体化播放页与横屏全手势操控；支持 **CineBox TV 专属直连投屏（零手机中转、支持弹幕与息屏续播）** 与 **传统 DLNA 投屏（短路径预热代理 / 直连双模）**。 |
-| **双主题与隐私保护** | 莫兰迪森林绿浅色主题与暗夜护眼深色模式一键切换；支持纯净过滤与无痕模式（不留观看与搜索痕迹）。 |
+| **单源加速与双模电视投屏** | 三端内置本地流代理（DoH 多边缘竞速、206 分块并发、自洁磁盘环形缓存、HLS 去广告）；支持 **CineBox TV 专属直连投屏** 与 **传统 DLNA 投屏**；PC 端支持一键拉起 PotPlayer / MPV / VLC。 |
+| **真 1:1 滑屏与双主题隐私保护** | 移动端支持 1:1 跟手左右滑动切频道；莫兰迪森林绿浅色与暗夜护眼深色一键切换；内置纯净过滤与无痕模式。 |
 
 ---
 
@@ -195,27 +235,27 @@
 
 | 平台与版本 | 文件名示例 | 特点与自动更新支持 |
 | :--- | :--- | :--- |
-| **Windows 安装版（推荐）** | `CineBox-Setup-1.4.0.exe` | 支持自定义安装路径与桌面快捷方式；**完整支持应用内自动检测、进度下载与一键重启安装更新**（依赖同 Release 中的 `latest.yml` 与 `.blockmap`）。 |
-| **Windows 便携版** | `CineBox-Portable-1.4.0.exe` | 单文件免安装，适合随身携带；检测到新版本时弹窗展示更新日志并引导前往 Releases 手动下载替换。 |
-| **Android 移动端 APK** | `CineBox-Android-1.4.0.apk` | 支持 Android 6.0+ 手机与平板；内置原生 ExoPlayer、60fps 弹幕、CineBox TV / DLNA 双模投屏、WebDAV 同步，**支持应用内自动更新（仅匹配手机端包）**。 |
-| **Android TV 电视接收端 APK** | `CineBox-TV-1.4.0.apk` | 专供智能电视与机顶盒安装，纯原生轻量化、支持手机局域网直连投屏、60fps 大屏弹幕、遥控器选集换源与低内存防护，**支持应用内独立更新（仅匹配 TV 包）**。 |
+| **Windows 安装版（推荐）** | `CineBox-Setup-2.0.0.exe` | 支持自定义安装路径与桌面快捷方式；影视 + 漫画双栖完整版，**完整支持应用内自动检测、进度下载与一键重启安装更新**（依赖同 Release 中的 `latest.yml` 与 `.blockmap`）。 |
+| **Windows 便携版** | `CineBox-Portable-2.0.0.exe` | 单文件免安装，适合随身携带；检测到新版本时弹窗展示更新日志并引导前往 Releases 手动下载替换。 |
+| **Android 移动端 APK** | `CineBox-Android-2.0.0.apk` | 支持 Android 6.0+ 手机与平板；含影视 + 纯净漫画双模块、原生 ExoPlayer、60fps 弹幕、CineBox TV / DLNA 双模投屏、WebDAV 同步，**支持应用内自动更新（仅匹配手机端包）**。 |
+| **Android TV 电视接收端 APK** | `CineBox-TV-2.0.0.apk` | 专供智能电视与机顶盒安装，纯原生轻量化、支持手机局域网直连投屏、60fps 大屏弹幕、遥控器选集换源与低内存防护，**支持应用内独立更新（仅匹配 TV 包）**。 |
 
 ### 方式二：源码开发与本地打包（开发者）
 
 <details>
-<summary><b>展开查看环境要求、开发调试与双端打包命令</b></summary>
+<summary><b>展开查看环境要求、开发调试与三端打包命令</b></summary>
 
 <br>
 
 - **环境要求**：
   - Windows 桌面端：Node.js 20+、npm 10+。
-  - Android 移动端：额外需要 JDK 21（Temurin 推荐）与 Android SDK（Platform 35/36）。
+  - Android 移动端与 TV 端：额外需要 JDK 21（Temurin 推荐）与 Android SDK（Platform 35/36）。
 - **安装依赖与开发校验**：
   ```powershell
   npm install
   npm run dev        # 启动 Electron + Vite 热重载开发窗口
   npm run typecheck  # TypeScript 类型检查
-  npm test           # 运行 Vitest 单元测试（含集数匹配与 WebDAV 同步单测）
+  npm test           # 运行 Vitest 单元测试（含漫画引擎、集数匹配与 WebDAV 同步单测）
   ```
 - **将本机测通的绿灯规则同步为默认预置（可选）**：
   ```powershell
@@ -240,17 +280,19 @@
 
 ## 使用指南 Usage
 
-1. **全网搜片与历史搜索**  
-   在顶部搜索栏或「搜索」页输入剧名、电影名或番剧名，双轨并发实时呈现结果并按片名自动聚合线路；最近 15 条记录自动留在「历史搜索」，支持一键回搜与管理。
-2. **片源管理、测活与规则导入**  
-   在「片源」页顶部切换 `采集源` 与 `网页规则`，支持一键测活排序、「网址探测添加」自动建规、本地 JSON 导入导出及「恢复预置」。
-3. **观看、精准切线与多通道弹幕**  
-   - **Windows 端**：点击片卡进入详情页或直接播放；右侧线路栏显示各源集数，缺当前集的源排在末尾置灰；播放器内清晰度弹窗自动过滤缺当前集的线路。
-   - **Android 端**：点击任意片卡直接进入腾讯视频风竖屏一体化详情播放页，首屏即可看视频、切线路、选分集与切 `吐槽` 标签；点击视频右下角 `全屏` 无缝旋转横屏播放。
-4. **WebDAV 跨设备同步**  
-   在「设置 -> 同步设置」填入 WebDAV 地址、账号与应用密码，测试通过后即可一键或自动同步 Windows 与 Android 两端的观影进度、追剧片单与屏蔽词。
-5. **自动更新与 GitHub 加速**  
-   进入「设置 -> 关于与更新」可手动检测或开关静默检查更新；如国内访问 GitHub 较慢，可配置 **GitHub 加速镜像前缀**，Windows 与 Android 端下载更新包均会自动走加速前缀。
+1. **双栖聚合搜索与精准源数统计**  
+   在「搜索」页顶部一键切换 `影视搜索` 与 `漫画搜索`，实时流式聚合所有已启用源并展示完整启用源数（影视采集源 + 网页规则合计、漫画图源数）；最近搜索记录支持一键回搜与无痕管理。
+2. **纯净漫画浏览、极速翻页与精确续看**  
+   - 在「漫画」页通过 `推荐 / 国漫 / 日漫 / 韩漫`（移动端支持左右跟手滑屏）直接浏览多源聚合内容，或按题材、连载状态、热度筛选。
+   - 进入详情页可加入书架、一键跨源换源；阅读时后台 4 级预加载自动预拉后续页面与下一章节，退出时自动精确保存至当前页码，下次无缝接续。
+3. **影视观影、手动锁线与多通道弹幕**  
+   - **Windows 端**：右侧面板直达 `选集 / 线路 / 弹幕控制`，手动选定线路后严格锁定绝不擅自切源；支持一键调用外部播放器。
+   - **Android 端**：首页左右滑动快速切频道；点击影片直入竖屏一体化详情播放页，右下角一键切换横屏全屏弹幕影院或投屏至 CineBox TV / DLNA 设备。
+4. **个人空间与资源管理**  
+   - 在「我的」页面分栏查看独立的 `影视历史`、`漫画历史`、`影视片单` 与 `漫画书架`。
+   - 前往「设置 -> 资源管理」统一管理影视采集源、网页规则与 12 个漫画图源开关（支持一键测活、自定义防失联域名与交互式过盾）。
+5. **WebDAV 跨设备同步与自动更新**  
+   在「设置 -> 同步设置」配置 WebDAV 账号实现多端同步；在「设置 -> 关于与更新」检测更新或填写 **GitHub 加速镜像前缀** 提升国内更新下载速度。
 
 ---
 
@@ -263,32 +305,39 @@ CineBox 的 **Windows 安装版**（`electron-updater`）、**Android 移动端 
 | 文件名 | 用途 | 是否必传 |
 | :--- | :--- | :--- |
 | `latest.yml` | Windows 安装版检测新版本与校验文件哈希的核心清单 | 必传（PC 自动更新必需） |
-| `CineBox-Setup-1.4.0.exe` | Windows NSIS 安装包（支持应用内静默更新） | 必传 |
-| `CineBox-Setup-1.4.0.exe.blockmap` | Windows 安装版差分增量更新索引 | 必传 |
-| `CineBox-Portable-1.4.0.exe` | Windows 单文件免安装便携版 | 推荐上传 |
-| `CineBox-Android-1.4.0.apk` | Android 手机/平板端正式签名 APK | 必传（移动端自动更新必需） |
-| `CineBox-TV-1.4.0.apk` | Android TV 电视接收端正式签名 APK | 必传（TV 端自动更新必需） |
+| `CineBox-Setup-2.0.0.exe` | Windows NSIS 安装包（支持应用内静默更新） | 必传 |
+| `CineBox-Setup-2.0.0.exe.blockmap` | Windows 安装版差分增量更新索引 | 必传 |
+| `CineBox-Portable-2.0.0.exe` | Windows 单文件免安装便携版 | 推荐上传 |
+| `CineBox-Android-2.0.0.apk` | Android 手机/平板端正式签名 APK | 必传（移动端自动更新必需） |
+| `CineBox-TV-2.0.0.apk` | Android TV 电视接收端正式签名 APK | 必传（TV 端自动更新必需） |
 
 ---
 
 ## 数据存储布局 Data Layout
 
-- **Windows 端**：独立保存在 `%APPDATA%\CineBox\cinebox-data\`（`sources.json`、`web-rules.json`、`history.json`、`search-history.json`、`favorites.json`、`skip-configs.json`、`settings.json`、`local-danmaku.json`、`local-reviews.json`），升级重装不丢数据。
-- **Android 端**：保存在应用私有 `Preferences` 存储中；使用同一把 Release 签名证书打包的后续版本可直接覆盖安装并完整保留全部本地记录，也可开启 WebDAV 与电脑双向同步。
+- **Windows 端**：独立保存在 `%APPDATA%\CineBox\cinebox-data\`（包含影视采集源 `sources.json`、网页规则 `web-rules.json`、观影历史 `history.json`、追剧片单 `favorites.json`、搜索历史 `search-history.json`、漫画图源与书架/阅读进度文件及 `settings.json`、`local-danmaku.json`、`local-reviews.json` 等），升级重装不丢数据；漫画磁盘缓存自动受限于 300MB LRU 上限。
+- **Android 端**：保存在应用私有存储中；使用同一把 Release 签名证书打包的后续版本可直接覆盖安装并完整保留全部本地记录，也可开启 WebDAV 与电脑双向同步。
 
 ---
 
 ## 常见问题 FAQ
 
 <details>
-<summary><b>1. Android 手机端与 TV 端 APK 如何实现自动更新？会串装吗？</b></summary>
+<summary><b>1. 漫画为什么部分图源默认关闭？如果某个图源域名失效怎么办？</b></summary>
+
+内置 12 个纯净图源已自动区分「8 个国内直连主力源（默认开启）」与「4 个需代理扩展源（默认关闭）」，避免无代理环境下拉慢聚合速度。如某个直连源官方更换域名，可前往 **设置 -> 资源管理 -> 漫画图源** 点击对应图源的「改域名」填入最新域名，遇到站点人机校验可点击「过盾」完成验证。
+
+</details>
+
+<details>
+<summary><b>2. Android 手机端与 TV 端 APK 如何实现自动更新？会串装吗？</b></summary>
 
 不需要额外清单文件，也不会串装。两端均直接读取 GitHub Releases Latest API：手机端只匹配含 `CineBox-Android` 的 `.apk`（严格排除 `-TV`），TV 端只匹配含 `CineBox-TV` 的 `.apk`；支持配置的 GitHub 加速前缀，下载完成后拉起系统安装器一键覆盖升级且完整保留本地数据。
 
 </details>
 
 <details>
-<summary><b>2. Windows 安装版（Setup）和便携版（Portable）自动更新有什么区别？</b></summary>
+<summary><b>3. Windows 安装版（Setup）和便携版（Portable）自动更新有什么区别？</b></summary>
 
 - **安装版（`CineBox-Setup-x.y.z.exe`）**：检测到新版本后，可直接在应用内点击下载、查看进度条并一键重启静默替换安装。
 - **便携版（`CineBox-Portable-x.y.z.exe`）**：同样会自动检测新版本并弹窗展示更新说明，点击后会打开 Releases 最新页面供手动下载替换。
@@ -296,16 +345,16 @@ CineBox 的 **Windows 安装版**（`electron-updater`）、**Android 移动端 
 </details>
 
 <details>
-<summary><b>3. 为什么自动检测更新提示超时或下载很慢？</b></summary>
+<summary><b>4. 为什么自动检测更新提示超时或下载很慢？</b></summary>
 
 受国内访问 GitHub 网络波动影响，可在 **设置 -> 关于与更新 -> GitHub 加速镜像前缀** 中填写可用镜像前缀，保存后重新检查更新即可提速（Windows 与 Android 均生效）。
 
 </details>
 
 <details>
-<summary><b>4. 为什么部分海外影视站点测活不可用？</b></summary>
+<summary><b>5. 为什么部分海外影视站点测活不可用？</b></summary>
 
-国内直连站点与国内弹幕通道默认永不走代理；仅标记为「需代理站点」的海外源会走代理。如需使用，请在「片源」页开启「显示并加载需代理站点」并确保本机代理可用。
+国内直连站点与国内弹幕通道默认永不走代理；仅标记为「需代理站点」的海外源会走代理。如需使用，请在「设置 -> 资源管理 -> 影视片源」开启「显示并加载需代理站点」并确保本机代理可用。
 
 </details>
 
@@ -314,4 +363,4 @@ CineBox 的 **Windows 安装版**（`electron-updater`）、**Android 移动端 
 ## 声明 Announcement
 
 - **开源免费声明**：本工具完全开源免费，源代码托管于 [GitHub](https://github.com/q43353646/CineBox)，切勿轻信任何付费倒卖渠道。
-- **合规与免责声明**：CineBox 仅作为本地影音播放器与规则解析工具使用，**不存储、不托管、不上传任何影视视频资源或弹幕内容**。所有视频流与弹幕均由用户本地配置的公开接口或规则实时获取，请遵守当地法律法规，仅限个人学习与技术交流使用。
+- **合规与免责声明**：CineBox 仅作为本地影音播放器、漫画阅读器与规则解析工具使用，**不存储、不托管、不上传任何影视视频、漫画图片或弹幕内容**。所有内容均由用户本地配置的公开接口或规则实时获取，请遵守当地法律法规，仅限个人学习与技术交流使用。

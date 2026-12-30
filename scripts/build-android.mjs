@@ -7,7 +7,7 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url))
 const root = path.resolve(__dirname, '..')
 const androidDir = path.join(root, 'android')
 const pkg = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'))
-const version = pkg.version || '1.3.0'
+const version = pkg.version || '2.0.0'
 
 function findJavaHome() {
   const isJdk21 = (p) => /(?:^|[\\/])(?:jdk|temurin|zulu|corretto|openjdk)[-_.]?21\b/i.test(p)
