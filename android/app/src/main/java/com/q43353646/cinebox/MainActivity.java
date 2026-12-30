@@ -9,6 +9,7 @@ import com.q43353646.cinebox.plugins.CinePlayerPlugin;
 import com.q43353646.cinebox.plugins.CineProxyPlugin;
 import com.q43353646.cinebox.plugins.CineSnifferPlugin;
 import com.q43353646.cinebox.plugins.CineUpdaterPlugin;
+import com.q43353646.cinebox.plugins.CineWebBypassPlugin;
 
 public class MainActivity extends BridgeActivity {
     @Override
@@ -18,6 +19,7 @@ public class MainActivity extends BridgeActivity {
         registerPlugin(CineSnifferPlugin.class);
         registerPlugin(CineUpdaterPlugin.class);
         registerPlugin(CinePlayerPlugin.class);
+        registerPlugin(CineWebBypassPlugin.class);
         super.onCreate(savedInstanceState);
 
         if (getBridge() != null && getBridge().getWebView() != null) {

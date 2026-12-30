@@ -159,6 +159,31 @@ object LocalStreamProxyServer {
     private val dlnaTokenSeq = AtomicLong(1L)
     private val dlnaPathRegex = Regex("""^/dlna/([a-zA-Z0-9_-]+)/([a-zA-Z0-9_.-]+)$""")
 
+    // 漫画图片代理 20MB 内存 LRU 缓存
+    private const val COMIC_IMG_CACHE_MAX_BYTES = 20L * 1024L * 1024L
+    private val comicImgCache = object : LinkedHashMap<String, CachedTsSegment>(32, 0.75f, true) {}
+    private val comicImgCacheLock = Any()
+    private var comicImgCacheBytes = 0L
+
+    private fun getCachedComicImage(key: String): CachedTsSegment? = synchronized(comicImgCacheLock) {
+        comicImgCache[key]
+    }
+
+    private fun putCachedComicImage(key: String, seg: CachedTsSegment) {
+        if (seg.data.size > 6 * 1024 * 1024) return
+        synchronized(comicImgCacheLock) {
+            comicImgCache.remove(key)?.let { comicImgCacheBytes -= it.data.size }
+            comicImgCache[key] = seg
+            comicImgCacheBytes += seg.data.size
+            val it = comicImgCache.entries.iterator()
+            while (comicImgCacheBytes > COMIC_IMG_CACHE_MAX_BYTES && it.hasNext()) {
+                val eldest = it.next()
+                comicImgCacheBytes -= eldest.value.data.size
+                it.remove()
+            }
+        }
+    }
+
     private val executor = Executors.newCachedThreadPool()
     private val prefetchPool = Executors.newFixedThreadPool(DEFAULT_MAX_CONCURRENCY)
     private val probePool = Executors.newFixedThreadPool(2)
@@ -1197,6 +1222,17 @@ object LocalStreamProxyServer {
                             handleM3u8(output, targetUrl, adFilter, referer, publicBaseUrl, wantKeepAlive)
                         "/proxy/image" ->
                             handleBinary(output, targetUrl, referer.ifBlank { "https://movie.douban.com/" }, reqHeaders["range"], wantKeepAlive, measureSpeed = false)
+                        "/proxy/comic-image" ->
+                            handleComicImage(
+                                output = output,
+                                targetUrl = targetUrl,
+                                referer = query["referer"] ?: "",
+                                origin = query["origin"] ?: "",
+                                ua = query["ua"] ?: "",
+                                useProxy = query["useProxy"] == "1",
+                                manualProxyUrl = query["proxy"] ?: "",
+                                keepAlive = wantKeepAlive
+                            )
                         "/proxy/media" ->
                             handleMediaRange(output, targetUrl, referer, reqHeaders["range"], wantKeepAlive, allowChunkCache = true)
                         "/proxy/ts" -> {
@@ -1225,6 +1261,102 @@ object LocalStreamProxyServer {
                 if (!canKeepAlive || !wantKeepAlive) break
             }
         }
+    }
+
+    private fun handleComicImage(
+        output: OutputStream,
+        targetUrl: String,
+        referer: String,
+        origin: String,
+        ua: String,
+        useProxy: Boolean,
+        manualProxyUrl: String,
+        keepAlive: Boolean
+    ): Boolean {
+        val cacheKey = "${if (useProxy) "P" else "D"}::$referer::$targetUrl"
+        getCachedComicImage(cacheKey)?.let { hit ->
+            val connHeader = if (keepAlive) "keep-alive" else "close"
+            val sb = StringBuilder()
+            sb.append("HTTP/1.1 200 OK\r\n")
+            sb.append("Content-Type: ${hit.contentType}\r\n")
+            sb.append("Access-Control-Allow-Origin: *\r\n")
+            sb.append("Cache-Control: public, max-age=86400\r\n")
+            sb.append("X-CineBox-Comic-Cache: HIT\r\n")
+            sb.append("Content-Length: ${hit.data.size}\r\n")
+            sb.append("Connection: $connHeader\r\n\r\n")
+            output.write(sb.toString().toByteArray(Charsets.UTF_8))
+            output.write(hit.data)
+            output.flush()
+            return keepAlive
+        }
+
+        val httpClient = SharedOkHttp.buildClient(
+            timeoutMs = 18000L,
+            manualProxyUrl = manualProxyUrl.takeIf { it.isNotBlank() },
+            useComicCookies = true,
+            bypassDoh = useProxy
+        )
+
+        fun buildReq(includeReferer: Boolean): Request {
+            val rb = Request.Builder()
+                .url(targetUrl)
+                .header("User-Agent", ua.ifBlank { SharedComicCookieStore.userAgent })
+                .header("Accept", "image/avif,image/webp,image/apng,image/*,*/*;q=0.8")
+            if (includeReferer && referer.isNotBlank() && referer != "none") {
+                rb.header("Referer", referer)
+            }
+            if (includeReferer && origin.isNotBlank()) {
+                rb.header("Origin", origin)
+            }
+            val cookieHeader = SharedComicCookieStore.getCookieHeader(targetUrl)
+            if (cookieHeader.isNotBlank()) {
+                rb.header("Cookie", cookieHeader)
+            }
+            return rb.build()
+        }
+
+        var lastCode = 502
+        var finalBytes: ByteArray? = null
+        var finalCt = "image/jpeg"
+        for (attempt in 0 until 2) {
+            try {
+                httpClient.newCall(buildReq(includeReferer = attempt == 0)).execute().use { resp ->
+                    lastCode = resp.code
+                    if (resp.isSuccessful) {
+                        val data = resp.body?.bytes()
+                        if (data != null && data.isNotEmpty()) {
+                            finalBytes = data
+                            finalCt = resp.header("Content-Type") ?: "image/jpeg"
+                            return@use
+                        }
+                    }
+                }
+                if (finalBytes != null) break
+            } catch (_: Exception) {
+                if (attempt == 1) break
+            }
+        }
+
+        val bytes = finalBytes
+        if (bytes == null) {
+            writeText(output, lastCode.coerceIn(400, 599), "Image Fetch Failed", "HTTP $lastCode", keepAlive = false)
+            return false
+        }
+
+        putCachedComicImage(cacheKey, CachedTsSegment(bytes, finalCt, 200))
+        val connHeader = if (keepAlive) "keep-alive" else "close"
+        val sb = StringBuilder()
+        sb.append("HTTP/1.1 200 OK\r\n")
+        sb.append("Content-Type: $finalCt\r\n")
+        sb.append("Access-Control-Allow-Origin: *\r\n")
+        sb.append("Cache-Control: public, max-age=86400\r\n")
+        sb.append("X-CineBox-Comic-Cache: MISS\r\n")
+        sb.append("Content-Length: ${bytes.size}\r\n")
+        sb.append("Connection: $connHeader\r\n\r\n")
+        output.write(sb.toString().toByteArray(Charsets.UTF_8))
+        output.write(bytes)
+        output.flush()
+        return keepAlive
     }
 
     private fun handleM3u8(

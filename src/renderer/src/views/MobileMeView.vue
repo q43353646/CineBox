@@ -2,9 +2,11 @@
 import { computed, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import {
+  BookOpen,
   ChevronRight,
   Cloud,
   Download,
+  Layers,
   Moon,
   RefreshCw,
   Server,
@@ -13,9 +15,11 @@ import {
 } from 'lucide-vue-next'
 import logoImg from '../assets/logo.png'
 import { useAppStore } from '../stores/appStore'
+import { useComicStore } from '../stores/comicStore'
 
 const router = useRouter()
 const appStore = useAppStore()
+const comicStore = useComicStore()
 const checkingUpdate = ref(false)
 const syncing = ref(false)
 
@@ -25,6 +29,7 @@ const webdavEnabled = computed(
 
 const enabledSourceCount = computed(() => appStore.sources.filter((s) => s.enabled).length)
 const enabledWebRuleCount = computed(() => appStore.webRules.filter((r) => r.enabled).length)
+const enabledComicSourceCount = computed(() => comicStore.enabledSources.length)
 
 async function quickSync() {
   if (!webdavEnabled.value) {
@@ -35,8 +40,8 @@ async function quickSync() {
   try {
     const res = await window.cinebox.syncWebDav('all')
     if (res.ok) {
-      await appStore.reloadAfterSync()
-      appStore.showToast('WebDAV 双向同步完成', 'success')
+      await Promise.all([appStore.reloadAfterSync(), comicStore.reloadAfterSync()])
+      appStore.showToast('云盘双向同步完成（影视 + 漫画）', 'success')
     } else {
       appStore.showToast(res.message || '同步失败', 'error')
     }
@@ -72,7 +77,7 @@ async function checkUpdate() {
             </span>
           </div>
           <p class="text-xs text-ink-muted mt-0.5">
-            已观看 {{ appStore.history.length }} 部 · 追剧收藏 {{ appStore.favorites.length }} 部
+            追剧 {{ appStore.favorites.length }} · 漫画书架 {{ comicStore.bookshelf.length }} · 历史 {{ appStore.history.length + comicStore.history.length }}
           </p>
         </div>
       </div>
@@ -122,6 +127,40 @@ async function checkUpdate() {
 
     <!-- 快捷管理入口 -->
     <div class="rounded-3xl bg-surface-panel border border-surface-border/80 divide-y divide-surface-border/70 overflow-hidden">
+      <button
+        type="button"
+        class="w-full px-4 py-3.5 flex items-center justify-between gap-3 text-left active:bg-surface-hover/50 transition"
+        @click="router.push('/comic/sources')"
+      >
+        <div class="flex items-center gap-3">
+          <Layers class="w-5 h-5 text-brand" />
+          <div>
+            <p class="text-sm font-medium text-ink">漫画图源管理</p>
+            <p class="text-[11px] text-ink-muted mt-0.5">
+              {{ enabledComicSourceCount }} / {{ comicStore.sources.length }} 个漫画源已启用 · 支持测活、过盾与改域名
+            </p>
+          </div>
+        </div>
+        <ChevronRight class="w-4 h-4 text-ink-faint" />
+      </button>
+
+      <button
+        type="button"
+        class="w-full px-4 py-3.5 flex items-center justify-between gap-3 text-left active:bg-surface-hover/50 transition"
+        @click="router.push('/comic/library')"
+      >
+        <div class="flex items-center gap-3">
+          <BookOpen class="w-5 h-5 text-brand" />
+          <div>
+            <p class="text-sm font-medium text-ink">漫画书架与阅读记录</p>
+            <p class="text-[11px] text-ink-muted mt-0.5">
+              收藏 {{ comicStore.bookshelf.length }} 部 · 已读 {{ comicStore.history.length }} 部
+            </p>
+          </div>
+        </div>
+        <ChevronRight class="w-4 h-4 text-ink-faint" />
+      </button>
+
       <button
         type="button"
         class="w-full px-4 py-3.5 flex items-center justify-between gap-3 text-left active:bg-surface-hover/50 transition"

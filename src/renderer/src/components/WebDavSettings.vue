@@ -19,8 +19,10 @@ import {
 } from 'lucide-vue-next'
 import type { WebDavConfig } from '@shared/types'
 import { useAppStore } from '../stores/appStore'
+import { useComicStore } from '../stores/comicStore'
 
 const appStore = useAppStore()
+const comicStore = useComicStore()
 
 // 三态导航：overview（同步设置卡片）-> detail（多设备同步控制）-> server（连接 WebDAV 表单）
 const viewMode = ref<'overview' | 'detail' | 'server'>('overview')
@@ -160,7 +162,7 @@ async function triggerSync(scope: 'watch' | 'rules' | 'all') {
   try {
     const res = await window.cinebox.syncWebDav(scope)
     if (res.ok) {
-      await appStore.reloadAfterSync()
+      await Promise.all([appStore.reloadAfterSync(), comicStore.reloadAfterSync()])
       const c = res.counts
       const detail =
         scope === 'watch' && c

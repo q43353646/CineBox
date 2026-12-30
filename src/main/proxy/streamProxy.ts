@@ -12,6 +12,7 @@ import {
   type PrefetchFetchError
 } from './hlsPrefetchCache'
 import { parseHlsMasterResolution, parseVideoHeightFromBytes } from '../../shared/videoResolution'
+import type { ComicHostBridge } from '../services/comicHostBridge'
 
 export { filterM3u8Playlist, type AdFilterStats }
 
@@ -50,6 +51,20 @@ interface MediaChunkEntry {
   status: number
 }
 
+interface ComicImageCacheEntry {
+  data: Buffer
+  contentType: string
+}
+
+const COMIC_IMG_CACHE_MAX_BYTES = 24 * 1024 * 1024
+const comicDirectHttpAgent = new http.Agent({ keepAlive: true, maxSockets: 24, timeout: 20000 })
+const comicDirectHttpsAgent = new https.Agent({
+  rejectUnauthorized: false,
+  keepAlive: true,
+  maxSockets: 24,
+  timeout: 20000
+})
+
 const MP4_CHUNK_BYTES = 1024 * 1024 // 1MB 分块预读
 const MP4_CACHE_MAX_BYTES = 24 * 1024 * 1024
 
@@ -83,6 +98,41 @@ export class LocalStreamProxy {
   private mediaChunkCache = new Map<string, MediaChunkEntry>()
   private mediaChunkBytes = 0
   private mediaInflight = new Map<string, Promise<MediaChunkEntry | null>>()
+
+  // 漫画图片代理共享桥接与 24MB 内存 LRU 缓存
+  private comicBridge: ComicHostBridge | null = null
+  private comicImgCache = new Map<string, ComicImageCacheEntry>()
+  private comicImgCacheBytes = 0
+
+  attachComicBridge(bridge: ComicHostBridge): void {
+    this.comicBridge = bridge
+  }
+
+  private getComicImageFromCache(key: string): ComicImageCacheEntry | undefined {
+    const hit = this.comicImgCache.get(key)
+    if (!hit) return undefined
+    this.comicImgCache.delete(key)
+    this.comicImgCache.set(key, hit)
+    return hit
+  }
+
+  private putComicImageToCache(key: string, entry: ComicImageCacheEntry): void {
+    if (entry.data.length > 6 * 1024 * 1024) return
+    const old = this.comicImgCache.get(key)
+    if (old) {
+      this.comicImgCacheBytes -= old.data.length
+      this.comicImgCache.delete(key)
+    }
+    this.comicImgCache.set(key, entry)
+    this.comicImgCacheBytes += entry.data.length
+    while (this.comicImgCacheBytes > COMIC_IMG_CACHE_MAX_BYTES && this.comicImgCache.size > 0) {
+      const oldestKey = this.comicImgCache.keys().next().value
+      if (!oldestKey) break
+      const oldest = this.comicImgCache.get(oldestKey)
+      this.comicImgCache.delete(oldestKey)
+      if (oldest) this.comicImgCacheBytes -= oldest.data.length
+    }
+  }
 
   configureDiskCache(dir: string, maxDiskBytes = 180 * 1024 * 1024): void {
     this.prefetchManager.configureDiskCache(dir, maxDiskBytes)
@@ -875,8 +925,91 @@ export class LocalStreamProxy {
 
     if (pathname === '/proxy/clear') {
       this.clearPrefetchCache()
+      this.comicImgCache.clear()
+      this.comicImgCacheBytes = 0
       res.writeHead(200, { 'Content-Type': 'application/json' })
       res.end(JSON.stringify({ ok: true }))
+      return
+    }
+
+    if (pathname === '/proxy/comic-image') {
+      const imgUrl = reqUrl.searchParams.get('url') || ''
+      if (!imgUrl) {
+        res.writeHead(400, { 'Content-Type': 'text/plain' })
+        res.end('Missing url parameter')
+        return
+      }
+      const refParam = reqUrl.searchParams.get('referer')
+      const originParam = reqUrl.searchParams.get('origin') || ''
+      const uaParam = reqUrl.searchParams.get('ua') || ''
+      const useProxy = reqUrl.searchParams.get('useProxy') === '1'
+      const cacheKey = `${useProxy ? 'P' : 'D'}::${refParam || ''}::${imgUrl}`
+      const cached = this.getComicImageFromCache(cacheKey)
+      if (cached) {
+        res.writeHead(200, {
+          'Access-Control-Allow-Origin': '*',
+          'Content-Type': cached.contentType,
+          'Content-Length': String(cached.data.length),
+          'Cache-Control': 'public, max-age=86400',
+          'X-CineBox-Comic-Cache': 'HIT'
+        })
+        res.end(cached.data)
+        return
+      }
+
+      const imgHeaders: Record<string, string> = {
+        'User-Agent': uaParam || this.comicBridge?.cookieJar.getUserAgent() || DEFAULT_UA,
+        Accept: 'image/avif,image/webp,image/apng,image/*,*/*;q=0.8'
+      }
+      if (refParam && refParam !== 'none') imgHeaders['Referer'] = refParam
+      if (originParam) imgHeaders['Origin'] = originParam
+      const ck = this.comicBridge?.cookieJar.getCookieHeaderForUrl(imgUrl)
+      if (ck) imgHeaders['Cookie'] = ck
+
+      let proxyAgent: http.Agent | undefined
+      if (useProxy && this.comicBridge) {
+        const proxyUrl = await this.comicBridge.resolveProxyUrlForComic(true)
+        if (proxyUrl) {
+          const { HttpsProxyAgent } = await import('https-proxy-agent')
+          proxyAgent = new HttpsProxyAgent(proxyUrl, { rejectUnauthorized: false })
+        }
+      }
+
+      const fetchOnce = async (hdrs: Record<string, string>) =>
+        axios.get<ArrayBuffer>(imgUrl, {
+          headers: hdrs,
+          httpAgent: proxyAgent || comicDirectHttpAgent,
+          httpsAgent: proxyAgent || comicDirectHttpsAgent,
+          proxy: false,
+          responseType: 'arraybuffer',
+          timeout: 18000,
+          maxRedirects: 5,
+          validateStatus: (s) => s >= 200 && s < 400
+        })
+
+      let upstream
+      try {
+        upstream = await fetchOnce(imgHeaders)
+      } catch {
+        const retryHeaders = { ...imgHeaders }
+        delete retryHeaders['Referer']
+        delete retryHeaders['Origin']
+        upstream = await fetchOnce(retryHeaders)
+      }
+
+      const buf = Buffer.from(upstream.data || [])
+      const ct = String(upstream.headers['content-type'] || 'image/jpeg')
+      if (buf.length > 0) {
+        this.putComicImageToCache(cacheKey, { data: buf, contentType: ct })
+      }
+      res.writeHead(upstream.status, {
+        'Access-Control-Allow-Origin': '*',
+        'Content-Type': ct,
+        'Content-Length': String(buf.length),
+        'Cache-Control': 'public, max-age=86400',
+        'X-CineBox-Comic-Cache': 'MISS'
+      })
+      res.end(buf)
       return
     }
 

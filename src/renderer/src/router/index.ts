@@ -12,7 +12,14 @@ export const router = createRouter({
     { path: '/library', name: 'library', component: () => import('../views/LibraryView.vue') },
     { path: '/sources', name: 'sources', component: () => import('../views/SourcesView.vue') },
     { path: '/settings', name: 'settings', component: () => import('../views/SettingsView.vue') },
-    { path: '/me', name: 'me', component: () => import('../views/MobileMeView.vue') }
+    { path: '/me', name: 'me', component: () => import('../views/MobileMeView.vue') },
+    // 漫画模块路由
+    { path: '/comic', name: 'comicDiscover', component: () => import('../views/ComicDiscoverView.vue') },
+    { path: '/comic/search', name: 'comicSearch', component: () => import('../views/ComicSearchView.vue') },
+    { path: '/comic/detail', name: 'comicDetail', component: () => import('../views/ComicDetailView.vue') },
+    { path: '/comic/library', name: 'comicLibrary', component: () => import('../views/ComicLibraryView.vue') },
+    { path: '/comic/sources', name: 'comicSources', component: () => import('../views/ComicSourcesView.vue') },
+    { path: '/comic/reader', name: 'comicReader', component: () => import('../views/ComicReaderView.vue') }
   ]
 })
 

@@ -7,6 +7,11 @@ import { app, BrowserWindow, dialog, ipcMain, shell } from 'electron'
 import type {
   AppSettings,
   CatalogQuery,
+  ComicBookshelfItem,
+  ComicHistoryItem,
+  ComicHttpRequestPayload,
+  ComicReaderPrefs,
+  ComicSourceUserPref,
   DanmakuCandidate,
   DanmakuItem,
   FavoriteItem,
@@ -41,6 +46,7 @@ import type { StreamSniffer } from '../services/streamSniffer'
 import { parseImportedWebRules, type WebRuleEngine } from '../services/webRuleEngine'
 import type { LocalStore } from '../store/localStore'
 import type { AppUpdaterManager } from '../updater/autoUpdater'
+import type { ComicHostBridge } from '../services/comicHostBridge'
 
 export interface IpcContext {
   getWindow: () => BrowserWindow | null
@@ -54,6 +60,7 @@ export interface IpcContext {
   detailService: DetailService
   danmakuManager: DanmakuManager
   updater: AppUpdaterManager
+  comicBridge: ComicHostBridge
 }
 
 export function registerIpcHandlers(ctx: IpcContext): void {
@@ -68,7 +75,8 @@ export function registerIpcHandlers(ctx: IpcContext): void {
     catalogService,
     detailService,
     danmakuManager,
-    updater
+    updater,
+    comicBridge
   } = ctx
 
   // 30 分钟本地线路缓存（按规范化片名索引）
@@ -967,7 +975,11 @@ export function registerIpcHandlers(ctx: IpcContext): void {
         favorites: store.getFavorites(),
         danmakuBlockWords: settings.danmakuBlockWords || [],
         sources: store.getSources(),
-        webRules: store.getWebRules()
+        webRules: store.getWebRules(),
+        comicBookshelf: store.getComicBookshelf(),
+        comicHistory: store.getComicHistory(),
+        comicSourcePrefs: store.getComicSourcePrefs(),
+        comicReaderPrefs: store.getComicReaderPrefs()
       },
       scope,
       transport
@@ -975,11 +987,21 @@ export function registerIpcHandlers(ctx: IpcContext): void {
     if (result.ok) {
       const wantWatch = scope === 'all' || scope === 'watch'
       const wantRules = scope === 'all' || scope === 'rules'
-      if (wantWatch && settings.webdav.syncHistory) store.replaceHistory(merged.history)
-      if (wantWatch && settings.webdav.syncFavorites) store.replaceFavorites(merged.favorites)
+      if (wantWatch && settings.webdav.syncHistory) {
+        store.replaceHistory(merged.history)
+        if (Array.isArray(merged.comicHistory)) store.replaceComicHistory(merged.comicHistory)
+      }
+      if (wantWatch && settings.webdav.syncFavorites) {
+        store.replaceFavorites(merged.favorites)
+        if (Array.isArray(merged.comicBookshelf)) store.replaceComicBookshelf(merged.comicBookshelf)
+      }
       if (wantRules && settings.webdav.syncSources) {
         store.saveSources(merged.sources)
         store.saveWebRules(merged.webRules)
+        if (Array.isArray(merged.comicSourcePrefs)) store.saveComicSourcePrefs(merged.comicSourcePrefs)
+      }
+      if (merged.comicReaderPrefs) {
+        store.updateComicReaderPrefs(merged.comicReaderPrefs)
       }
       store.updateSettings({
         ...(wantRules && settings.webdav.syncDanmakuBlockWords
@@ -993,6 +1015,48 @@ export function registerIpcHandlers(ctx: IpcContext): void {
     }
     return result
   })
+
+  // ---- Comic Module IPC (HTTP + Shared CookieJar + Bypass + Persistence) ----
+  ipcMain.handle('comic:httpRequest', (_e, payload: ComicHttpRequestPayload) =>
+    comicBridge.request(payload)
+  )
+  ipcMain.handle('comic:getCookies', (_e, url: string) =>
+    comicBridge.cookieJar.getCookiesForUrl(url)
+  )
+  ipcMain.handle(
+    'comic:setCookies',
+    (_e, payload: { url: string; cookies: Array<{ name: string; value: string; domain?: string }> }) => {
+      comicBridge.cookieJar.setCookies(payload.url, payload.cookies)
+      return true
+    }
+  )
+  ipcMain.handle('comic:deleteCookies', (_e, url: string) => {
+    comicBridge.cookieJar.deleteCookies(url)
+    return true
+  })
+  ipcMain.handle('comic:openBypass', (_e, url: string) =>
+    comicBridge.openBypassWindow(url, getWindow())
+  )
+  ipcMain.handle('comic:getBookshelf', () => store.getComicBookshelf())
+  ipcMain.handle(
+    'comic:toggleBookshelf',
+    (_e, item: Omit<ComicBookshelfItem, 'addedAt' | 'updatedAt'>) =>
+      store.toggleComicBookshelf(item)
+  )
+  ipcMain.handle('comic:getHistory', () => store.getComicHistory())
+  ipcMain.handle('comic:upsertHistory', (_e, item: ComicHistoryItem) =>
+    store.upsertComicHistory(item)
+  )
+  ipcMain.handle('comic:removeHistory', (_e, key: string) => store.removeComicHistory(key))
+  ipcMain.handle('comic:clearHistory', () => store.clearComicHistory())
+  ipcMain.handle('comic:getSourcePrefs', () => store.getComicSourcePrefs())
+  ipcMain.handle('comic:saveSourcePrefs', (_e, prefs: ComicSourceUserPref[]) =>
+    store.saveComicSourcePrefs(prefs)
+  )
+  ipcMain.handle('comic:getReaderPrefs', () => store.getComicReaderPrefs())
+  ipcMain.handle('comic:updateReaderPrefs', (_e, patch: Partial<ComicReaderPrefs>) =>
+    store.updateComicReaderPrefs(patch)
+  )
 
   // ---- Updater ----
   ipcMain.handle('updater:getState', () => updater.getState())

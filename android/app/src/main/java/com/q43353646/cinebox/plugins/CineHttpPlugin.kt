@@ -65,11 +65,24 @@ object SharedOkHttp {
             .build()
     }
 
-    fun buildClient(timeoutMs: Long, manualProxyUrl: String?): OkHttpClient {
+    fun buildClient(
+        timeoutMs: Long,
+        manualProxyUrl: String?,
+        useComicCookies: Boolean = false,
+        bypassDoh: Boolean = false
+    ): OkHttpClient {
         val builder = client.newBuilder()
             .connectTimeout(timeoutMs.coerceAtLeast(3000L), TimeUnit.MILLISECONDS)
             .readTimeout(timeoutMs.coerceAtLeast(3000L), TimeUnit.MILLISECONDS)
             .writeTimeout(timeoutMs.coerceAtLeast(3000L), TimeUnit.MILLISECONDS)
+
+        if (useComicCookies) {
+            builder.cookieJar(SharedComicCookieStore)
+        }
+        // 需要走系统 VPN/代理的海外源必须跳过阿里/腾讯 DoH，防止污染或破坏 Fake-IP
+        if (bypassDoh || !manualProxyUrl.isNullOrBlank()) {
+            builder.dns(Dns.SYSTEM)
+        }
 
         if (!manualProxyUrl.isNullOrBlank()) {
             try {
@@ -102,15 +115,23 @@ class CineHttpPlugin : Plugin() {
         val responseType = call.getString("responseType") ?: "text"
         val timeoutMs = call.getInt("timeoutMs")?.toLong() ?: 10000L
         val manualProxyUrl = call.getString("manualProxyUrl")
+        val requiresProxy = call.getBoolean("requiresProxy") ?: false
+        val useComicCookies = call.getBoolean("useComicCookies") ?: false
         val headersObj = call.getObject("headers")
         val bodyStr = call.getString("body")
 
         Thread {
             try {
-                val httpClient = SharedOkHttp.buildClient(timeoutMs, manualProxyUrl)
+                val httpClient = SharedOkHttp.buildClient(
+                    timeoutMs = timeoutMs,
+                    manualProxyUrl = manualProxyUrl,
+                    useComicCookies = useComicCookies,
+                    bypassDoh = requiresProxy
+                )
                 val reqBuilder = Request.Builder().url(url)
 
                 var contentType = "text/plain; charset=utf-8"
+                var hasUa = false
                 if (headersObj != null) {
                     val keys = headersObj.keys()
                     while (keys.hasNext()) {
@@ -121,8 +142,14 @@ class CineHttpPlugin : Plugin() {
                             if (k.equals("Content-Type", ignoreCase = true)) {
                                 contentType = v
                             }
+                            if (k.equals("User-Agent", ignoreCase = true)) {
+                                hasUa = true
+                            }
                         }
                     }
+                }
+                if (useComicCookies && !hasUa) {
+                    reqBuilder.header("User-Agent", SharedComicCookieStore.userAgent)
                 }
 
                 val requestBody = when {
@@ -136,6 +163,7 @@ class CineHttpPlugin : Plugin() {
                 httpClient.newCall(reqBuilder.build()).execute().use { resp ->
                     val out = JSObject()
                     out.put("status", resp.code)
+                    out.put("finalUrl", resp.request.url.toString())
 
                     val respHeaders = JSObject()
                     for (name in resp.headers.names()) {
@@ -156,5 +184,39 @@ class CineHttpPlugin : Plugin() {
                 call.reject(e.message ?: "HTTP request failed", e)
             }
         }.start()
+    }
+
+    @PluginMethod
+    fun getComicCookies(call: PluginCall) {
+        val url = call.getString("url").orEmpty()
+        val header = SharedComicCookieStore.getCookieHeader(url)
+        val out = JSObject()
+        out.put("cookies", header)
+        out.put("userAgent", SharedComicCookieStore.userAgent)
+        call.resolve(out)
+    }
+
+    @PluginMethod
+    fun setComicCookies(call: PluginCall) {
+        val url = call.getString("url").orEmpty()
+        val arr = call.getArray("cookies")
+        val pairs = mutableListOf<Pair<String, String>>()
+        if (arr != null) {
+            for (i in 0 until arr.length()) {
+                val obj = arr.optJSONObject(i) ?: continue
+                val name = obj.optString("name", "")
+                val value = obj.optString("value", "")
+                if (name.isNotBlank()) pairs.add(name to value)
+            }
+        }
+        SharedComicCookieStore.setCookies(url, pairs)
+        call.resolve(JSObject().put("ok", true))
+    }
+
+    @PluginMethod
+    fun deleteComicCookies(call: PluginCall) {
+        val url = call.getString("url").orEmpty()
+        SharedComicCookieStore.deleteCookiesForUrl(url)
+        call.resolve(JSObject().put("ok", true))
     }
 }
