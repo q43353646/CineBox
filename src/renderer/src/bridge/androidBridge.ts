@@ -149,6 +149,7 @@ interface CineDownloadPlugin {
   removeTask(options: { taskId: string }): Promise<OfflineStateSnapshot>
   removeGroup(options: { kind: 'video' | 'comic'; groupKey: string }): Promise<OfflineStateSnapshot>
   clearAll(options: { kind?: 'video' | 'comic' }): Promise<OfflineStateSnapshot>
+  switchVideoSources(options: { requests: import('@shared/types').OfflineSwitchVideoSourceRequest[] }): Promise<OfflineStateSnapshot>
   addListener(
     eventName: 'offlineState',
     cb: (snapshot: OfflineStateSnapshot) => void
@@ -1812,6 +1813,18 @@ export function createAndroidCineBoxApi(): Window['cinebox'] {
 
     offlineClearAll: async (kind?: 'video' | 'comic') =>
       Capacitor.isNativePlatform() ? CineDownload.clearAll({ kind }) : api.offlineGetState(),
+
+    offlineSwitchVideoSources: async (
+      requests: import('@shared/types').OfflineSwitchVideoSourceRequest[]
+    ) =>
+      Capacitor.isNativePlatform()
+        ? CineDownload.switchVideoSources({ requests })
+        : api.offlineGetState(),
+
+    offlinePickAndChangeDir: async () => ({
+      ok: false,
+      error: '移动端使用应用私有沙盒目录存储'
+    }),
 
     offlineOpenDir: async () => false,
 

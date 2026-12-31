@@ -490,6 +490,15 @@ object OfflineDownloadEngine {
                     put("referer", req.optString("referer", ""))
                     put("adFilter", req.optBoolean("adFilter", true))
                     if (req.has("episodeNumber")) put("episodeNumber", req.optInt("episodeNumber", epIdx + 1))
+                    val fb = req.optJSONArray("fallbackSources")
+                    if (fb != null && fb.length() > 0) {
+                        val copy = JSONArray()
+                        val limit = minOf(fb.length(), 24)
+                        for (k in 0 until limit) {
+                            fb.optJSONObject(k)?.let { copy.put(it) }
+                        }
+                        put("fallbackSources", copy)
+                    }
                 }
 
                 val task = JSONObject().apply {
@@ -719,6 +728,81 @@ object OfflineDownloadEngine {
                 .map { it.task.optString("id") }
         }
         for (id in ids) removeTask(id)
+        return getSnapshot()
+    }
+
+    /**
+     * 原地切换视频任务线路（保留原 taskId / episodeIndex / groupKey，清理旧残片并立即重新入队下载）
+     * 支持单集或同剧多集一键换源重下
+     */
+    fun switchVideoSources(requests: JSONArray): JSONObject {
+        val lowDisk = isLowDisk()
+        val now = System.currentTimeMillis()
+        val dirsToClean = ArrayList<File>()
+        synchronized(lock) {
+            for (i in 0 until requests.length()) {
+                val req = requests.optJSONObject(i) ?: continue
+                val taskId = req.optString("taskId", "")
+                val epUrl = req.optString("episodeUrl", "")
+                if (taskId.isBlank() || epUrl.isBlank()) continue
+                val rec = records[taskId] ?: continue
+                if (rec.task.optString("kind") != "video") continue
+                if (rec.task.optString("status") == "completed") continue
+
+                activeControls.remove(taskId)?.abort()
+                pausedReasonMap.remove(taskId)
+                if (req.optBoolean("allowCellular", false)) {
+                    cellularAllowedOnceIds.add(taskId)
+                }
+
+                dirsToClean.add(getTaskDir("video", taskId))
+
+                val task = rec.task
+                val newSourceId = req.optString("sourceId", "")
+                val newSourceName = req.optString("sourceName", "")
+                val newSourceType = req.optString("sourceType", "api")
+                val newEpName = req.optString("episodeName", "")
+                task.put("sourceId", newSourceId)
+                task.put("sourceName", newSourceName)
+                task.put("sourceType", newSourceType)
+                if (newEpName.isNotBlank()) {
+                    task.put("subTitle", newEpName)
+                }
+                task.put("status", if (lowDisk) "paused" else "queued")
+                task.put("progress", 0)
+                task.put("doneItems", 0)
+                task.put("totalItems", 0)
+                task.put("downloadedBytes", 0L)
+                task.put("speedBytesPerSec", 0L)
+                task.remove("localRelPath")
+                task.remove("danmakuRelPath")
+                task.remove("coverRelPath")
+                task.remove("isHls")
+                if (lowDisk) {
+                    task.put("error", "设备剩余空间不足 500 MB，请先清理空间")
+                    task.put("pausedReason", "low-disk")
+                } else {
+                    task.remove("error")
+                    task.remove("pausedReason")
+                }
+                task.put("updatedAt", now)
+
+                val meta = task.optJSONObject("meta") ?: JSONObject().also { task.put("meta", it) }
+                if (newEpName.isNotBlank()) meta.put("episodeName", newEpName)
+                meta.put("episodeUrl", epUrl)
+                meta.put("needsSniff", req.optBoolean("needsSniff", false))
+                meta.put("requiresProxy", req.optBoolean("requiresProxy", false))
+                meta.put("referer", req.optString("referer", ""))
+            }
+        }
+        for (d in dirsToClean) {
+            try {
+                d.deleteRecursively()
+            } catch (_: Throwable) {}
+        }
+        persistIndex()
+        pumpQueue()
+        emitSnapshot(immediate = true)
         return getSnapshot()
     }
 
@@ -1123,7 +1207,7 @@ object OfflineDownloadEngine {
             latch.await(17, TimeUnit.SECONDS)
             if (ctrl.cancelled.get()) return
             if (foundUrl.isNullOrBlank()) {
-                throw RuntimeException(sniffErr ?: "网页源嗅探流地址失败，请切直连源或打开该集后缓存")
+                throw RuntimeException(sniffErr ?: "网页源嗅探超时，请直接在缓存页点击「换源重下」切换直连线路")
             }
             streamUrl = foundUrl!!
             referer = foundRef

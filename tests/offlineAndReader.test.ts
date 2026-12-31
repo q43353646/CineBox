@@ -13,6 +13,14 @@ import {
   buildVideoOfflineTaskId,
   pickBestVariantFromMaster
 } from '../src/shared/offlineHls'
+import {
+  buildFallbackSourcesForEpisode,
+  clonePlainData,
+  isSniffTimeoutError,
+  matchEpisodeInLine,
+  resolveIsolatedCacheRootDir
+} from '../src/shared/offlineSourceMatch'
+import type { SourceLine } from '../src/shared/types'
 
 describe('comicReaderGuard - 条漫防塌陷、锚点补偿与末页护栏', () => {
   it('为手机与桌面容器估算合理非零占位高度', () => {
@@ -135,5 +143,86 @@ describe('offlineHls - 离线 HLS 解析、去广告与本地化改写', () => {
   it('生成确定性离线任务 ID', () => {
     expect(buildVideoOfflineTaskId('douban:12345', 4)).toBe('video:douban:12345:4')
     expect(buildComicOfflineTaskId('baozimh', 'comic-1', 'ch-9')).toBe('comic:baozimh:comic-1:ch-9')
+  })
+})
+
+describe('offlineSourceMatch - 专属目录隔离、三级集名智能对齐与 Proxy 脱壳', () => {
+  it('resolveIsolatedCacheRootDir 防止直接写入 D:\\ 或非空文件夹并避免 CineBoxCache 套娃', () => {
+    expect(resolveIsolatedCacheRootDir('D:\\', () => false)).toBe('D:\\CineBoxCache')
+    expect(resolveIsolatedCacheRootDir('D:\\Downloads\\', () => false)).toBe('D:\\Downloads\\CineBoxCache')
+    expect(resolveIsolatedCacheRootDir('D:\\Media\\CineBoxCache', () => false)).toBe('D:\\Media\\CineBoxCache')
+    expect(resolveIsolatedCacheRootDir('E:\\OldCache', () => true)).toBe('E:\\OldCache')
+  })
+
+  it('matchEpisodeInLine 避开先导片错位，精准对齐普通剧集集号与综艺日期期号', () => {
+    // 源 B 开头多了一个先导片，index=0 是先导片，index=1 才是第01集
+    const lineWithPreview = [
+      { name: '先导片：幕后特辑', url: 'https://b/prev.m3u8', index: 0 },
+      { name: '第01集', url: 'https://b/01.m3u8', index: 1 },
+      { name: '第02集', url: 'https://b/02.m3u8', index: 2 }
+    ]
+    const m1 = matchEpisodeInLine('第1集', 0, lineWithPreview)
+    expect(m1?.episodeIndex).toBe(1)
+    expect(m1?.episode.url).toBe('https://b/01.m3u8')
+    expect(m1?.matchQuality).toBe('token')
+
+    // 综艺按日期期号 + 上下集匹配
+    const varietyEps = [
+      { name: '第20261106期上', url: 'https://v/1106a.m3u8', index: 0 },
+      { name: '第20261106期下', url: 'https://v/1106b.m3u8', index: 1 },
+      { name: '第20261113期', url: 'https://v/1113.m3u8', index: 2 }
+    ]
+    const m2 = matchEpisodeInLine('2026-11-06 下集', 5, varietyEps)
+    expect(m2?.episodeIndex).toBe(1)
+    expect(m2?.episode.name).toBe('第20261106期下')
+  })
+
+  it('buildFallbackSourcesForEpisode 自动排除当前源并将直连推荐源排在网页嗅探源之前', () => {
+    const lines: SourceLine[] = [
+      {
+        sourceId: 'web_fail',
+        sourceName: '奈菲特影视',
+        vodId: '1',
+        playFrom: 'web',
+        kind: 'web',
+        needsSniff: true,
+        episodes: [{ name: '第01集', url: 'https://web/1', index: 0, needsSniff: true }]
+      },
+      {
+        sourceId: 'web_alt',
+        sourceName: '雪糕TV',
+        vodId: '2',
+        playFrom: 'web',
+        kind: 'web',
+        needsSniff: true,
+        episodes: [{ name: '第01集', url: 'https://web2/1', index: 0, needsSniff: true }]
+      },
+      {
+        sourceId: 'api_ff',
+        sourceName: '非凡影视',
+        vodId: '3',
+        playFrom: 'ffm3u8',
+        kind: 'maccms',
+        episodes: [
+          { name: '预告片', url: 'https://ff/prev.m3u8', index: 0 },
+          { name: '第01集', url: 'https://ff/01.m3u8', index: 1 }
+        ]
+      }
+    ]
+    const fallbacks = buildFallbackSourcesForEpisode(lines, '第01集', 0, 'web_fail')
+    expect(fallbacks.map((f) => f.sourceId)).toEqual(['api_ff', 'web_alt'])
+    expect(fallbacks[0].episodeName).toBe('第01集')
+    expect(fallbacks[0].episodeUrl).toBe('https://ff/01.m3u8')
+    expect(fallbacks[0].sourceType).toBe('api')
+  })
+
+  it('isSniffTimeoutError 与 clonePlainData 正常工作', () => {
+    expect(isSniffTimeoutError('网页源嗅探超时，请切换直连线路')).toBe(true)
+    expect(isSniffTimeoutError('HTTP 404 Not Found')).toBe(false)
+
+    const proxied = new Proxy({ a: 1, nested: { list: ['x'] } }, {})
+    const cloned = clonePlainData(proxied)
+    expect(cloned).toEqual({ a: 1, nested: { list: ['x'] } })
+    expect(cloned).not.toBe(proxied)
   })
 })

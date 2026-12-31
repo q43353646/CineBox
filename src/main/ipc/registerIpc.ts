@@ -18,6 +18,7 @@ import type {
   MediaSummary,
   OfflineComicDownloadRequest,
   OfflinePauseReason,
+  OfflineSwitchVideoSourceRequest,
   OfflineVideoDownloadRequest,
   SkipConfig,
   VideoSource,
@@ -1101,5 +1102,26 @@ export function registerIpcHandlers(ctx: IpcContext): void {
   ipcMain.handle('offline:openDir', async () => {
     await shell.openPath(ctx.offlineManager.getOfflineRootDir())
     return true
+  })
+  ipcMain.handle('offline:switchVideoSources', (_e, reqs: OfflineSwitchVideoSourceRequest[]) =>
+    ctx.offlineManager.switchVideoSources(Array.isArray(reqs) ? reqs : [])
+  )
+  ipcMain.handle('offline:pickAndChangeDir', async () => {
+    const win = ctx.getWindow()
+    const picked = win
+      ? await dialog.showOpenDialog(win, {
+          title: '选择离线缓存保存位置（将在所选目录下创建 CineBoxCache）',
+          defaultPath: ctx.offlineManager.getOfflineRootDir(),
+          properties: ['openDirectory', 'createDirectory']
+        })
+      : await dialog.showOpenDialog({
+          title: '选择离线缓存保存位置（将在所选目录下创建 CineBoxCache）',
+          defaultPath: ctx.offlineManager.getOfflineRootDir(),
+          properties: ['openDirectory', 'createDirectory']
+        })
+    if (picked.canceled || !picked.filePaths?.[0]) {
+      return { ok: false, cancelled: true }
+    }
+    return ctx.offlineManager.changeRootDir(picked.filePaths[0])
   })
 }

@@ -130,6 +130,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   ignoredUpdateVersion: '',
   alwaysOnTop: false,
   allowCellularDownload: false,
+  offlineDownloadDir: '',
   webdav: { ...DEFAULT_WEBDAV_CONFIG }
 }
 

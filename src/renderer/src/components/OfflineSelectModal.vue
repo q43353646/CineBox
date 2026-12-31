@@ -1,7 +1,8 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
-import { Check, Download, Loader2, X } from 'lucide-vue-next'
+import { computed, nextTick, ref, watch } from 'vue'
+import { Check, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, Download, Loader2, X } from 'lucide-vue-next'
 import type { ComicDetail, OfflineVideoDownloadRequest, SourceLine } from '@shared/types'
+import { buildFallbackSourcesForEpisode } from '@shared/offlineSourceMatch'
 import { useAppStore } from '../stores/appStore'
 import { useOfflineStore } from '../stores/offlineStore'
 
@@ -28,6 +29,47 @@ const offlineStore = useOfflineStore()
 const activeLineIdx = ref(0)
 const selectedIndices = ref<number[]>([])
 const submitting = ref(false)
+const expandAllLines = ref(false)
+const lineStripRef = ref<HTMLElement | null>(null)
+const canScrollLeft = ref(false)
+const canScrollRight = ref(false)
+
+function updateLineScrollButtons() {
+  const el = lineStripRef.value
+  if (!el) {
+    canScrollLeft.value = false
+    canScrollRight.value = false
+    return
+  }
+  canScrollLeft.value = el.scrollLeft > 4
+  canScrollRight.value = el.scrollLeft + el.clientWidth < el.scrollWidth - 4
+}
+
+function handleLineStripWheel(e: WheelEvent) {
+  const el = lineStripRef.value
+  if (!el || expandAllLines.value) return
+  if (Math.abs(e.deltaY) > Math.abs(e.deltaX)) {
+    el.scrollLeft += e.deltaY
+    updateLineScrollButtons()
+  }
+}
+
+function scrollLineStrip(dir: -1 | 1) {
+  const el = lineStripRef.value
+  if (!el) return
+  el.scrollBy({ left: dir * 240, behavior: 'smooth' })
+  setTimeout(updateLineScrollButtons, 220)
+}
+
+const videoGridClass = computed(() => {
+  const eps = currentVideoLine.value?.episodes || []
+  if (eps.length === 0) return 'grid-cols-3 sm:grid-cols-4'
+  const sample = eps.slice(0, 18)
+  const maxLen = Math.max(...sample.map((e) => (e.name || '').length))
+  const avgLen = sample.reduce((s, e) => s + (e.name || '').length, 0) / sample.length
+  if (maxLen >= 9 || avgLen >= 6.5) return 'grid-cols-2 sm:grid-cols-3'
+  return 'grid-cols-3 sm:grid-cols-4'
+})
 
 const currentVideoLine = computed(() => {
   const list = props.videoLines || []
@@ -51,6 +93,8 @@ watch(
       }
       activeLineIdx.value = pick
     }
+    expandAllLines.value = false
+    void nextTick(() => updateLineScrollButtons())
   }
 )
 
@@ -140,7 +184,13 @@ async function handleConfirm() {
           requiresProxy: Boolean(line.requiresProxy),
           referer: ep.referer || line.referer || '',
           adFilter: appStore.settings?.adFilterEnabled ?? true,
-          episodeNumber: idx + 1
+          episodeNumber: idx + 1,
+          fallbackSources: buildFallbackSourcesForEpisode(
+            props.videoLines || [],
+            ep.name,
+            idx,
+            line.sourceId
+          )
         })
       }
       const ok = await offlineStore.enqueueVideosWithGuard(reqs, props.mediaTitle)
@@ -155,6 +205,8 @@ async function handleConfirm() {
       const ok = await offlineStore.enqueueComicsWithGuard(d, chapters)
       if (ok) emit('close')
     }
+  } catch (err) {
+    appStore.showToast(`缓存提交失败：${(err as Error).message || '未知错误'}`, 'error')
   } finally {
     submitting.value = false
   }
@@ -201,44 +253,117 @@ async function handleConfirm() {
           </button>
         </div>
 
-        <!-- 影视线路选择条 -->
+        <!-- 影视线路选择条（支持鼠标滚轮横滑 + 左右箭头 + 一键展开全部线路） -->
         <div
           v-if="mode === 'video' && videoLines && videoLines.length > 0"
-          class="px-5 py-2.5 border-b border-surface-border/70 flex items-center gap-2 overflow-x-auto no-scrollbar shrink-0"
+          class="px-5 py-2.5 border-b border-surface-border/70 shrink-0 space-y-2"
         >
-          <button
-            v-for="(ln, idx) in videoLines"
-            :key="`${ln.sourceId}-${ln.vodId}-${ln.playFrom}-${idx}`"
-            type="button"
-            class="px-3 py-1.5 rounded-full text-[11px] font-medium whitespace-nowrap transition cursor-pointer shrink-0 inline-flex items-center gap-1"
-            :class="
-              activeLineIdx === idx
-                ? 'bg-brand text-white'
-                : 'bg-surface-subtle text-ink-muted hover:text-ink'
-            "
-            @click="activeLineIdx = idx"
-          >
-            <span>{{ ln.sourceName }}</span>
-            <span
-              class="px-1.5 py-0.5 rounded-full text-[9.5px]"
+          <div class="flex items-center justify-between gap-2 text-[11px] text-ink-muted">
+            <span>选择线路（共 {{ videoLines.length }} 条，支持滚轮左右滑动）</span>
+            <button
+              v-if="videoLines.length > 4"
+              type="button"
+              class="inline-flex items-center gap-0.5 text-brand hover:underline cursor-pointer shrink-0"
+              @click="expandAllLines = !expandAllLines"
+            >
+              <span>{{ expandAllLines ? '收起单行' : '展开全部' }}</span>
+              <ChevronUp v-if="expandAllLines" class="w-3.5 h-3.5" />
+              <ChevronDown v-else class="w-3.5 h-3.5" />
+            </button>
+          </div>
+
+          <div v-if="expandAllLines" class="flex flex-wrap items-center gap-1.5 max-h-36 overflow-y-auto pr-1">
+            <button
+              v-for="(ln, idx) in videoLines"
+              :key="`exp-${ln.sourceId}-${ln.vodId}-${ln.playFrom}-${idx}`"
+              type="button"
+              class="px-2.5 py-1.5 rounded-full text-[11px] font-medium whitespace-nowrap transition cursor-pointer inline-flex items-center gap-1"
               :class="
                 activeLineIdx === idx
-                  ? 'bg-white/20 text-white'
-                  : ln.kind === 'web' || ln.needsSniff
-                    ? 'bg-amber-500/15 text-amber-600'
-                    : 'bg-brand/15 text-brand'
+                  ? 'bg-brand text-white'
+                  : 'bg-surface-subtle text-ink-muted hover:text-ink'
               "
+              @click="activeLineIdx = idx"
             >
-              {{ ln.kind === 'web' || ln.needsSniff ? '网页嗅探' : '直连推荐' }}
-            </span>
-          </button>
+              <span>{{ ln.sourceName }}</span>
+              <span
+                class="px-1.5 py-0.5 rounded-full text-[9.5px]"
+                :class="
+                  activeLineIdx === idx
+                    ? 'bg-white/20 text-white'
+                    : ln.kind === 'web' || ln.needsSniff
+                      ? 'bg-amber-500/15 text-amber-600'
+                      : 'bg-brand/15 text-brand'
+                "
+              >
+                {{ ln.kind === 'web' || ln.needsSniff ? '网页嗅探' : '直连推荐' }}
+              </span>
+            </button>
+          </div>
+
+          <div v-else class="relative flex items-center gap-1.5">
+            <button
+              v-if="canScrollLeft"
+              type="button"
+              title="向左查看线路"
+              class="w-7 h-7 rounded-full bg-surface-subtle hover:bg-surface-hover border border-surface-border/80 flex items-center justify-center text-ink-muted hover:text-ink shrink-0 cursor-pointer transition"
+              @click="scrollLineStrip(-1)"
+            >
+              <ChevronLeft class="w-4 h-4" />
+            </button>
+
+            <div
+              ref="lineStripRef"
+              class="flex-1 min-w-0 flex items-center gap-2 overflow-x-auto no-scrollbar py-0.5"
+              @scroll="updateLineScrollButtons"
+              @wheel.prevent="handleLineStripWheel"
+            >
+              <button
+                v-for="(ln, idx) in videoLines"
+                :key="`${ln.sourceId}-${ln.vodId}-${ln.playFrom}-${idx}`"
+                type="button"
+                class="px-3 py-1.5 rounded-full text-[11px] font-medium whitespace-nowrap transition cursor-pointer shrink-0 inline-flex items-center gap-1"
+                :class="
+                  activeLineIdx === idx
+                    ? 'bg-brand text-white'
+                    : 'bg-surface-subtle text-ink-muted hover:text-ink'
+                "
+                @click="activeLineIdx = idx"
+              >
+                <span>{{ ln.sourceName }}</span>
+                <span
+                  class="px-1.5 py-0.5 rounded-full text-[9.5px]"
+                  :class="
+                    activeLineIdx === idx
+                      ? 'bg-white/20 text-white'
+                      : ln.kind === 'web' || ln.needsSniff
+                        ? 'bg-amber-500/15 text-amber-600'
+                        : 'bg-brand/15 text-brand'
+                  "
+                >
+                  {{ ln.kind === 'web' || ln.needsSniff ? '网页嗅探' : '直连推荐' }}
+                </span>
+              </button>
+            </div>
+
+            <button
+              v-if="canScrollRight"
+              type="button"
+              title="向右查看线路"
+              class="w-7 h-7 rounded-full bg-surface-subtle hover:bg-surface-hover border border-surface-border/80 flex items-center justify-center text-ink-muted hover:text-ink shrink-0 cursor-pointer transition"
+              @click="scrollLineStrip(1)"
+            >
+              <ChevronRight class="w-4 h-4" />
+            </button>
+          </div>
         </div>
 
         <!-- 选集 / 选话网格 -->
         <div class="flex-1 min-h-0 overflow-y-auto px-5 py-4">
           <div
             v-if="mode === 'video'"
-            class="grid grid-cols-3 sm:grid-cols-4 gap-2"
+            class="grid gap-2"
+            :class="videoGridClass"
           >
             <button
               v-for="(ep, idx) in currentVideoLine?.episodes || []"

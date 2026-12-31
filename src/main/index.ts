@@ -200,6 +200,11 @@ app.whenReady().then(async () => {
     streamSniffer,
     danmakuManager,
     comicBridge,
+    customRootDir: store.getSettings().offlineDownloadDir || undefined,
+    onRootDirChanged: (newRootDir) => {
+      proxy.configureOfflineRoot(newRootDir)
+      store.updateSettings({ offlineDownloadDir: newRootDir })
+    },
     onStateChange: (snapshot) => {
       if (mainWindow && !mainWindow.isDestroyed()) {
         mainWindow.webContents.send('offline:state', snapshot)

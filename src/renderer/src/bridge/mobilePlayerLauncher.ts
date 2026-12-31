@@ -2,6 +2,7 @@ import { ref } from 'vue'
 import type { DanmakuItem, MediaSummary, SourceLine } from '@shared/types'
 import { convertChinese } from '@shared/zhConvert'
 import { matchEpisodeIndexInLine } from '@shared/episodeMatch'
+import { router } from '../router'
 import { useAppStore } from '../stores/appStore'
 import { useOfflineStore } from '../stores/offlineStore'
 
@@ -440,6 +441,12 @@ export async function launchMobileNativePlayback(
           updatedAt: Date.now(),
           doubanId: media.doubanId
         })
+      }
+
+      // 播放器内可能刚刚新增了离线缓存任务，返回主界面后立即刷新快照以确保底栏「我的」角标实时更新
+      void offlineStore.refresh().catch(() => {})
+      if (result.openRoute && result.openRoute.startsWith('/')) {
+        void router.push(result.openRoute)
       }
     }
   } catch (err) {

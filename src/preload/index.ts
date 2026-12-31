@@ -23,9 +23,11 @@ import type {
   NativePlayerOpenPayload,
   NativePlayerResult,
   NetworkStatusInfo,
+  OfflineChangeDirResult,
   OfflineComicDownloadRequest,
   OfflinePauseReason,
   OfflineStateSnapshot,
+  OfflineSwitchVideoSourceRequest,
   OfflineVideoDownloadRequest,
   SearchChunkEvent,
   SearchProgressEvent,
@@ -371,6 +373,10 @@ const api = {
   offlineClearAll: (kind?: 'video' | 'comic') =>
     ipcRenderer.invoke('offline:clearAll', kind) as Promise<OfflineStateSnapshot>,
   offlineOpenDir: () => ipcRenderer.invoke('offline:openDir') as Promise<boolean>,
+  offlineSwitchVideoSources: (requests: OfflineSwitchVideoSourceRequest[]) =>
+    ipcRenderer.invoke('offline:switchVideoSources', requests) as Promise<OfflineStateSnapshot>,
+  offlinePickAndChangeDir: () =>
+    ipcRenderer.invoke('offline:pickAndChangeDir') as Promise<OfflineChangeDirResult>,
   offlineSetAllowCellular: async (_allow: boolean): Promise<boolean> => true,
   onOfflineStateChange: (cb: (snapshot: OfflineStateSnapshot) => void): (() => void) => {
     const listener = (_e: Electron.IpcRendererEvent, snap: OfflineStateSnapshot) => cb(snap)

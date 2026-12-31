@@ -4,16 +4,20 @@ import type {
   ComicImagePage,
   DanmakuItem,
   NetworkStatusInfo,
+  OfflineChangeDirResult,
   OfflineComicDownloadRequest,
   OfflineComicManifest,
   OfflineDownloadTask,
   OfflinePauseReason,
   OfflineStateSnapshot,
   OfflineStorageStats,
+  OfflineSwitchVideoSourceRequest,
   OfflineVideoDownloadRequest
 } from '@shared/types'
 import { buildComicOfflineTaskId, buildVideoOfflineTaskId } from '@shared/offlineHls'
 import { normalizeComicTitle } from '@shared/comicChapterMatch'
+import { clonePlainData } from '@shared/offlineSourceMatch'
+import { isMobileApp } from '../bridge/env'
 import { useAppStore } from './appStore'
 import { useComicStore } from './comicStore'
 
@@ -46,6 +50,7 @@ export const useOfflineStore = defineStore('offline', {
     stats: { ...EMPTY_STATS } as OfflineStorageStats,
     network: { type: 'wifi', isWifi: true, isMetered: false } as NetworkStatusInfo,
     preparingComics: false,
+    migratingDir: false,
     cellularPrompt: {
       visible: false,
       mode: 'confirm-download',
@@ -96,7 +101,7 @@ export const useOfflineStore = defineStore('offline', {
           this.applySnapshot(snap)
         })
       }
-      if (!unsubNetwork) {
+      if (!unsubNetwork && isMobileApp) {
         unsubNetwork = window.cinebox.onNetworkStatusChange((ev) => {
           if (ev?.network) this.network = ev.network
           if (ev?.pausedByCellular) {
@@ -154,6 +159,10 @@ export const useOfflineStore = defineStore('offline', {
     },
 
     async ensureNetworkPermission(itemCount: number, label: string): Promise<{ ok: boolean; allowCellularOnce: boolean }> {
+      // PC 桌面端无蜂窝流量概念，直接放行，绝不弹出流量/Wi-Fi 确认窗
+      if (!isMobileApp) {
+        return { ok: true, allowCellularOnce: false }
+      }
       const appStore = useAppStore()
       const net = await window.cinebox.offlineGetNetworkStatus().catch(() => this.network)
       this.network = net
@@ -198,20 +207,27 @@ export const useOfflineStore = defineStore('offline', {
       )
       if (!perm.ok) return false
 
-      const finalReqs = requests.map((r) => ({
-        ...r,
-        allowCellular: perm.allowCellularOnce
-      }))
-      const snap = await window.cinebox.offlineEnqueueVideos(finalReqs)
-      this.applySnapshot(snap)
       const appStore = useAppStore()
-      const lowDisk = snap.tasks.some((t) => t.pausedReason === 'low-disk')
-      if (lowDisk) {
-        appStore.showToast('设备可用空间不足 500 MB，任务已暂停，请先清理空间', 'error')
-      } else {
-        appStore.showToast(`已添加 ${requests.length} 集至离线缓存队列`, 'success')
+      try {
+        const finalReqs = clonePlainData(
+          requests.map((r) => ({
+            ...r,
+            allowCellular: perm.allowCellularOnce
+          }))
+        )
+        const snap = await window.cinebox.offlineEnqueueVideos(finalReqs)
+        this.applySnapshot(snap)
+        const lowDisk = snap.tasks.some((t) => t.pausedReason === 'low-disk')
+        if (lowDisk) {
+          appStore.showToast('设备可用空间不足 500 MB，任务已暂停，请先清理空间', 'error')
+        } else {
+          appStore.showToast(`已添加 ${requests.length} 集至离线缓存队列`, 'success')
+        }
+        return true
+      } catch (err) {
+        appStore.showToast(`添加离线缓存失败：${(err as Error).message || '未知错误'}`, 'error')
+        return false
       }
-      return true
     },
 
     async enqueueComicsWithGuard(
@@ -284,17 +300,107 @@ export const useOfflineStore = defineStore('offline', {
         return false
       }
 
-      const snap = await window.cinebox.offlineEnqueueComics(requests)
-      this.applySnapshot(snap)
-      if (failedChapters > 0) {
-        appStore.showToast(
-          `已加入 ${requests.length} 话至缓存队列（${failedChapters} 话解析失败）`,
-          'info'
-        )
-      } else {
-        appStore.showToast(`已添加 ${requests.length} 话至离线缓存队列`, 'success')
+      try {
+        // 深度脱壳剥离 Vue 3 Reactive Proxy，杜绝 Electron IPC Structured Clone 抛出 "An object could not be cloned"
+        const plainRequests = clonePlainData(requests)
+        const snap = await window.cinebox.offlineEnqueueComics(plainRequests)
+        this.applySnapshot(snap)
+        const lowDisk = snap.tasks.some((t) => t.pausedReason === 'low-disk')
+        if (lowDisk) {
+          appStore.showToast('设备可用空间不足 500 MB，任务已暂停，请先清理空间', 'error')
+        } else if (failedChapters > 0) {
+          appStore.showToast(
+            `已加入 ${requests.length} 话至缓存队列（${failedChapters} 话解析失败）`,
+            'info'
+          )
+        } else {
+          appStore.showToast(`已添加 ${requests.length} 话至离线缓存队列`, 'success')
+        }
+        return true
+      } catch (err) {
+        appStore.showToast(`漫画加入缓存失败：${(err as Error).message || '未知错误'}`, 'error')
+        return false
       }
-      return true
+    },
+
+    async switchVideoSourcesWithGuard(
+      requests: OfflineSwitchVideoSourceRequest[],
+      displayTitle?: string
+    ): Promise<boolean> {
+      if (!requests.length) return false
+      await this.init()
+      const perm = await this.ensureNetworkPermission(
+        requests.length,
+        displayTitle || '换源重下'
+      )
+      if (!perm.ok) return false
+
+      const appStore = useAppStore()
+      try {
+        const plainReqs = clonePlainData(
+          requests.map((r) => ({
+            ...r,
+            allowCellular: perm.allowCellularOnce
+          }))
+        )
+        const snap = await window.cinebox.offlineSwitchVideoSources(plainReqs)
+        this.applySnapshot(snap)
+        appStore.showToast(
+          requests.length > 1
+            ? `已将 ${requests.length} 集切换至「${requests[0].sourceName}」重新缓存`
+            : `已切换至「${requests[0].sourceName}」重新缓存`,
+          'success'
+        )
+        return true
+      } catch (err) {
+        appStore.showToast(`换源重下失败：${(err as Error).message || '未知错误'}`, 'error')
+        return false
+      }
+    },
+
+    async pickAndChangeDir(): Promise<OfflineChangeDirResult> {
+      if (isMobileApp) {
+        return { ok: false, error: '移动端使用应用私有目录存储' }
+      }
+      if (this.migratingDir) {
+        return { ok: false, error: '正在迁移缓存目录，请稍候' }
+      }
+      const appStore = useAppStore()
+      this.migratingDir = true
+      try {
+        const res = await window.cinebox.offlinePickAndChangeDir()
+        if (res.cancelled) return res
+        if (res.snapshot) {
+          this.applySnapshot(res.snapshot)
+        }
+        if (res.ok) {
+          if (res.newRootDir && appStore.settings) {
+            appStore.settings = { ...appStore.settings, offlineDownloadDir: res.newRootDir }
+          }
+          if (res.warning) {
+            appStore.showToast(res.warning, 'info')
+          } else {
+            const extras: string[] = []
+            if (res.migratedCount) extras.push(`迁移 ${res.migratedCount} 项`)
+            if (res.mergedCount) extras.push(`合并历史 ${res.mergedCount} 项`)
+            appStore.showToast(
+              extras.length > 0
+                ? `缓存目录已更新（${extras.join('，')}）`
+                : '缓存目录已更新',
+              'success'
+            )
+          }
+        } else if (res.error) {
+          appStore.showToast(res.error, 'error')
+        }
+        return res
+      } catch (err) {
+        const msg = (err as Error).message || '切换缓存目录失败'
+        appStore.showToast(msg, 'error')
+        return { ok: false, error: msg }
+      } finally {
+        this.migratingDir = false
+      }
     },
 
     async pauseTask(taskId: string, reason: OfflinePauseReason = 'user') {

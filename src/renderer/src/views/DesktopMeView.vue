@@ -1,6 +1,6 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
-import { useRouter } from 'vue-router'
+import { computed, onMounted, ref, watch } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
 import {
   BookMarked,
   BookOpen,
@@ -27,25 +27,47 @@ import { useAppStore } from '../stores/appStore'
 import { useComicStore } from '../stores/comicStore'
 import { useOfflineStore } from '../stores/offlineStore'
 import { usePlayerStore } from '../stores/playerStore'
+import OfflineCachePanel from '../components/OfflineCachePanel.vue'
 
+const route = useRoute()
 const router = useRouter()
 const appStore = useAppStore()
 const comicStore = useComicStore()
 const offlineStore = useOfflineStore()
 const playerStore = usePlayerStore()
 
-type DesktopMeTab = 'videoHistory' | 'comicHistory' | 'videoFavorites' | 'comicBookshelf'
-const activeTab = ref<DesktopMeTab>('videoHistory')
+type DesktopMeTab = 'videoHistory' | 'comicHistory' | 'videoFavorites' | 'comicBookshelf' | 'offline'
+const validTabs: DesktopMeTab[] = ['videoHistory', 'comicHistory', 'videoFavorites', 'comicBookshelf', 'offline']
+function resolveTabFromQuery(raw: unknown): DesktopMeTab {
+  const s = String(raw || '') as DesktopMeTab
+  return validTabs.includes(s) ? s : 'videoHistory'
+}
+const activeTab = ref<DesktopMeTab>(resolveTabFromQuery(route.query.tab))
 const filterKeyword = ref('')
 const syncing = ref(false)
 const failedPosters = ref<Record<string, boolean>>({})
 
-const tabs: Array<{ id: DesktopMeTab; label: string; count: () => number }> = [
+const tabs: Array<{ id: DesktopMeTab; label: string; count: () => number; badgeActive?: () => boolean }> = [
   { id: 'videoHistory', label: '影视历史', count: () => appStore.history.length },
   { id: 'comicHistory', label: '漫画历史', count: () => comicStore.history.length },
   { id: 'videoFavorites', label: '影视片单', count: () => appStore.favorites.length },
-  { id: 'comicBookshelf', label: '漫画书架', count: () => comicStore.bookshelf.length }
+  { id: 'comicBookshelf', label: '漫画书架', count: () => comicStore.bookshelf.length },
+  {
+    id: 'offline',
+    label: '离线缓存',
+    count: () => offlineStore.completedCount + offlineStore.activeQueueTasks.length,
+    badgeActive: () => offlineStore.runningCount > 0
+  }
 ]
+
+watch(
+  () => route.query.tab,
+  (tab) => {
+    if (tab) {
+      activeTab.value = resolveTabFromQuery(tab)
+    }
+  }
+)
 
 const totalVideoSources = computed(
   () =>
@@ -270,6 +292,8 @@ async function clearCurrentHistory() {
 
 onMounted(() => {
   comicStore.init()
+  void offlineStore.init()
+  void offlineStore.refresh()
 })
 </script>
 
@@ -313,7 +337,7 @@ onMounted(() => {
             <button
               type="button"
               class="text-center group cursor-pointer relative"
-              @click="router.push('/offline')"
+              @click="activeTab = 'offline'"
             >
               <p class="text-lg font-bold text-ink group-hover:text-brand transition tabular-nums inline-flex items-center gap-1">
                 <Download class="w-4 h-4 text-brand" />
@@ -407,7 +431,13 @@ onMounted(() => {
             <span>{{ t.label }}</span>
             <span
               class="text-[11px] px-1.5 py-0.5 rounded-full tabular-nums"
-              :class="activeTab === t.id ? 'bg-brand-soft text-brand' : 'bg-surface-subtle text-ink-faint'"
+              :class="
+                t.badgeActive?.()
+                  ? 'bg-brand text-white font-semibold'
+                  : activeTab === t.id
+                    ? 'bg-brand-soft text-brand'
+                    : 'bg-surface-subtle text-ink-faint'
+              "
             >
               {{ t.count() }}
             </span>
@@ -668,7 +698,7 @@ onMounted(() => {
       </section>
 
       <!-- Tab 4：漫画书架 -->
-      <section v-else>
+      <section v-else-if="activeTab === 'comicBookshelf'">
         <div
           v-if="filteredComicBookshelf.length > 0"
           class="grid grid-cols-3 sm:grid-cols-4 md:grid-cols-5 lg:grid-cols-6 gap-4"
@@ -745,6 +775,11 @@ onMounted(() => {
             去逛漫库
           </button>
         </div>
+      </section>
+
+      <!-- Tab 5：离线缓存（内嵌完整缓存管理 + 自定义目录迁移，无流量概念） -->
+      <section v-else-if="activeTab === 'offline'">
+        <OfflineCachePanel embedded :filter-keyword="filterKeyword" />
       </section>
     </div>
   </div>

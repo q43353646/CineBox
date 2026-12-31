@@ -26,6 +26,8 @@ function shouldPreloadTab(idx: number): boolean {
   return Math.abs(idx - activeIndex.value) <= 1
 }
 
+const activeLoading = computed(() => Boolean(panelRefs.value[activeIndex.value]?.loading))
+
 function refreshActivePanel() {
   panelRefs.value[activeIndex.value]?.refresh()
 }
@@ -56,7 +58,7 @@ function refreshActivePanel() {
       style="bottom: calc(5rem + env(safe-area-inset-bottom))"
       @click="refreshActivePanel"
     >
-      <RefreshCw class="w-4 h-4" />
+      <RefreshCw class="w-4 h-4" :class="{ 'animate-spin text-brand': activeLoading }" />
     </button>
   </div>
 

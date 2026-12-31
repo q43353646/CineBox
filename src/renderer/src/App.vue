@@ -145,6 +145,13 @@ watch(
             v-if="nav.path === '/player' && playerStore.session"
             class="absolute top-1.5 right-2.5 w-1.5 h-1.5 rounded-full bg-brand"
           />
+          <span
+            v-if="nav.path === '/me' && offlineStore.runningCount > 0"
+            :title="`正在缓存 ${offlineStore.runningCount} 项`"
+            class="absolute top-1 right-1 min-w-[17px] h-[17px] px-1 rounded-full bg-brand text-white text-[10px] font-bold leading-none flex items-center justify-center shadow-sm"
+          >
+            {{ offlineStore.runningCount > 99 ? '99+' : offlineStore.runningCount }}
+          </span>
         </button>
       </div>
 

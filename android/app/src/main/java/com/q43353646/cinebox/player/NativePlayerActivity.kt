@@ -1,5 +1,6 @@
 package com.q43353646.cinebox.player
 
+import android.app.Dialog
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
@@ -13,6 +14,7 @@ import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.RectF
 import android.graphics.Typeface
+import android.graphics.drawable.ColorDrawable
 import android.graphics.drawable.GradientDrawable
 import android.media.AudioManager
 import android.net.ConnectivityManager
@@ -32,6 +34,7 @@ import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
+import android.view.Window
 import android.view.WindowManager
 import android.widget.EditText
 import android.widget.FrameLayout
@@ -552,6 +555,23 @@ class NativePlayerActivity : AppCompatActivity() {
     private lateinit var sheetContainer: LinearLayout
     private lateinit var sheetTitle: TextView
     private lateinit var sheetContent: LinearLayout
+
+    // Custom Branded Floating Banner Toast (replaces ugly system Toast with Android icon)
+    private var bannerToastView: LinearLayout? = null
+    private var bannerIconView: TextView? = null
+    private var bannerTextView: TextView? = null
+    private var bannerActionView: TextView? = null
+    private var bannerActionCallback: (() -> Unit)? = null
+    private val hideBannerToastRunnable = Runnable {
+        bannerToastView?.let { v ->
+            v.animate()
+                .alpha(0f)
+                .translationY(dp(14).toFloat())
+                .setDuration(180)
+                .withEndAction { v.visibility = View.GONE }
+                .start()
+        }
+    }
 
     // Playback & Metadata state
     private var mediaKey = ""
@@ -1605,11 +1625,7 @@ class NativePlayerActivity : AppCompatActivity() {
             setOnClickListener {
                 isFavorited = !isFavorited
                 updateFavButton()
-                Toast.makeText(
-                    this@NativePlayerActivity,
-                    if (isFavorited) "已加入追剧片单" else "已取消追剧",
-                    Toast.LENGTH_SHORT
-                ).show()
+                showBannerToast(if (isFavorited) "已加入追剧片单" else "已取消追剧")
             }
         }
         metaRow.addView(detailMetaView)
@@ -1825,6 +1841,132 @@ class NativePlayerActivity : AppCompatActivity() {
         scroll.addView(sheetContent)
         sheetContainer.addView(scroll)
         rootLayout.addView(sheetContainer)
+        buildBannerToastOverlay()
+    }
+
+    private fun buildBannerToastOverlay() {
+        val toastCard = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            visibility = View.GONE
+            elevation = dp(8).toFloat()
+            setPadding(dp(14), dp(11), dp(14), dp(11))
+            layoutParams = FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
+            ).apply {
+                marginStart = dp(20)
+                marginEnd = dp(20)
+                bottomMargin = dp(24)
+            }
+        }
+        val iconTv = TextView(this).apply {
+            text = "✓"
+            gravity = Gravity.CENTER
+            textSize = 12f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(Color.WHITE)
+            layoutParams = LinearLayout.LayoutParams(dp(20), dp(20)).apply {
+                marginEnd = dp(9)
+            }
+        }
+        val msgTv = TextView(this).apply {
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+            typeface = Typeface.create(Typeface.DEFAULT, Typeface.NORMAL)
+            maxLines = 2
+            ellipsize = TextUtils.TruncateAt.END
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        val actTv = TextView(this).apply {
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
+            typeface = Typeface.DEFAULT_BOLD
+            visibility = View.GONE
+            setPadding(dp(10), dp(4), dp(6), dp(4))
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { marginStart = dp(8) }
+            setOnClickListener {
+                mainHandler.removeCallbacks(hideBannerToastRunnable)
+                toastCard.visibility = View.GONE
+                bannerActionCallback?.invoke()
+            }
+        }
+        toastCard.addView(iconTv)
+        toastCard.addView(msgTv)
+        toastCard.addView(actTv)
+        rootLayout.addView(toastCard)
+
+        bannerToastView = toastCard
+        bannerIconView = iconTv
+        bannerTextView = msgTv
+        bannerActionView = actTv
+    }
+
+    private fun showBannerToast(
+        message: String,
+        isError: Boolean = false,
+        actionText: String? = null,
+        durationMs: Long = 3200L,
+        onAction: (() -> Unit)? = null
+    ) {
+        mainHandler.post {
+            val card = bannerToastView ?: return@post
+            val iconTv = bannerIconView ?: return@post
+            val msgTv = bannerTextView ?: return@post
+            val actTv = bannerActionView ?: return@post
+
+            val darkCard = isDarkMode || isFullscreen
+            val cardBg = if (darkCard) Color.parseColor("#EE1E2328") else Color.parseColor("#FAFFFFFF")
+            val strokeCol = if (darkCard) Color.parseColor("#3A4049") else Color.parseColor("#E2E8F0")
+            val accentCol = if (isError) Color.parseColor("#F59E0B") else colorBrand
+
+            card.background = GradientDrawable().apply {
+                cornerRadius = dp(24).toFloat()
+                setColor(cardBg)
+                setStroke(dp(1), strokeCol)
+            }
+            iconTv.text = if (isError) "!" else "✓"
+            iconTv.background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(accentCol)
+            }
+            msgTv.text = message
+            msgTv.setTextColor(if (darkCard) Color.parseColor("#F3F4F6") else Color.parseColor("#18191C"))
+
+            bannerActionCallback = onAction
+            if (!actionText.isNullOrBlank() && onAction != null) {
+                actTv.text = actionText
+                actTv.setTextColor(colorBrand)
+                actTv.background = GradientDrawable().apply {
+                    cornerRadius = dp(14).toFloat()
+                    setColor(if (darkCard) Color.parseColor("#1C3A2B") else Color.parseColor("#ECFDF5"))
+                }
+                actTv.setPadding(dp(10), dp(4), dp(10), dp(4))
+                actTv.visibility = View.VISIBLE
+            } else {
+                actTv.visibility = View.GONE
+            }
+
+            val lp = card.layoutParams as? FrameLayout.LayoutParams
+            if (lp != null) {
+                lp.bottomMargin = max(navBarBottomPx, dp(16)) + dp(14)
+                card.layoutParams = lp
+            }
+
+            mainHandler.removeCallbacks(hideBannerToastRunnable)
+            card.animate().cancel()
+            card.visibility = View.VISIBLE
+            card.alpha = 0f
+            card.translationY = dp(16).toFloat()
+            card.animate()
+                .alpha(1f)
+                .translationY(0f)
+                .setDuration(200)
+                .start()
+            mainHandler.postDelayed(hideBannerToastRunnable, durationMs)
+        }
     }
 
     private fun makeVideoChip(label: String, onClick: () -> Unit): TextView {
@@ -2669,11 +2811,7 @@ class NativePlayerActivity : AppCompatActivity() {
             desiredEpisodeName = fallbackEp.name
             pendingResumeSecForMissingEp = 0.0
             playEpisode(targetLineIdx, fallbackEpIdx, 0.0, notifyDanmaku = true)
-            Toast.makeText(
-                this,
-                "「$targetClean」暂缺 ${curEp?.name ?: "当前集"}，已切至 ${fallbackEp.name}",
-                Toast.LENGTH_SHORT
-            ).show()
+            showBannerToast("「$targetClean」暂缺 ${curEp?.name ?: "当前集"}，已切至 ${fallbackEp.name}")
         }
     }
 
@@ -2902,7 +3040,7 @@ class NativePlayerActivity : AppCompatActivity() {
             }
             currentRawMediaUrl = offlineHit.localPlayUrl
             startMediaUrl(offlineHit.localPlayUrl, "", seekSec)
-            Toast.makeText(this, "已优先加载离线缓存", Toast.LENGTH_SHORT).show()
+            showBannerToast("已优先加载本地离线缓存")
             return
         }
 
@@ -2952,9 +3090,256 @@ class NativePlayerActivity : AppCompatActivity() {
         }
     }
 
+    private fun normalizeEpLabelNative(raw: String): String {
+        return raw.trim().lowercase().replace(Regex("[\\s\\-_·•|丨/\\\\()（）【】\\[\\]「」『』《》:：,，.。!！?？~～]"), "")
+    }
+
+    private fun extractEpTokenNative(raw: String): Pair<String?, Int?> {
+        val dateMatch = Regex("(20\\d{2})[-./年]?(\\d{2})[-./月]?(\\d{2})").find(raw)
+        if (dateMatch != null) {
+            return Pair("${dateMatch.groupValues[1]}${dateMatch.groupValues[2]}${dateMatch.groupValues[3]}", null)
+        }
+        val epMatch = Regex("(?:第\\s*0*(\\d{1,4})\\s*[集话期回季]?|(?:ep|e)\\s*0*(\\d{1,4})\\b|^\\s*0*(\\d{1,4})\\s*[集话期回]?$)", RegexOption.IGNORE_CASE).find(raw)
+        if (epMatch != null) {
+            val s = epMatch.groupValues[1].ifBlank { epMatch.groupValues[2].ifBlank { epMatch.groupValues[3] } }
+            return Pair(null, s.toIntOrNull())
+        }
+        val cleaned = raw.replace(Regex("\\b(2160|1080|720|480|360)p?\\b", RegexOption.IGNORE_CASE), "")
+        val numMatch = Regex("\\b0*(\\d{1,4})\\b").find(cleaned)
+        return Pair(null, numMatch?.groupValues?.get(1)?.toIntOrNull())
+    }
+
+    private fun buildFallbackSourcesJson(
+        targetEpName: String,
+        targetEpIdx: Int,
+        excludeSourceId: String
+    ): JSONArray {
+        val list = ArrayList<Pair<Int, JSONObject>>()
+        val normTarget = normalizeEpLabelNative(targetEpName)
+        val targetToken = extractEpTokenNative(targetEpName)
+        val previewRe = Regex("(预告|先导|花絮|彩蛋|特辑|片花|MV|pv|trailer)", RegexOption.IGNORE_CASE)
+        val targetIsPreview = previewRe.containsMatchIn(targetEpName)
+        val seen = HashSet<String>()
+
+        lines.forEachIndexed { lIdx, ln ->
+            if (ln.episodes.isEmpty()) return@forEachIndexed
+            if (ln.sourceId == excludeSourceId) return@forEachIndexed
+
+            var matchedIdx = -1
+            var matchQuality = "fallback"
+
+            // Level 1: 标准化精确匹配
+            if (normTarget.isNotBlank()) {
+                val exact = ln.episodes.indexOfFirst { normalizeEpLabelNative(it.name) == normTarget }
+                if (exact >= 0) {
+                    matchedIdx = exact
+                    matchQuality = "exact"
+                }
+            }
+            // Level 2: 日期/集号匹配
+            if (matchedIdx < 0 && (targetToken.first != null || targetToken.second != null)) {
+                val byToken = ln.episodes.indexOfFirst { ep ->
+                    if (previewRe.containsMatchIn(ep.name) != targetIsPreview) return@indexOfFirst false
+                    val tok = extractEpTokenNative(ep.name)
+                    if (targetToken.first != null) tok.first == targetToken.first
+                    else tok.second != null && tok.second == targetToken.second
+                }
+                if (byToken >= 0) {
+                    matchedIdx = byToken
+                    matchQuality = "token"
+                }
+            }
+            // Level 3: 单集电影或同下标跳过预告
+            if (matchedIdx < 0) {
+                if (ln.episodes.size == 1 && targetEpIdx == 0) {
+                    matchedIdx = 0
+                    matchQuality = "token"
+                } else if (targetEpIdx in ln.episodes.indices) {
+                    val direct = ln.episodes[targetEpIdx]
+                    if (!targetIsPreview && previewRe.containsMatchIn(direct.name)) {
+                        val nonPrev = ln.episodes.indices.filter { !previewRe.containsMatchIn(ln.episodes[it].name) }
+                        if (targetEpIdx in nonPrev.indices) matchedIdx = nonPrev[targetEpIdx]
+                    } else {
+                        matchedIdx = targetEpIdx
+                    }
+                }
+            }
+
+            if (matchedIdx < 0) return@forEachIndexed
+            val ep = ln.episodes[matchedIdx]
+            if (ep.url.isBlank()) return@forEachIndexed
+            val dedupe = "${ln.sourceId}::${ep.url}"
+            if (!seen.add(dedupe)) return@forEachIndexed
+
+            val isWeb = ln.kind == "web" || ln.needsSniff || ep.needsSniff
+            val qRank = when (matchQuality) {
+                "exact" -> 0
+                "token" -> 1
+                else -> 2
+            }
+            val sortKey = (if (isWeb) 10 else 0) + qRank
+            val obj = JSONObject().apply {
+                put("sourceId", ln.sourceId)
+                put("sourceName", cleanLineNameAt(lIdx))
+                put("sourceType", if (isWeb) "web" else "api")
+                put("episodeIndex", matchedIdx)
+                put("episodeName", ep.name.ifBlank { targetEpName })
+                put("episodeUrl", ep.url)
+                put("needsSniff", ep.needsSniff || ln.needsSniff)
+                put("requiresProxy", false)
+                put("referer", ep.referer.ifBlank { ln.referer })
+                put("matchQuality", matchQuality)
+            }
+            list.add(Pair(sortKey, obj))
+        }
+
+        list.sortBy { it.first }
+        val out = JSONArray()
+        for (item in list.take(24)) {
+            out.put(item.second)
+        }
+        return out
+    }
+
+    private fun showBrandedCellularDialog(
+        count: Int,
+        onOnce: () -> Unit,
+        onAlways: () -> Unit
+    ) {
+        val dlg = Dialog(this)
+        dlg.requestWindowFeature(Window.FEATURE_NO_TITLE)
+        val useDark = isDarkMode || isFullscreen
+        val cardBg = if (useDark) Color.parseColor("#1D2025") else Color.parseColor("#FFFFFF")
+        val textMain = if (useDark) Color.parseColor("#F3F4F6") else Color.parseColor("#18191C")
+        val textSub = if (useDark) Color.parseColor("#9CA3AF") else Color.parseColor("#6B7280")
+        val subtleBg = if (useDark) Color.parseColor("#2A2E35") else Color.parseColor("#F3F4F6")
+
+        val card = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(20), dp(20), dp(20), dp(18))
+            background = GradientDrawable().apply {
+                cornerRadius = dp(22).toFloat()
+                setColor(cardBg)
+                setStroke(dp(1), colorBorder)
+            }
+        }
+
+        val headerRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        val badge = TextView(this).apply {
+            text = "!"
+            gravity = Gravity.CENTER
+            textSize = 15f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(Color.parseColor("#F59E0B"))
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(if (useDark) Color.parseColor("#3B2B11") else Color.parseColor("#FEF3C7"))
+            }
+            layoutParams = LinearLayout.LayoutParams(dp(34), dp(34)).apply { marginEnd = dp(12) }
+        }
+        val titleTv = TextView(this).apply {
+            text = "当前未连接 Wi-Fi"
+            setTextColor(textMain)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f)
+            typeface = Typeface.DEFAULT_BOLD
+        }
+        headerRow.addView(badge)
+        headerRow.addView(titleTv)
+        card.addView(headerRow)
+
+        val msgTv = TextView(this).apply {
+            text = "你正在使用移动网络，继续缓存 $count 集影视将消耗移动流量，是否继续下载？"
+            setTextColor(textSub)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f)
+            setLineSpacing(dp(4).toFloat(), 1f)
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply {
+                topMargin = dp(12)
+                bottomMargin = dp(18)
+            }
+        }
+        card.addView(msgTv)
+
+        val primaryBtn = TextView(this).apply {
+            text = "本次使用流量下载"
+            gravity = Gravity.CENTER
+            setTextColor(Color.WHITE)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+            typeface = Typeface.DEFAULT_BOLD
+            setPadding(dp(16), dp(12), dp(16), dp(12))
+            background = GradientDrawable().apply {
+                cornerRadius = dp(14).toFloat()
+                setColor(colorBrand)
+            }
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            )
+            setOnClickListener {
+                dlg.dismiss()
+                onOnce()
+            }
+        }
+        card.addView(primaryBtn)
+
+        val alwaysBtn = TextView(this).apply {
+            text = "始终允许流量下载并继续"
+            gravity = Gravity.CENTER
+            setTextColor(colorBrand)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f)
+            typeface = Typeface.DEFAULT_BOLD
+            setPadding(dp(16), dp(11), dp(16), dp(11))
+            background = GradientDrawable().apply {
+                cornerRadius = dp(14).toFloat()
+                setColor(colorBrandSoft)
+            }
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(8) }
+            setOnClickListener {
+                dlg.dismiss()
+                onAlways()
+            }
+        }
+        card.addView(alwaysBtn)
+
+        val cancelBtn = TextView(this).apply {
+            text = "取消"
+            gravity = Gravity.CENTER
+            setTextColor(textSub)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f)
+            setPadding(dp(16), dp(11), dp(16), dp(11))
+            background = GradientDrawable().apply {
+                cornerRadius = dp(14).toFloat()
+                setColor(subtleBg)
+            }
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(8) }
+            setOnClickListener { dlg.dismiss() }
+        }
+        card.addView(cancelBtn)
+
+        dlg.setContentView(card)
+        dlg.window?.apply {
+            setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
+            val widthPx = (resources.displayMetrics.widthPixels * 0.86f).toInt().coerceAtMost(dp(380))
+            setLayout(widthPx, ViewGroup.LayoutParams.WRAP_CONTENT)
+            setGravity(Gravity.CENTER)
+        }
+        dlg.show()
+    }
+
     private fun openOfflineCacheDialog() {
         if (lines.isEmpty()) {
-            Toast.makeText(this, "线路尚未加载完成，请稍后再试", Toast.LENGTH_SHORT).show()
+            showBannerToast("线路尚未加载完成，请稍后再试", isError = true)
             return
         }
         // 默认优先选中直连采集源（若当前正在播直连源则沿用当前源，否则优先推荐最快直连采集源）
@@ -2966,57 +3351,166 @@ class NativePlayerActivity : AppCompatActivity() {
 
         val epStatusMap = OfflineDownloadEngine.getVideoEpisodeStatuses(mediaKey)
         val selectedEpIndices = LinkedHashSet<Int>()
+        val useDark = isDarkMode || isFullscreen
+        val sheetBg = if (useDark) Color.parseColor("#181B20") else Color.parseColor("#FFFFFF")
+        val chipBgIdle = if (useDark) Color.parseColor("#252930") else Color.parseColor("#F3F4F6")
+        val textMain = if (useDark) Color.parseColor("#F3F4F6") else Color.parseColor("#18191C")
+        val textSub = if (useDark) Color.parseColor("#9CA3AF") else Color.parseColor("#6B7280")
+        val dividerCol = if (useDark) Color.parseColor("#2B3038") else Color.parseColor("#EDF0F3")
+
+        val dialog = Dialog(this)
+        dialog.requestWindowFeature(Window.FEATURE_NO_TITLE)
 
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(16), dp(12), dp(16), dp(12))
+            background = GradientDrawable().apply {
+                setColor(sheetBg)
+                cornerRadii = floatArrayOf(
+                    dp(22).toFloat(), dp(22).toFloat(),
+                    dp(22).toFloat(), dp(22).toFloat(),
+                    0f, 0f, 0f, 0f
+                )
+            }
+            setPadding(0, dp(10), 0, max(navBarBottomPx, dp(10)))
         }
+
+        // 顶部拖拽小横条
+        val dragHandle = View(this).apply {
+            background = GradientDrawable().apply {
+                cornerRadius = dp(3).toFloat()
+                setColor(if (useDark) Color.parseColor("#3F4652") else Color.parseColor("#D1D5DB"))
+            }
+            layoutParams = LinearLayout.LayoutParams(dp(36), dp(4)).apply {
+                gravity = Gravity.CENTER_HORIZONTAL
+                bottomMargin = dp(10)
+            }
+        }
+        root.addView(dragHandle)
+
+        // 顶部标题栏
+        val header = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(18), dp(2), dp(14), dp(10))
+        }
+        val titleCol = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        val titleTv = TextView(this).apply {
+            text = "离线缓存 · $mediaTitle"
+            setTextColor(textMain)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 15.5f)
+            typeface = Typeface.DEFAULT_BOLD
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+        }
+        val subTv = TextView(this).apply {
+            text = "优先推荐直连线路，断网秒播且自动保存弹幕"
+            setTextColor(textSub)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(2) }
+        }
+        titleCol.addView(titleTv)
+        titleCol.addView(subTv)
+
+        val closeBtn = TextView(this).apply {
+            text = "✕"
+            gravity = Gravity.CENTER
+            setTextColor(textSub)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(chipBgIdle)
+            }
+            layoutParams = LinearLayout.LayoutParams(dp(30), dp(30)).apply { marginStart = dp(10) }
+            setOnClickListener { dialog.dismiss() }
+        }
+        header.addView(titleCol)
+        header.addView(closeBtn)
+        root.addView(header)
+
+        // 线路选择区
+        val lineLabel = TextView(this).apply {
+            text = "选择缓存线路（可左右滑动）"
+            setTextColor(textSub)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
+            setPadding(dp(18), dp(2), dp(18), dp(6))
+        }
+        root.addView(lineLabel)
 
         val lineChipsScroll = HorizontalScrollView(this).apply {
             isHorizontalScrollBarEnabled = false
+            setPadding(dp(18), 0, dp(18), dp(10))
+            clipToPadding = false
         }
         val lineChipsRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
         }
         lineChipsScroll.addView(lineChipsRow)
         root.addView(lineChipsScroll)
 
+        // 分割线
+        root.addView(View(this).apply {
+            setBackgroundColor(dividerCol)
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(1))
+        })
+
+        // 剧集列表滚动区（自适应高度）
         val epListContainer = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
+            setPadding(dp(18), dp(12), dp(18), dp(12))
         }
         val epScroll = ScrollView(this).apply {
+            isVerticalScrollBarEnabled = true
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
-                dp(300)
-            ).apply { topMargin = dp(10) }
+                0,
+                1f
+            )
         }
         epScroll.addView(epListContainer)
         root.addView(epScroll)
 
+        // 底部吸底操作栏
+        root.addView(View(this).apply {
+            setBackgroundColor(dividerCol)
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(1))
+        })
         val actionBar = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply { topMargin = dp(10) }
+            setPadding(dp(18), dp(12), dp(18), dp(6))
         }
         val selectAllBtn = TextView(this).apply {
             text = "全选未缓存"
             setTextColor(colorBrand)
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
             typeface = Typeface.DEFAULT_BOLD
-            setPadding(dp(8), dp(8), dp(12), dp(8))
+            gravity = Gravity.CENTER
+            setPadding(dp(14), dp(10), dp(14), dp(10))
+            background = GradientDrawable().apply {
+                cornerRadius = dp(14).toFloat()
+                setColor(colorBrandSoft)
+            }
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { marginEnd = dp(12) }
         }
         val startBtn = TextView(this).apply {
-            text = "开始缓存 (0)"
+            text = "请选择要缓存的集数"
             setTextColor(Color.WHITE)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f)
             typeface = Typeface.DEFAULT_BOLD
             gravity = Gravity.CENTER
-            setPadding(dp(18), dp(9), dp(18), dp(9))
+            setPadding(dp(18), dp(11), dp(18), dp(11))
             background = GradientDrawable().apply {
-                cornerRadius = dp(18).toFloat()
+                cornerRadius = dp(14).toFloat()
                 setColor(colorBrand)
             }
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
@@ -3025,19 +3519,33 @@ class NativePlayerActivity : AppCompatActivity() {
         actionBar.addView(startBtn)
         root.addView(actionBar)
 
-        lateinit var dialog: AlertDialog
+        val chipViews = HashMap<Int, Pair<TextView, () -> Unit>>()
 
         fun updateStartText() {
-            startBtn.text = if (selectedEpIndices.isEmpty()) "请选择要缓存的集数" else "开始缓存 (${selectedEpIndices.size} 集)"
-            startBtn.alpha = if (selectedEpIndices.isEmpty()) 0.55f else 1f
+            val n = selectedEpIndices.size
+            startBtn.text = if (n == 0) "请选择要缓存的集数" else "开始缓存 ($n 集)"
+            startBtn.alpha = if (n == 0) 0.5f else 1f
+        }
+
+        fun pickSmartCols(eps: List<NativeEpisode>): Int {
+            if (eps.isEmpty()) return 3
+            val sample = eps.take(18)
+            val maxLen = sample.maxOfOrNull { it.name.length } ?: 0
+            val avgLen = sample.map { it.name.length }.average()
+            return when {
+                maxLen >= 8 || avgLen >= 5.8 -> 2
+                avgLen <= 3.2 && maxLen <= 5 -> 4
+                else -> 3
+            }
         }
 
         fun rebuildEpisodeRows() {
             epListContainer.removeAllViews()
+            chipViews.clear()
             selectedEpIndices.clear()
             val curLine = lines.getOrNull(selectedLineIdx) ?: return
             val eps = curLine.episodes
-            val cols = 3
+            val cols = pickSmartCols(eps)
             var row: LinearLayout? = null
             eps.forEachIndexed { idx, ep ->
                 if (idx % cols == 0) {
@@ -3055,42 +3563,49 @@ class NativePlayerActivity : AppCompatActivity() {
                 val isBusy = st == "downloading" || st == "queued" || st == "resolving"
                 val chip = TextView(this).apply {
                     text = when {
-                        isDone -> "${ep.name} · 已离线"
-                        isBusy -> "${ep.name} · 缓存中"
+                        isDone -> "✓ ${ep.name}"
+                        isBusy -> "↓ ${ep.name}"
                         else -> ep.name
                     }
                     maxLines = 1
                     ellipsize = TextUtils.TruncateAt.END
                     gravity = Gravity.CENTER
-                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
-                    setPadding(dp(6), dp(10), dp(6), dp(10))
+                    setTextSize(TypedValue.COMPLEX_UNIT_SP, if (cols == 2) 12.5f else 12f)
+                    setPadding(dp(10), dp(11), dp(10), dp(11))
                     layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
-                        marginEnd = if (idx % cols < cols - 1) dp(6) else 0
+                        marginEnd = if (idx % cols < cols - 1) dp(8) else 0
                     }
                 }
-                fun styleChip() {
+                val styleChip: () -> Unit = {
                     val chosen = selectedEpIndices.contains(idx)
                     chip.setTextColor(
                         when {
-                            isDone -> Color.parseColor("#16A34A")
+                            isDone -> colorBrand
                             isBusy -> Color.parseColor("#D97706")
                             chosen -> Color.WHITE
-                            else -> if (isDarkMode) Color.WHITE else Color.parseColor("#1F2937")
+                            else -> textMain
                         }
                     )
+                    chip.typeface = if (chosen || isDone) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
                     chip.background = GradientDrawable().apply {
-                        cornerRadius = dp(10).toFloat()
+                        cornerRadius = dp(12).toFloat()
                         setColor(
                             when {
                                 chosen -> colorBrand
-                                isDone -> Color.parseColor("#1A16A34A")
-                                isBusy -> Color.parseColor("#1AD97706")
-                                else -> if (isDarkMode) Color.parseColor("#222624") else Color.parseColor("#F3F4F6")
+                                isDone -> colorBrandSoft
+                                isBusy -> if (useDark) Color.parseColor("#352812") else Color.parseColor("#FEF3C7")
+                                else -> chipBgIdle
                             }
                         )
+                        if (chosen) {
+                            setStroke(dp(1), colorBrand)
+                        } else if (!isDone && !isBusy) {
+                            setStroke(dp(1), dividerCol)
+                        }
                     }
                 }
                 styleChip()
+                chipViews[idx] = Pair(chip, styleChip)
                 if (!isDone && !isBusy) {
                     chip.setOnClickListener {
                         if (selectedEpIndices.contains(idx)) selectedEpIndices.remove(idx)
@@ -3105,7 +3620,9 @@ class NativePlayerActivity : AppCompatActivity() {
             if (rem != 0) {
                 for (k in 0 until (cols - rem)) {
                     row?.addView(View(this).apply {
-                        layoutParams = LinearLayout.LayoutParams(0, 1, 1f)
+                        layoutParams = LinearLayout.LayoutParams(0, 1, 1f).apply {
+                            marginEnd = if (k < cols - rem - 1) dp(8) else 0
+                        }
                     })
                 }
             }
@@ -3117,28 +3634,64 @@ class NativePlayerActivity : AppCompatActivity() {
             lines.forEachIndexed { lIdx, ln ->
                 if (ln.episodes.isEmpty()) return@forEachIndexed
                 val isWeb = ln.needsSniff || ln.kind == "web"
-                val tag = if (isWeb) "网页嗅探" else "直连推荐"
                 val active = lIdx == selectedLineIdx
-                val tv = TextView(this).apply {
-                    text = "${cleanLineNameAt(lIdx)} ($tag)"
-                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
-                    setTextColor(if (active) Color.WHITE else colorMuted)
-                    setPadding(dp(10), dp(6), dp(10), dp(6))
+
+                val pill = LinearLayout(this).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                    setPadding(dp(12), dp(7), dp(10), dp(7))
                     background = GradientDrawable().apply {
-                        cornerRadius = dp(14).toFloat()
-                        setColor(if (active) colorBrand else if (isDarkMode) Color.parseColor("#222624") else Color.parseColor("#EEF2F0"))
+                        cornerRadius = dp(16).toFloat()
+                        setColor(if (active) colorBrand else chipBgIdle)
+                        if (!active) setStroke(dp(1), dividerCol)
                     }
                     layoutParams = LinearLayout.LayoutParams(
                         ViewGroup.LayoutParams.WRAP_CONTENT,
                         ViewGroup.LayoutParams.WRAP_CONTENT
-                    ).apply { marginEnd = dp(6) }
+                    ).apply { marginEnd = dp(8) }
                     setOnClickListener {
                         selectedLineIdx = lIdx
                         rebuildLineChips()
                         rebuildEpisodeRows()
                     }
                 }
-                lineChipsRow.addView(tv)
+
+                val nameTv = TextView(this).apply {
+                    text = cleanLineNameAt(lIdx)
+                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+                    typeface = if (active) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
+                    setTextColor(if (active) Color.WHITE else textMain)
+                }
+                val badgeTv = TextView(this).apply {
+                    text = if (isWeb) "嗅探" else "直连"
+                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 10f)
+                    typeface = Typeface.DEFAULT_BOLD
+                    setPadding(dp(5), dp(1), dp(5), dp(1))
+                    setTextColor(
+                        when {
+                            active -> Color.WHITE
+                            isWeb -> Color.parseColor("#D97706")
+                            else -> colorBrand
+                        }
+                    )
+                    background = GradientDrawable().apply {
+                        cornerRadius = dp(8).toFloat()
+                        setColor(
+                            when {
+                                active -> Color.argb(55, 255, 255, 255)
+                                isWeb -> if (useDark) Color.parseColor("#352812") else Color.parseColor("#FEF3C7")
+                                else -> colorBrandSoft
+                            }
+                        )
+                    }
+                    layoutParams = LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.WRAP_CONTENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT
+                    ).apply { marginStart = dp(5) }
+                }
+                pill.addView(nameTv)
+                pill.addView(badgeTv)
+                lineChipsRow.addView(pill)
             }
         }
 
@@ -3148,6 +3701,7 @@ class NativePlayerActivity : AppCompatActivity() {
             val sorted = selectedEpIndices.sorted()
             for (epIdx in sorted) {
                 val ep = curLine.episodes.getOrNull(epIdx) ?: continue
+                val fallbacks = buildFallbackSourcesJson(ep.name, epIdx, curLine.sourceId)
                 val obj = JSONObject().apply {
                     put("mediaKey", mediaKey.ifBlank { mediaTitle })
                     put("title", mediaTitle)
@@ -3163,6 +3717,9 @@ class NativePlayerActivity : AppCompatActivity() {
                     put("adFilter", adFilterOn)
                     put("episodeNumber", epIdx + 1)
                     put("allowCellular", allowCellularOnce)
+                    if (fallbacks.length() > 0) {
+                        put("fallbackSources", fallbacks)
+                    }
                 }
                 arr.put(obj)
             }
@@ -3173,45 +3730,32 @@ class NativePlayerActivity : AppCompatActivity() {
                 OfflineDownloadEngine.saveVideoDanmaku(taskId, lastDanmakuItemsJson)
             }
             dialog.dismiss()
-            Toast.makeText(
-                this,
-                "已加入 ${arr.length()} 集至离线缓存（可在 我的 -> 离线缓存 查看）",
-                Toast.LENGTH_LONG
-            ).show()
+            showBannerToast(
+                message = "已加入 ${arr.length()} 集至离线缓存",
+                actionText = "去查看 >",
+                durationMs = 4200L
+            ) {
+                finishWithResult(openRoute = "/offline")
+            }
         }
 
         selectAllBtn.setOnClickListener {
             val curLine = lines.getOrNull(selectedLineIdx) ?: return@setOnClickListener
-            selectedEpIndices.clear()
+            val available = ArrayList<Int>()
             curLine.episodes.forEachIndexed { idx, _ ->
                 val st = epStatusMap[idx]
                 if (st != "completed" && st != "downloading" && st != "queued" && st != "resolving") {
-                    selectedEpIndices.add(idx)
+                    available.add(idx)
                 }
             }
-            rebuildEpisodeRows()
-            // 重新勾选未缓存的全部项
-            val cur2 = lines.getOrNull(selectedLineIdx) ?: return@setOnClickListener
-            cur2.episodes.forEachIndexed { idx, _ ->
-                val st = epStatusMap[idx]
-                if (st != "completed" && st != "downloading" && st != "queued" && st != "resolving") {
-                    selectedEpIndices.add(idx)
-                }
+            if (available.isNotEmpty() && selectedEpIndices.size == available.size) {
+                selectedEpIndices.clear()
+            } else {
+                selectedEpIndices.clear()
+                selectedEpIndices.addAll(available)
             }
-            // 直接刷新高亮
-            for (r in 0 until epListContainer.childCount) {
-                val rowView = epListContainer.getChildAt(r) as? LinearLayout ?: continue
-                for (c in 0 until rowView.childCount) {
-                    val v = rowView.getChildAt(c) as? TextView ?: continue
-                    val idx = r * 3 + c
-                    if (selectedEpIndices.contains(idx)) {
-                        v.setTextColor(Color.WHITE)
-                        v.background = GradientDrawable().apply {
-                            cornerRadius = dp(10).toFloat()
-                            setColor(colorBrand)
-                        }
-                    }
-                }
+            for ((_, pair) in chipViews) {
+                pair.second.invoke()
             }
             updateStartText()
         }
@@ -3220,22 +3764,18 @@ class NativePlayerActivity : AppCompatActivity() {
             if (selectedEpIndices.isEmpty()) return@setOnClickListener
             val net = OfflineDownloadEngine.queryNetworkStatus()
             if (net.type == "none") {
-                Toast.makeText(this, "当前无网络连接，无法开始缓存", Toast.LENGTH_SHORT).show()
+                showBannerToast("当前无网络连接，无法开始缓存", isError = true)
                 return@setOnClickListener
             }
             if (!net.isWifi && !OfflineDownloadEngine.isAllowCellularGlobal()) {
-                AlertDialog.Builder(this)
-                    .setTitle("当前未连接 Wi-Fi")
-                    .setMessage("你正在使用移动网络，继续缓存 ${selectedEpIndices.size} 集影视将消耗移动流量，是否继续？")
-                    .setNegativeButton("取消", null)
-                    .setNeutralButton("始终允许流量下载") { _, _ ->
+                showBrandedCellularDialog(
+                    count = selectedEpIndices.size,
+                    onOnce = { submitDownloads(true) },
+                    onAlways = {
                         OfflineDownloadEngine.setAllowCellularGlobal(true)
                         submitDownloads(true)
                     }
-                    .setPositiveButton("使用流量下载") { _, _ ->
-                        submitDownloads(true)
-                    }
-                    .show()
+                )
                 return@setOnClickListener
             }
             submitDownloads(false)
@@ -3244,11 +3784,18 @@ class NativePlayerActivity : AppCompatActivity() {
         rebuildLineChips()
         rebuildEpisodeRows()
 
-        dialog = AlertDialog.Builder(this)
-            .setTitle("离线缓存 · $mediaTitle")
-            .setView(root)
-            .setNegativeButton("关闭", null)
-            .create()
+        dialog.setContentView(root)
+        dialog.window?.apply {
+            setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
+            val dm = resources.displayMetrics
+            val sheetH = if (isFullscreen) {
+                (dm.heightPixels * 0.86f).toInt()
+            } else {
+                (dm.heightPixels * 0.66f).toInt()
+            }
+            setLayout(ViewGroup.LayoutParams.MATCH_PARENT, sheetH)
+            setGravity(Gravity.BOTTOM)
+        }
         dialog.show()
     }
 
@@ -5377,7 +5924,7 @@ class NativePlayerActivity : AppCompatActivity() {
         finishWithResult()
     }
 
-    private fun finishWithResult() {
+    private fun finishWithResult(openRoute: String? = null) {
         if (resultFinished) return
         resultFinished = true
         pauseAndSilence()
@@ -5415,6 +5962,9 @@ class NativePlayerActivity : AppCompatActivity() {
             put("danmakuShowScroll", danmakuView.showScroll)
             put("danmakuColorEnabled", danmakuView.colorEnabled)
             put("isFavorited", isFavorited)
+            if (!openRoute.isNullOrBlank()) {
+                put("openRoute", openRoute)
+            }
         }
         val data = Intent().putExtra(EXTRA_RESULT_JSON, resObj.toString())
         setResult(RESULT_OK, data)

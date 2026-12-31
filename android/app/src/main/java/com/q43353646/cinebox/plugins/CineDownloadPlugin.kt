@@ -146,4 +146,12 @@ class CineDownloadPlugin : Plugin() {
         val snap = OfflineDownloadEngine.clearAll(kind)
         call.resolve(JSObject(snap.toString()))
     }
+
+    @PluginMethod
+    fun switchVideoSources(call: PluginCall) {
+        OfflineDownloadEngine.init(context, activity)
+        val arr = call.getArray("requests") ?: JSONArray()
+        val snap = OfflineDownloadEngine.switchVideoSources(arr)
+        call.resolve(JSObject(snap.toString()))
+    }
 }

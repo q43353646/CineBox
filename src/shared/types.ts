@@ -473,6 +473,7 @@ export interface NativePlayerResult {
   danmakuShowScroll?: boolean
   danmakuColorEnabled?: boolean
   isFavorited?: boolean
+  openRoute?: string
 }
 
 export interface AppSettings {
@@ -525,6 +526,7 @@ export interface AppSettings {
   ignoredUpdateVersion: string
   alwaysOnTop: boolean
   allowCellularDownload?: boolean
+  offlineDownloadDir?: string
   webdav: WebDavConfig
 }
 
@@ -764,6 +766,43 @@ export type OfflineTaskKind = 'video' | 'comic'
 export type OfflineTaskStatus = 'queued' | 'resolving' | 'downloading' | 'paused' | 'completed' | 'error'
 export type OfflinePauseReason = 'user' | 'cellular' | 'low-disk'
 
+export interface OfflineVideoFallbackSource {
+  sourceId: string
+  sourceName: string
+  sourceType: 'api' | 'web'
+  episodeIndex: number
+  episodeName: string
+  episodeUrl: string
+  needsSniff?: boolean
+  requiresProxy?: boolean
+  referer?: string
+  matchQuality?: 'exact' | 'token' | 'fallback'
+}
+
+export interface OfflineSwitchVideoSourceRequest {
+  taskId: string
+  sourceId: string
+  sourceName: string
+  sourceType: 'api' | 'web'
+  episodeName: string
+  episodeUrl: string
+  needsSniff?: boolean
+  requiresProxy?: boolean
+  referer?: string
+  allowCellular?: boolean
+}
+
+export interface OfflineChangeDirResult {
+  ok: boolean
+  cancelled?: boolean
+  newRootDir?: string
+  migratedCount?: number
+  mergedCount?: number
+  warning?: string
+  error?: string
+  snapshot?: OfflineStateSnapshot
+}
+
 export interface OfflineVideoDownloadRequest {
   mediaKey: string
   title: string
@@ -780,6 +819,7 @@ export interface OfflineVideoDownloadRequest {
   adFilter?: boolean
   episodeNumber?: number
   allowCellular?: boolean
+  fallbackSources?: OfflineVideoFallbackSource[]
 }
 
 export interface OfflineComicDownloadRequest {
@@ -838,6 +878,7 @@ export interface OfflineDownloadTask {
     referer?: string
     adFilter?: boolean
     episodeNumber?: number
+    fallbackSources?: OfflineVideoFallbackSource[]
     comicKey?: string
     comicId?: string
     chapterId?: string

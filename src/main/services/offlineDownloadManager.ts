@@ -7,12 +7,14 @@ import axios from 'axios'
 import type {
   ComicImagePage,
   NetworkStatusInfo,
+  OfflineChangeDirResult,
   OfflineComicDownloadRequest,
   OfflineComicManifest,
   OfflineDownloadTask,
   OfflinePauseReason,
   OfflineStateSnapshot,
   OfflineStorageStats,
+  OfflineSwitchVideoSourceRequest,
   OfflineVideoDownloadRequest
 } from '../../shared/types'
 import {
@@ -20,6 +22,7 @@ import {
   buildOfflineM3u8Manifest,
   buildVideoOfflineTaskId
 } from '../../shared/offlineHls'
+import { resolveIsolatedCacheRootDir } from '../../shared/offlineSourceMatch'
 import { stripLocalImageProxyUrl } from '../../shared/posterUrl'
 import type { DanmakuManager } from '../danmaku/manager'
 import type { StreamSniffer } from './streamSniffer'
@@ -48,13 +51,14 @@ interface PersistedOfflineRecord {
 }
 
 export class OfflineDownloadManager {
-  private readonly rootDir: string
-  private readonly indexPath: string
+  private rootDir: string
+  private indexPath: string
   private records = new Map<string, PersistedOfflineRecord>()
   private activeControllers = new Map<string, AbortController>()
   private pausedByReason = new Map<string, OfflinePauseReason>()
   private emitTimer: ReturnType<typeof setTimeout> | null = null
   private disposed = false
+  private migrating = false
 
   constructor(
     baseUserDataDir: string,
@@ -63,9 +67,22 @@ export class OfflineDownloadManager {
       danmakuManager: DanmakuManager
       comicBridge: ComicHostBridge
       onStateChange: (snapshot: OfflineStateSnapshot) => void
+      onRootDirChanged?: (newRootDir: string) => void
+      customRootDir?: string
     }
   ) {
-    this.rootDir = path.join(baseUserDataDir, 'cinebox-offline')
+    const fallbackRoot = path.join(baseUserDataDir, 'cinebox-offline')
+    const preferred = deps.customRootDir ? path.resolve(deps.customRootDir) : ''
+    let resolvedRoot = fallbackRoot
+    if (preferred) {
+      try {
+        fs.mkdirSync(preferred, { recursive: true })
+        resolvedRoot = preferred
+      } catch {
+        resolvedRoot = fallbackRoot
+      }
+    }
+    this.rootDir = resolvedRoot
     this.indexPath = path.join(this.rootDir, 'index.json')
     fs.mkdirSync(this.rootDir, { recursive: true })
     this.loadIndex()
@@ -243,7 +260,8 @@ export class OfflineDownloadManager {
           requiresProxy: Boolean(req.requiresProxy),
           referer: req.referer || '',
           adFilter: req.adFilter !== false,
-          episodeNumber: req.episodeNumber
+          episodeNumber: req.episodeNumber,
+          fallbackSources: Array.isArray(req.fallbackSources) ? req.fallbackSources.slice(0, 24) : undefined
         }
       }
       this.records.set(id, { task })
@@ -444,6 +462,344 @@ export class OfflineDownloadManager {
     return this.getSnapshot()
   }
 
+  /**
+   * 原地切换视频任务的下载源（保留原 taskId 与索引键，清除旧残片并立即重新入队下载）
+   * 支持单集或同剧多集一键批量换源
+   */
+  switchVideoSources(requests: OfflineSwitchVideoSourceRequest[]): OfflineStateSnapshot {
+    if (!Array.isArray(requests) || requests.length === 0) return this.getSnapshot()
+    const lowDisk = this.isLowDiskSpace()
+    const now = Date.now()
+
+    for (const req of requests) {
+      if (!req?.taskId || !req.episodeUrl) continue
+      const rec = this.records.get(req.taskId)
+      if (!rec || rec.task.kind !== 'video') continue
+      if (rec.task.status === 'completed') continue
+
+      const ctrl = this.activeControllers.get(req.taskId)
+      if (ctrl) {
+        ctrl.abort()
+        this.activeControllers.delete(req.taskId)
+      }
+      this.pausedByReason.delete(req.taskId)
+
+      // 清理旧源可能遗留的坏残片/旧清单，确保新源从干净状态开始
+      const oldDir = this.getTaskDir(rec.task)
+      try {
+        fs.rmSync(oldDir, { recursive: true, force: true })
+      } catch {
+        // ignore
+      }
+
+      const task = rec.task
+      task.sourceId = req.sourceId
+      task.sourceName = req.sourceName
+      task.sourceType = req.sourceType
+      if (req.episodeName) {
+        task.subTitle = req.episodeName
+      }
+      task.status = lowDisk ? 'paused' : 'queued'
+      task.progress = 0
+      task.doneItems = 0
+      task.totalItems = 0
+      task.downloadedBytes = 0
+      task.speedBytesPerSec = 0
+      task.error = lowDisk ? '设备可用空间不足 500 MB，请清理后重试' : undefined
+      task.pausedReason = lowDisk ? 'low-disk' : undefined
+      task.localRelPath = undefined
+      task.danmakuRelPath = undefined
+      task.coverRelPath = undefined
+      task.isHls = undefined
+      task.updatedAt = now
+      task.meta = {
+        ...task.meta,
+        episodeName: req.episodeName || task.meta.episodeName,
+        episodeUrl: req.episodeUrl,
+        needsSniff: Boolean(req.needsSniff),
+        requiresProxy: Boolean(req.requiresProxy),
+        referer: req.referer || ''
+      }
+    }
+
+    this.persistIndex()
+    this.pumpQueue()
+    this.scheduleEmit(true)
+    return this.getSnapshot()
+  }
+
+  private computeWhitelistDiskBytes(dir: string): number {
+    let total = 0
+    const walk = (target: string): void => {
+      try {
+        if (!fs.existsSync(target)) return
+        const st = fs.lstatSync(target)
+        if (st.isSymbolicLink()) return
+        if (st.isFile()) {
+          total += st.size
+          return
+        }
+        if (st.isDirectory()) {
+          for (const entry of fs.readdirSync(target)) {
+            walk(path.join(target, entry))
+          }
+        }
+      } catch {
+        // ignore unreadable entries
+      }
+    }
+    for (const item of ['index.json', 'video', 'comic']) {
+      walk(path.join(dir, item))
+    }
+    return total
+  }
+
+  private isSameDrive(dirA: string, dirB: string): boolean {
+    const a = path.parse(path.resolve(dirA)).root.toLowerCase()
+    const b = path.parse(path.resolve(dirB)).root.toLowerCase()
+    return Boolean(a && b && a === b)
+  }
+
+  private formatBytesSimple(bytes: number): string {
+    if (bytes >= 1024 ** 3) return `${(bytes / 1024 ** 3).toFixed(2)} GB`
+    if (bytes >= 1024 ** 2) return `${(bytes / 1024 ** 2).toFixed(1)} MB`
+    if (bytes >= 1024) return `${(bytes / 1024).toFixed(0)} KB`
+    return `${bytes} B`
+  }
+
+  /**
+   * 切换 PC 端离线缓存目录：
+   * 1) 自动定位专属隔离目录 CineBoxCache（防污染与防误删用户个人文件）
+   * 2) 校验嵌套路径冲突、可写性与目标盘剩余空间
+   * 3) 暂停活跃下载等待文件句柄释放 -> 仅迁移白名单(index.json / video / comic)
+   * 4) 目标目录若已有旧 index.json 自动合并去重 -> 通知代理与配置持久化 -> 自动恢复队列
+   */
+  async changeRootDir(rawSelectedDir: string): Promise<OfflineChangeDirResult> {
+    if (this.migrating) {
+      return { ok: false, error: '正在迁移缓存目录，请稍候完成后再试' }
+    }
+    const isolated = resolveIsolatedCacheRootDir(rawSelectedDir, (dir) =>
+      fs.existsSync(path.join(dir, 'index.json'))
+    )
+    if (!isolated) {
+      return { ok: false, error: '无效的目标目录路径' }
+    }
+
+    const currentRoot = path.resolve(this.rootDir)
+    const targetRoot = path.resolve(isolated)
+
+    if (targetRoot.toLowerCase() === currentRoot.toLowerCase()) {
+      return {
+        ok: true,
+        newRootDir: currentRoot,
+        migratedCount: 0,
+        mergedCount: 0,
+        snapshot: this.getSnapshot()
+      }
+    }
+
+    const curWithSep = currentRoot.endsWith(path.sep) ? currentRoot : `${currentRoot}${path.sep}`
+    const tgtWithSep = targetRoot.endsWith(path.sep) ? targetRoot : `${targetRoot}${path.sep}`
+    if (
+      targetRoot.toLowerCase().startsWith(curWithSep.toLowerCase()) ||
+      currentRoot.toLowerCase().startsWith(tgtWithSep.toLowerCase())
+    ) {
+      return { ok: false, error: '目标目录不能与当前缓存目录互相嵌套，请另选文件夹' }
+    }
+
+    // 校验目标目录可创建、可写
+    try {
+      fs.mkdirSync(targetRoot, { recursive: true })
+      const probeFile = path.join(targetRoot, `.cinebox_probe_${Date.now()}`)
+      fs.writeFileSync(probeFile, 'ok', 'utf8')
+      fs.rmSync(probeFile, { force: true })
+    } catch (err) {
+      return {
+        ok: false,
+        error: `目标目录无写入权限：${(err as Error).message || '请换一个目录'}`
+      }
+    }
+
+    // 校验目标磁盘剩余空间（跨盘迁移必须至少容下旧缓存 + 500 MB 预留）
+    const requiredBytes = this.computeWhitelistDiskBytes(currentRoot)
+    if (!this.isSameDrive(currentRoot, targetRoot) && requiredBytes > 0) {
+      try {
+        const st = fs.statfsSync(targetRoot)
+        const freeTarget = Number(st.bavail) * Number(st.bsize)
+        const needTotal = requiredBytes + LOW_DISK_THRESHOLD_BYTES
+        if (freeTarget < needTotal) {
+          return {
+            ok: false,
+            error: `目标磁盘空间不足：迁移需约 ${this.formatBytesSimple(requiredBytes)}（另需 500 MB 预留），目标盘当前仅剩 ${this.formatBytesSimple(freeTarget)}`
+          }
+        }
+      } catch {
+        // statfs 不可用时继续尝试
+      }
+    }
+
+    this.migrating = true
+    const activeIdsToResume: string[] = []
+    let cleanupHadLockedFiles = false
+    let migratedCount = 0
+    let mergedCount = 0
+
+    try {
+      // 1) 记录当前活跃任务并暂停，等待活跃句柄退出
+      for (const rec of this.records.values()) {
+        if (
+          rec.task.status === 'queued' ||
+          rec.task.status === 'resolving' ||
+          rec.task.status === 'downloading'
+        ) {
+          activeIdsToResume.push(rec.task.id)
+          const ctrl = this.activeControllers.get(rec.task.id)
+          if (ctrl) {
+            ctrl.abort()
+            this.activeControllers.delete(rec.task.id)
+          }
+          rec.task.status = 'paused'
+          rec.task.speedBytesPerSec = 0
+          rec.task.pausedReason = 'user'
+        }
+      }
+      this.persistIndex()
+
+      // 等待异步下载协程退出并释放文件句柄
+      for (let i = 0; i < 12; i++) {
+        if (this.activeControllers.size === 0) break
+        await new Promise((resolve) => setTimeout(resolve, 100))
+      }
+
+      // 2) 读取目标目录是否已有历史 index.json（支持认回旧盘缓存，不覆盖丢失）
+      const targetIndexPath = path.join(targetRoot, 'index.json')
+      const existingTargetRecords: PersistedOfflineRecord[] = []
+      if (fs.existsSync(targetIndexPath)) {
+        try {
+          const parsed = JSON.parse(fs.readFileSync(targetIndexPath, 'utf8')) as PersistedOfflineRecord[]
+          if (Array.isArray(parsed)) {
+            for (const rec of parsed) {
+              if (rec?.task?.id) existingTargetRecords.push(rec)
+            }
+          }
+        } catch {
+          // ignore broken target index
+        }
+      }
+
+      // 3) 仅搬运白名单子目录 video / comic 下的任务目录
+      for (const bucket of ['video', 'comic']) {
+        const srcBucket = path.join(currentRoot, bucket)
+        if (!fs.existsSync(srcBucket)) continue
+        const dstBucket = path.join(targetRoot, bucket)
+        fs.mkdirSync(dstBucket, { recursive: true })
+        const entries = fs.readdirSync(srcBucket)
+        for (const entry of entries) {
+          const srcItem = path.join(srcBucket, entry)
+          const dstItem = path.join(dstBucket, entry)
+          let moved = false
+          if (!fs.existsSync(dstItem)) {
+            try {
+              fs.renameSync(srcItem, dstItem)
+              moved = true
+            } catch {
+              // 跨盘 EXDEV 或占用，降级为递归复制
+            }
+          }
+          if (!moved) {
+            fs.cpSync(srcItem, dstItem, { recursive: true, force: true })
+            try {
+              fs.rmSync(srcItem, { recursive: true, force: true })
+            } catch {
+              cleanupHadLockedFiles = true
+            }
+          }
+          migratedCount++
+        }
+        try {
+          if (fs.readdirSync(srcBucket).length === 0) {
+            fs.rmdirSync(srcBucket)
+          }
+        } catch {
+          // ignore
+        }
+      }
+
+      // 4) 合并目标目录中已存在但当前内存中没有的历史有效缓存
+      for (const oldRec of existingTargetRecords) {
+        if (this.records.has(oldRec.task.id)) continue
+        if (oldRec.task.status === 'completed' && oldRec.task.localRelPath) {
+          if (!fs.existsSync(path.join(targetRoot, oldRec.task.localRelPath))) continue
+        }
+        if (
+          oldRec.task.status === 'downloading' ||
+          oldRec.task.status === 'resolving' ||
+          oldRec.task.status === 'queued'
+        ) {
+          oldRec.task.status = 'paused'
+          oldRec.task.speedBytesPerSec = 0
+          oldRec.task.pausedReason = 'user'
+        }
+        this.records.set(oldRec.task.id, oldRec)
+        mergedCount++
+      }
+
+      // 5) 切换根目录指针并落盘新 index.json
+      const oldIndexPath = this.indexPath
+      this.rootDir = targetRoot
+      this.indexPath = targetIndexPath
+      this.persistIndex()
+
+      // 仅清理旧目录的 index.json（及已空壳的旧专属目录），绝不触碰非白名单文件
+      try {
+        if (fs.existsSync(oldIndexPath)) fs.rmSync(oldIndexPath, { force: true })
+        const oldLeaf = path.basename(currentRoot).toLowerCase()
+        if (
+          (oldLeaf === 'cinebox-offline' || oldLeaf === 'cineboxcache') &&
+          fs.existsSync(currentRoot) &&
+          fs.readdirSync(currentRoot).length === 0
+        ) {
+          fs.rmdirSync(currentRoot)
+        }
+      } catch {
+        cleanupHadLockedFiles = true
+      }
+
+      this.deps.onRootDirChanged?.(targetRoot)
+
+      // 6) 自动恢复迁移前正在下载/排队的任务
+      for (const id of activeIdsToResume) {
+        const rec = this.records.get(id)
+        if (rec && rec.task.status === 'paused') {
+          rec.task.status = 'queued'
+          rec.task.pausedReason = undefined
+          rec.task.updatedAt = Date.now()
+        }
+      }
+      this.persistIndex()
+      this.migrating = false
+      this.pumpQueue()
+      this.scheduleEmit(true)
+
+      return {
+        ok: true,
+        newRootDir: targetRoot,
+        migratedCount,
+        mergedCount,
+        warning: cleanupHadLockedFiles
+          ? '已切换至新目录并完成拷贝，旧目录中有文件正被播放占用未删除，关闭播放后可手动清理'
+          : undefined,
+        snapshot: this.getSnapshot()
+      }
+    } catch (err) {
+      this.migrating = false
+      return {
+        ok: false,
+        error: `迁移缓存目录失败：${(err as Error).message || '未知错误'}`
+      }
+    }
+  }
+
   dispose(): void {
     this.disposed = true
     if (this.emitTimer) {
@@ -457,7 +813,7 @@ export class OfflineDownloadManager {
   }
 
   private pumpQueue(): void {
-    if (this.disposed) return
+    if (this.disposed || this.migrating) return
     while (this.activeControllers.size < MAX_CONCURRENT_TASKS) {
       const next = Array.from(this.records.values())
         .filter((r) => r.task.status === 'queued' && !this.activeControllers.has(r.task.id))
@@ -605,7 +961,7 @@ export class OfflineDownloadManager {
         const sniffed = await this.deps.streamSniffer.sniff(streamUrl, referer || undefined, 15000)
         if (signal.aborted) return
         if (!sniffed?.streamUrl) {
-          throw new Error('网页源嗅探流地址失败，请切直连源或打开该集后缓存')
+          throw new Error('网页源嗅探超时，请直接在缓存页点击「换源重下」切换直连线路')
         }
         streamUrl = sniffed.streamUrl
         if (!referer && sniffed.referer) referer = sniffed.referer

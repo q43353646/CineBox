@@ -28,6 +28,7 @@ import type { AppSettings, DanmakuProviderId } from '@shared/types'
 import { isMobileApp } from '../bridge/env'
 import { useAppStore } from '../stores/appStore'
 import { useComicStore } from '../stores/comicStore'
+import { useOfflineStore } from '../stores/offlineStore'
 import WebDavSettings from '../components/WebDavSettings.vue'
 
 const SourcesView = defineAsyncComponent(() => import('./SourcesView.vue'))
@@ -37,6 +38,10 @@ const route = useRoute()
 const router = useRouter()
 const appStore = useAppStore()
 const comicStore = useComicStore()
+const offlineStore = useOfflineStore()
+function openOfflineDir() {
+  void window.cinebox.offlineOpenDir().catch(() => {})
+}
 const scrollContainer = ref<HTMLElement | null>(null)
 const activeAnchor = ref('playback')
 
@@ -1386,6 +1391,35 @@ onMounted(async () => {
           </div>
 
           <div class="space-y-2.5">
+            <!-- PC 端专属：自定义离线缓存保存目录（防塞满 C 盘，自动隔离迁移） -->
+            <div v-if="!isMobileApp" class="setting-row">
+              <div class="min-w-0 pr-3">
+                <p class="setting-title">离线缓存保存目录</p>
+                <p class="setting-desc font-mono truncate">
+                  {{ offlineStore.stats.offlineRootDir || s.offlineDownloadDir || '默认用户数据目录' }}
+                </p>
+              </div>
+              <div class="flex items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  :disabled="offlineStore.migratingDir"
+                  class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-brand-soft hover:bg-brand text-brand hover:text-white text-xs font-semibold transition cursor-pointer disabled:opacity-55"
+                  @click="offlineStore.pickAndChangeDir()"
+                >
+                  <Loader2 v-if="offlineStore.migratingDir" class="w-3.5 h-3.5 animate-spin" />
+                  <FolderOpen v-else class="w-3.5 h-3.5" />
+                  <span>{{ offlineStore.migratingDir ? '迁移中...' : '更改目录' }}</span>
+                </button>
+                <button
+                  type="button"
+                  class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-surface-bg border border-surface-border hover:border-brand text-xs text-ink transition cursor-pointer"
+                  @click="openOfflineDir"
+                >
+                  打开目录
+                </button>
+              </div>
+            </div>
+
             <div class="setting-row">
               <div>
                 <p class="setting-title">启动时自动检查新版本</p>
