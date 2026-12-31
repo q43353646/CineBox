@@ -30,6 +30,7 @@ import { isMobileApp } from '../bridge/env'
 import { launchMobileNativePlayback } from '../bridge/mobilePlayerLauncher'
 import { useAppStore } from '../stores/appStore'
 import { usePlayerStore } from '../stores/playerStore'
+import { onHorizontalWheel } from '../utils/horizontalWheel'
 
 const router = useRouter()
 const appStore = useAppStore()
@@ -538,7 +539,10 @@ onMounted(() => {
 
     <!-- 居中极简 6 Tab 切换条 -->
     <div class="sticky top-0 z-20 bg-surface-bg/92 backdrop-blur-md border-b border-surface-border/70">
-      <div class="max-w-5xl mx-auto px-3 md:px-6 flex items-center md:justify-center gap-5 sm:gap-9 overflow-x-auto no-scrollbar">
+      <div
+        class="max-w-5xl mx-auto px-3 md:px-6 flex items-center md:justify-center gap-5 sm:gap-9 overflow-x-auto no-scrollbar"
+        @wheel="onHorizontalWheel"
+      >
         <button
           v-for="tab in [
             { id: 'overview', label: '概览' },

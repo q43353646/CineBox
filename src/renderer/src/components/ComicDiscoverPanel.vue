@@ -20,6 +20,7 @@ import type {
 import { COMIC_GENRES } from '@core/comic/comicService'
 import { isMobileApp } from '../bridge/env'
 import { useComicStore } from '../stores/comicStore'
+import { onHorizontalWheel } from '../utils/horizontalWheel'
 
 const props = defineProps<{
   channel: ComicRegionChannel
@@ -382,6 +383,7 @@ defineExpose({
         <div
           data-swipe-ignore
           class="flex-1 min-w-0 flex items-center gap-1 overflow-x-auto no-scrollbar"
+          @wheel="onHorizontalWheel"
         >
           <button
             v-for="g in COMIC_GENRES"
@@ -404,7 +406,11 @@ defineExpose({
       </div>
 
       <div class="flex flex-wrap items-center justify-between gap-2 pt-0.5">
-        <div data-swipe-ignore class="flex items-center gap-1 overflow-x-auto no-scrollbar">
+        <div
+          data-swipe-ignore
+          class="flex items-center gap-1 overflow-x-auto no-scrollbar"
+          @wheel="onHorizontalWheel"
+        >
           <button
             v-for="st in statusOptions"
             :key="st.id"
@@ -470,6 +476,7 @@ defineExpose({
       data-swipe-ignore
       class="flex items-center gap-2 overflow-x-auto no-scrollbar border-t border-surface-border/70"
       :class="isMobileApp ? 'pt-2 pb-0.5' : 'pt-3 pb-1 gap-2.5'"
+      @wheel="onHorizontalWheel"
     >
       <span class="inline-flex items-center gap-1 text-xs font-semibold text-ink-muted shrink-0">
         <Clock class="w-3.5 h-3.5 text-brand" />

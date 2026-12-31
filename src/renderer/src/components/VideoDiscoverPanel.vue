@@ -16,6 +16,7 @@ import { isMobileApp } from '../bridge/env'
 import { launchMobileNativePlayback } from '../bridge/mobilePlayerLauncher'
 import { type DiscoverTabId, useAppStore } from '../stores/appStore'
 import { usePlayerStore } from '../stores/playerStore'
+import { onHorizontalWheel } from '../utils/horizontalWheel'
 
 const props = defineProps<{
   tabId: DiscoverTabId
@@ -610,6 +611,7 @@ defineExpose({
       data-swipe-ignore
       class="flex items-center gap-2 overflow-x-auto no-scrollbar border-t border-surface-border/70"
       :class="isMobileApp ? 'pt-2 pb-0.5' : 'pt-3 pb-1 gap-2.5'"
+      @wheel="onHorizontalWheel"
     >
       <span class="inline-flex items-center gap-1 text-xs font-semibold text-ink-muted shrink-0">
         <Clock class="w-3.5 h-3.5 text-brand" />

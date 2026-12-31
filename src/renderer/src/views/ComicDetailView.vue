@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import {
   ArrowDownUp,
@@ -7,6 +7,8 @@ import {
   BookMarked,
   BookOpen,
   ChevronDown,
+  ChevronLeft,
+  ChevronRight,
   ChevronUp,
   Download,
   Layers,
@@ -23,11 +25,40 @@ import { normalizeComicTitle } from '@shared/comicChapterMatch'
 import { isMobileApp } from '../bridge/env'
 import OfflineSelectModal from '../components/OfflineSelectModal.vue'
 import { useComicStore } from '../stores/comicStore'
+import { onHorizontalWheel } from '../utils/horizontalWheel'
 
 const route = useRoute()
 const router = useRouter()
 const comicStore = useComicStore()
 const showOfflineModal = ref(false)
+const expandAllGroups = ref(false)
+const groupStripRef = ref<HTMLElement | null>(null)
+const canScrollGroupLeft = ref(false)
+const canScrollGroupRight = ref(false)
+
+function updateGroupScrollButtons() {
+  const el = groupStripRef.value
+  if (!el || expandAllGroups.value) {
+    canScrollGroupLeft.value = false
+    canScrollGroupRight.value = false
+    return
+  }
+  canScrollGroupLeft.value = el.scrollLeft > 4
+  canScrollGroupRight.value = el.scrollLeft + el.clientWidth < el.scrollWidth - 4
+}
+
+function handleGroupStripWheel(e: WheelEvent) {
+  if (expandAllGroups.value) return
+  onHorizontalWheel(e)
+  updateGroupScrollButtons()
+}
+
+function scrollGroupStrip(dir: -1 | 1) {
+  const el = groupStripRef.value
+  if (!el) return
+  el.scrollBy({ left: dir * 280, behavior: 'smooth' })
+  setTimeout(updateGroupScrollButtons, 240)
+}
 
 const sourceId = computed(() => String(route.query.sourceId || ''))
 const comicId = computed(() => String(route.query.comicId || ''))
@@ -277,12 +308,25 @@ watch(
   () => {
     detail.value = null
     alternatives.value = []
+    expandAllGroups.value = false
     loadDetail(false)
+  }
+)
+
+watch(
+  () => [chapterGroups.value.length, expandAllGroups.value],
+  () => {
+    void nextTick(() => updateGroupScrollButtons())
   }
 )
 
 onMounted(() => {
   loadDetail(false)
+  window.addEventListener('resize', updateGroupScrollButtons)
+})
+
+onBeforeUnmount(() => {
+  window.removeEventListener('resize', updateGroupScrollButtons)
 })
 </script>
 
@@ -511,22 +555,88 @@ onMounted(() => {
           </button>
         </div>
 
-        <!-- 分组页签（超 30 话） -->
-        <div v-if="chapterGroups.length > 0" class="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-0.5">
-          <button
-            v-for="g in chapterGroups"
-            :key="g.idx"
-            type="button"
-            class="shrink-0 px-3 py-1 rounded-full text-xs transition cursor-pointer"
-            :class="
-              chapterPage === g.idx
-                ? 'bg-brand text-white font-semibold shadow-soft'
-                : 'bg-surface-panel border border-surface-border/75 text-ink-muted hover:text-ink'
-            "
-            @click="chapterPage = g.idx"
-          >
-            {{ g.label }}
-          </button>
+        <!-- 分组页签（超 30 话：PC 端支持鼠标滚轮横滑 + 左右翻页箭头 + 一键展开全部平铺） -->
+        <div v-if="chapterGroups.length > 0" class="space-y-2">
+          <div v-if="expandAllGroups" class="space-y-2">
+            <div class="flex flex-wrap items-center gap-1.5">
+              <button
+                v-for="g in chapterGroups"
+                :key="`exp-${g.idx}`"
+                type="button"
+                class="px-3 py-1 rounded-full text-xs transition cursor-pointer"
+                :class="
+                  chapterPage === g.idx
+                    ? 'bg-brand text-white font-semibold shadow-soft'
+                    : 'bg-surface-panel border border-surface-border/75 text-ink-muted hover:text-ink'
+                "
+                @click="chapterPage = g.idx"
+              >
+                {{ g.label }}
+              </button>
+              <button
+                type="button"
+                class="px-2.5 py-1 rounded-full text-xs font-medium text-brand bg-brand-soft/80 hover:bg-brand-soft inline-flex items-center gap-0.5 transition cursor-pointer"
+                @click="expandAllGroups = false"
+              >
+                <span>收起</span>
+                <ChevronUp class="w-3.5 h-3.5" />
+              </button>
+            </div>
+          </div>
+
+          <div v-else class="flex items-center gap-1.5">
+            <button
+              v-if="!isMobileApp && canScrollGroupLeft"
+              type="button"
+              title="向左查看章节分组"
+              class="w-7 h-7 rounded-full bg-surface-panel border border-surface-border/80 hover:border-brand/50 flex items-center justify-center text-ink-muted hover:text-ink shrink-0 cursor-pointer transition"
+              @click="scrollGroupStrip(-1)"
+            >
+              <ChevronLeft class="w-4 h-4" />
+            </button>
+
+            <div
+              ref="groupStripRef"
+              class="flex-1 min-w-0 flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-0.5"
+              @scroll="updateGroupScrollButtons"
+              @wheel="handleGroupStripWheel"
+            >
+              <button
+                v-for="g in chapterGroups"
+                :key="g.idx"
+                type="button"
+                class="shrink-0 px-3 py-1 rounded-full text-xs transition cursor-pointer"
+                :class="
+                  chapterPage === g.idx
+                    ? 'bg-brand text-white font-semibold shadow-soft'
+                    : 'bg-surface-panel border border-surface-border/75 text-ink-muted hover:text-ink'
+                "
+                @click="chapterPage = g.idx"
+              >
+                {{ g.label }}
+              </button>
+            </div>
+
+            <button
+              v-if="!isMobileApp && canScrollGroupRight"
+              type="button"
+              title="向右查看章节分组"
+              class="w-7 h-7 rounded-full bg-surface-panel border border-surface-border/80 hover:border-brand/50 flex items-center justify-center text-ink-muted hover:text-ink shrink-0 cursor-pointer transition"
+              @click="scrollGroupStrip(1)"
+            >
+              <ChevronRight class="w-4 h-4" />
+            </button>
+
+            <button
+              v-if="!isMobileApp && chapterGroups.length > 6"
+              type="button"
+              class="shrink-0 px-2.5 py-1 rounded-full text-xs font-medium text-brand bg-brand-soft/80 hover:bg-brand-soft inline-flex items-center gap-0.5 transition cursor-pointer"
+              @click="expandAllGroups = true"
+            >
+              <span>展开全部</span>
+              <ChevronDown class="w-3.5 h-3.5" />
+            </button>
+          </div>
         </div>
 
         <!-- 章节按钮网格 -->
