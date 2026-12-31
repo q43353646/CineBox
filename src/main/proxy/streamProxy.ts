@@ -73,17 +73,26 @@ interface ComicPrefetchItem {
   ua?: string
   useProxy?: boolean
   proxy?: string
+  fast?: boolean
+}
+
+interface CoverPrefetchItem {
+  url: string
+  referer?: string
 }
 
 const COMIC_IMG_CACHE_MAX_BYTES = 40 * 1024 * 1024
 const COMIC_IMG_DISK_MAX_BYTES = 300 * 1024 * 1024
 const COMIC_PREFETCH_CONCURRENCY = 10
-const comicDirectHttpAgent = new http.Agent({ keepAlive: true, maxSockets: 48, maxFreeSockets: 16, timeout: 15000 })
+const COVER_IMG_CACHE_MAX_BYTES = 32 * 1024 * 1024
+const COVER_IMG_DISK_MAX_BYTES = 120 * 1024 * 1024
+const COVER_PREFETCH_CONCURRENCY = 10
+const comicDirectHttpAgent = new http.Agent({ keepAlive: true, maxSockets: 64, maxFreeSockets: 20, timeout: 15000 })
 const comicDirectHttpsAgent = new https.Agent({
   rejectUnauthorized: false,
   keepAlive: true,
-  maxSockets: 48,
-  maxFreeSockets: 16,
+  maxSockets: 64,
+  maxFreeSockets: 20,
   timeout: 15000
 })
 
@@ -130,6 +139,29 @@ export class LocalStreamProxy {
   private comicDiskBytes = 0
   private comicImgInflight = new Map<string, Promise<ComicImageCacheEntry | null>>()
   private activeComicPrefetchToken = ''
+
+  // 独立封面高速缓存池：L1 32MB 内存 LRU + L2 120MB 持久化磁盘 LRU + 10 路并发预热（与用户离线目录严格隔离）
+  private coverImgCache = new Map<string, ComicImageCacheEntry>()
+  private coverImgCacheBytes = 0
+  private coverDiskDir = ''
+  private coverDiskIndex = new Map<string, ComicImageDiskEntry>()
+  private coverDiskBytes = 0
+  private coverImgInflight = new Map<string, Promise<ComicImageCacheEntry | null>>()
+  private activeCoverPrefetchToken = ''
+
+  // 用户主动离线下载文件伺服根目录（仅 /offline/ 静态路由读取，绝不被临时缓存清理误删）
+  private offlineRootDir = ''
+
+  configureOfflineRoot(dir: string): void {
+    this.offlineRootDir = dir ? path.resolve(dir) : ''
+    if (this.offlineRootDir) {
+      try {
+        fs.mkdirSync(this.offlineRootDir, { recursive: true })
+      } catch {
+        // ignore
+      }
+    }
+  }
 
   attachComicBridge(bridge: ComicHostBridge): void {
     this.comicBridge = bridge
@@ -297,6 +329,7 @@ export class LocalStreamProxy {
     origin?: string
     ua?: string
     useProxy: boolean
+    fast?: boolean
   }): Promise<ComicImageCacheEntry | null> {
     const cacheKey = `${params.useProxy ? 'P' : 'D'}::${params.referer || ''}::${params.imgUrl}`
     const hit = this.getComicImageFromCache(cacheKey)
@@ -336,10 +369,12 @@ export class LocalStreamProxy {
           validateStatus: (s) => s >= 200 && s < 400
         })
 
-      // 6s 首字节快速超时破卡，失败自动换新连接/去防盗链重拉 1 次
+      // 封面快通道（fast=true）采用 4.2s+5s 短超时防堵槽；正文大图采用 6s+12s
+      const firstTimeout = params.fast ? 4200 : 6000
+      const retryTimeout = params.fast ? 5000 : 12000
       let upstream
       try {
-        upstream = await fetchOnce(imgHeaders, 6000, false)
+        upstream = await fetchOnce(imgHeaders, firstTimeout, false)
       } catch (err) {
         const status = (err as AxiosError)?.response?.status
         const retryHeaders = { ...imgHeaders }
@@ -348,7 +383,7 @@ export class LocalStreamProxy {
           delete retryHeaders['Origin']
         }
         try {
-          upstream = await fetchOnce(retryHeaders, 12000, true)
+          upstream = await fetchOnce(retryHeaders, retryTimeout, true)
         } catch {
           return null
         }
@@ -392,8 +427,279 @@ export class LocalStreamProxy {
             referer: item.referer,
             origin: item.origin,
             ua: item.ua,
-            useProxy
+            useProxy,
+            fast: Boolean(item.fast)
           }).catch(() => null)
+        }
+      })()
+    }
+  }
+
+  // ---- 独立影视封面高速缓存池（L1 32MB 内存 + L2 120MB 磁盘 LRU）----
+
+  private initCoverDiskCache(baseDir: string): void {
+    const dir = path.join(path.dirname(baseDir), 'cover-img-cache')
+    try {
+      fs.mkdirSync(dir, { recursive: true })
+      this.coverDiskDir = dir
+      this.coverDiskIndex.clear()
+      this.coverDiskBytes = 0
+      const entries: Array<{ hash: string; entry: ComicImageDiskEntry; mtimeMs: number }> = []
+      for (const name of fs.readdirSync(dir)) {
+        if (!name.endsWith('.bin')) continue
+        const hash = name.slice(0, -4)
+        const filePath = path.join(dir, name)
+        const metaPath = path.join(dir, `${hash}.ct`)
+        try {
+          const st = fs.statSync(filePath)
+          if (!st.isFile() || st.size <= 0) continue
+          const ct = fs.existsSync(metaPath)
+            ? fs.readFileSync(metaPath, 'utf8').trim() || 'image/jpeg'
+            : 'image/jpeg'
+          entries.push({
+            hash,
+            entry: { filePath, metaPath, size: st.size, contentType: ct },
+            mtimeMs: st.mtimeMs
+          })
+        } catch {
+          // ignore
+        }
+      }
+      entries.sort((a, b) => a.mtimeMs - b.mtimeMs)
+      for (const item of entries) {
+        this.coverDiskIndex.set(item.hash, item.entry)
+        this.coverDiskBytes += item.entry.size
+      }
+      this.evictCoverDiskIfNeeded()
+    } catch {
+      this.coverDiskDir = ''
+    }
+  }
+
+  private evictCoverDiskIfNeeded(): void {
+    while (this.coverDiskBytes > COVER_IMG_DISK_MAX_BYTES && this.coverDiskIndex.size > 0) {
+      const oldestKey = this.coverDiskIndex.keys().next().value
+      if (!oldestKey) break
+      const oldest = this.coverDiskIndex.get(oldestKey)
+      this.coverDiskIndex.delete(oldestKey)
+      if (oldest) {
+        this.coverDiskBytes = Math.max(0, this.coverDiskBytes - oldest.size)
+        try { fs.unlinkSync(oldest.filePath) } catch { /* ignore */ }
+        try { fs.unlinkSync(oldest.metaPath) } catch { /* ignore */ }
+      }
+    }
+  }
+
+  private putCoverImageMemoryOnly(cacheKey: string, entry: ComicImageCacheEntry): void {
+    if (entry.data.length > 6 * 1024 * 1024) return
+    const prev = this.coverImgCache.get(cacheKey)
+    if (prev) {
+      this.coverImgCacheBytes -= prev.data.length
+      this.coverImgCache.delete(cacheKey)
+    }
+    this.coverImgCache.set(cacheKey, entry)
+    this.coverImgCacheBytes += entry.data.length
+    while (this.coverImgCacheBytes > COVER_IMG_CACHE_MAX_BYTES && this.coverImgCache.size > 1) {
+      const oldestKey = this.coverImgCache.keys().next().value
+      if (!oldestKey) break
+      const oldest = this.coverImgCache.get(oldestKey)
+      this.coverImgCache.delete(oldestKey)
+      if (oldest) this.coverImgCacheBytes = Math.max(0, this.coverImgCacheBytes - oldest.data.length)
+    }
+  }
+
+  private getCoverImageFromCache(
+    cacheKey: string
+  ): { entry: ComicImageCacheEntry; tier: 'HIT-MEM' | 'HIT-DISK' } | null {
+    const mem = this.coverImgCache.get(cacheKey)
+    if (mem) {
+      this.coverImgCache.delete(cacheKey)
+      this.coverImgCache.set(cacheKey, mem)
+      return { entry: mem, tier: 'HIT-MEM' }
+    }
+    if (!this.coverDiskDir) return null
+    const hash = this.comicHashKey(cacheKey)
+    const disk = this.coverDiskIndex.get(hash)
+    if (!disk) return null
+    try {
+      const data = fs.readFileSync(disk.filePath)
+      if (data.length === 0) return null
+      this.coverDiskIndex.delete(hash)
+      this.coverDiskIndex.set(hash, disk)
+      const entry: ComicImageCacheEntry = { data, contentType: disk.contentType }
+      this.putCoverImageMemoryOnly(cacheKey, entry)
+      return { entry, tier: 'HIT-DISK' }
+    } catch {
+      this.coverDiskIndex.delete(hash)
+      this.coverDiskBytes = Math.max(0, this.coverDiskBytes - disk.size)
+      return null
+    }
+  }
+
+  private hasCoverImageCached(cacheKey: string): boolean {
+    if (this.coverImgCache.has(cacheKey)) return true
+    if (!this.coverDiskDir) return false
+    return this.coverDiskIndex.has(this.comicHashKey(cacheKey))
+  }
+
+  private putCoverImageToCache(cacheKey: string, entry: ComicImageCacheEntry): void {
+    this.putCoverImageMemoryOnly(cacheKey, entry)
+    if (!this.coverDiskDir || entry.data.length === 0 || entry.data.length > 8 * 1024 * 1024) return
+    const hash = this.comicHashKey(cacheKey)
+    const filePath = path.join(this.coverDiskDir, `${hash}.bin`)
+    const metaPath = path.join(this.coverDiskDir, `${hash}.ct`)
+    try {
+      const prev = this.coverDiskIndex.get(hash)
+      if (prev) {
+        this.coverDiskBytes = Math.max(0, this.coverDiskBytes - prev.size)
+        this.coverDiskIndex.delete(hash)
+      }
+      fs.writeFileSync(filePath, entry.data)
+      fs.writeFileSync(metaPath, entry.contentType, 'utf8')
+      this.coverDiskIndex.set(hash, {
+        filePath,
+        metaPath,
+        size: entry.data.length,
+        contentType: entry.contentType
+      })
+      this.coverDiskBytes += entry.data.length
+      this.evictCoverDiskIfNeeded()
+    } catch {
+      // ignore
+    }
+  }
+
+  private buildCoverMirrorCandidates(targetUrl: string): string[] {
+    const out = [targetUrl]
+    const m = targetUrl.match(/^(https?:\/\/img)([1239])(\.doubanio\.com\/.*)$/i)
+    if (m) {
+      const altSub = m[2] === '9' ? '2' : m[2] === '2' ? '9' : '2'
+      out.push(`${m[1]}${altSub}${m[3]}`)
+    }
+    return out
+  }
+
+  private inferCoverReferer(targetUrl: string, explicit?: string): string {
+    if (explicit && explicit !== 'none') {
+      // 防止前端历史遗留逻辑对非豆瓣图片硬塞豆瓣 Referer 导致防盗链 403
+      if (explicit.includes('douban.com') && !targetUrl.includes('douban')) {
+        return ''
+      }
+      return explicit
+    }
+    try {
+      const u = new URL(targetUrl)
+      if (u.hostname.includes('douban')) return 'https://movie.douban.com/'
+      return ''
+    } catch {
+      return ''
+    }
+  }
+
+  private async fetchCoverImageCoalesced(
+    targetUrl: string,
+    explicitReferer?: string,
+    forceBypassCache = false
+  ): Promise<{ entry: ComicImageCacheEntry; tier: 'HIT-MEM' | 'HIT-DISK' | 'MISS' } | null> {
+    const ref = this.inferCoverReferer(targetUrl, explicitReferer)
+    const cacheKey = `COVER::${ref}::${targetUrl}`
+    if (!forceBypassCache) {
+      const hit = this.getCoverImageFromCache(cacheKey)
+      if (hit) return hit
+    }
+
+    const existing = this.coverImgInflight.get(cacheKey)
+    if (existing) {
+      const res = await existing
+      return res ? { entry: res, tier: 'MISS' } : null
+    }
+
+    const task = (async (): Promise<ComicImageCacheEntry | null> => {
+      const candidates = this.buildCoverMirrorCandidates(targetUrl)
+      for (let i = 0; i < candidates.length; i++) {
+        const urlToTry = candidates[i]
+        const hdrs: Record<string, string> = {
+          'User-Agent': DEFAULT_UA,
+          Accept: 'image/avif,image/webp,image/apng,image/*,*/*;q=0.8'
+        }
+        if (ref) hdrs['Referer'] = ref
+
+        const fetchOnce = (h: Record<string, string>, timeoutMs: number, fresh: boolean) =>
+          axios.get<ArrayBuffer>(urlToTry, {
+            headers: fresh ? { ...h, Connection: 'close' } : h,
+            httpAgent: comicDirectHttpAgent,
+            httpsAgent: comicDirectHttpsAgent,
+            proxy: false,
+            responseType: 'arraybuffer',
+            timeout: timeoutMs,
+            maxRedirects: 5,
+            validateStatus: (s) => s >= 200 && s < 400
+          })
+
+        try {
+          const resp = await fetchOnce(hdrs, 4500, false)
+          const buf = Buffer.from(resp.data || [])
+          if (buf.length > 0) {
+            const ct = String(resp.headers['content-type'] || 'image/jpeg')
+            if (!ct.toLowerCase().includes('text/html')) {
+              const entry = { data: buf, contentType: ct }
+              this.putCoverImageToCache(cacheKey, entry)
+              return entry
+            }
+          }
+        } catch (err) {
+          const status = (err as AxiosError)?.response?.status
+          // 非豆瓣 403/401/400 或连接失败时立即去 Referer 换新连接快重试一次
+          if (!urlToTry.includes('douban') || status === 403 || status === 401) {
+            const retryHdrs = { ...hdrs }
+            delete retryHdrs['Referer']
+            try {
+              const resp2 = await fetchOnce(retryHdrs, 5200, true)
+              const buf2 = Buffer.from(resp2.data || [])
+              if (buf2.length > 0) {
+                const ct2 = String(resp2.headers['content-type'] || 'image/jpeg')
+                if (!ct2.toLowerCase().includes('text/html')) {
+                  const entry = { data: buf2, contentType: ct2 }
+                  this.putCoverImageToCache(cacheKey, entry)
+                  return entry
+                }
+              }
+            } catch {
+              // continue to next mirror candidate
+            }
+          }
+        }
+      }
+      return null
+    })()
+
+    this.coverImgInflight.set(cacheKey, task)
+    try {
+      const entry = await task
+      return entry ? { entry, tier: 'MISS' } : null
+    } finally {
+      this.coverImgInflight.delete(cacheKey)
+    }
+  }
+
+  private scheduleCoverPrefetch(token: string, items: CoverPrefetchItem[]): void {
+    this.activeCoverPrefetchToken = token
+    const queue = items
+      .filter((it) => it && typeof it.url === 'string' && /^https?:\/\//i.test(it.url))
+      .slice(0, 24)
+    if (queue.length === 0) return
+
+    let cursor = 0
+    const workerCount = Math.min(COVER_PREFETCH_CONCURRENCY, queue.length)
+    for (let w = 0; w < workerCount; w++) {
+      void (async () => {
+        while (cursor < queue.length) {
+          if (this.activeCoverPrefetchToken !== token) break
+          const item = queue[cursor++]
+          const ref = this.inferCoverReferer(item.url, item.referer)
+          const cacheKey = `COVER::${ref}::${item.url}`
+          if (this.hasCoverImageCached(cacheKey)) continue
+          await this.fetchCoverImageCoalesced(item.url, item.referer, false).catch(() => null)
         }
       })()
     }
@@ -402,6 +708,7 @@ export class LocalStreamProxy {
   configureDiskCache(dir: string, maxDiskBytes = 180 * 1024 * 1024): void {
     this.prefetchManager.configureDiskCache(dir, maxDiskBytes)
     this.initComicDiskCache(dir)
+    this.initCoverDiskCache(dir)
   }
 
   private getHostOf(url: string): string {
@@ -1197,6 +1504,44 @@ export class LocalStreamProxy {
       return
     }
 
+    // 离线缓存本地静态伺服路由：/offline/<relPath>（零跨域、支持 Range 拖拽、严格路径穿越防护）
+    if (pathname.startsWith('/offline/')) {
+      this.handleOfflineStaticRequest(pathname, req, res)
+      return
+    }
+
+    if (pathname === '/proxy/image-prefetch' && req.method === 'POST') {
+      const chunks: Buffer[] = []
+      let totalLen = 0
+      req.on('data', (c: Buffer) => {
+        totalLen += c.length
+        if (totalLen <= 256 * 1024) chunks.push(c)
+      })
+      req.on('end', () => {
+        try {
+          const parsed = JSON.parse(Buffer.concat(chunks).toString('utf8')) as {
+            token?: string
+            items?: CoverPrefetchItem[]
+          }
+          const token = String(parsed.token || Date.now())
+          const items = Array.isArray(parsed.items) ? parsed.items : []
+          this.scheduleCoverPrefetch(token, items)
+          res.writeHead(202, {
+            'Access-Control-Allow-Origin': '*',
+            'Content-Type': 'application/json'
+          })
+          res.end(JSON.stringify({ ok: true, queued: items.length }))
+        } catch {
+          res.writeHead(400, {
+            'Access-Control-Allow-Origin': '*',
+            'Content-Type': 'application/json'
+          })
+          res.end(JSON.stringify({ ok: false }))
+        }
+      })
+      return
+    }
+
     if (pathname === '/proxy/comic-cache-clear') {
       const clearedBytes = this.clearComicImageCache()
       res.writeHead(200, { 'Content-Type': 'application/json' })
@@ -1241,18 +1586,22 @@ export class LocalStreamProxy {
       const originParam = reqUrl.searchParams.get('origin') || undefined
       const uaParam = reqUrl.searchParams.get('ua') || undefined
       const useProxy = reqUrl.searchParams.get('useProxy') === '1'
+      const fastMode = reqUrl.searchParams.get('fast') === '1'
+      const forceBypass = reqUrl.searchParams.has('_r')
       const cacheKey = `${useProxy ? 'P' : 'D'}::${refParam || ''}::${imgUrl}`
-      const hit = this.getComicImageFromCache(cacheKey)
-      if (hit) {
-        res.writeHead(200, {
-          'Access-Control-Allow-Origin': '*',
-          'Content-Type': hit.entry.contentType,
-          'Content-Length': String(hit.entry.data.length),
-          'Cache-Control': 'public, max-age=86400',
-          'X-CineBox-Comic-Cache': hit.tier
-        })
-        res.end(hit.entry.data)
-        return
+      if (!forceBypass) {
+        const hit = this.getComicImageFromCache(cacheKey)
+        if (hit) {
+          res.writeHead(200, {
+            'Access-Control-Allow-Origin': '*',
+            'Content-Type': hit.entry.contentType,
+            'Content-Length': String(hit.entry.data.length),
+            'Cache-Control': 'public, max-age=604800',
+            'X-CineBox-Comic-Cache': hit.tier
+          })
+          res.end(hit.entry.data)
+          return
+        }
       }
 
       const fetched = await this.fetchComicImageCoalesced({
@@ -1260,7 +1609,8 @@ export class LocalStreamProxy {
         referer: refParam,
         origin: originParam,
         ua: uaParam,
-        useProxy
+        useProxy,
+        fast: fastMode
       })
       if (!fetched) {
         res.writeHead(502, { 'Content-Type': 'text/plain' })
@@ -1271,10 +1621,39 @@ export class LocalStreamProxy {
         'Access-Control-Allow-Origin': '*',
         'Content-Type': fetched.contentType,
         'Content-Length': String(fetched.data.length),
-        'Cache-Control': 'public, max-age=86400',
+        'Cache-Control': 'public, max-age=604800',
         'X-CineBox-Comic-Cache': 'MISS'
       })
       res.end(fetched.data)
+      return
+    }
+
+    if (pathname === '/proxy/image') {
+      const imgUrl = reqUrl.searchParams.get('url') || ''
+      if (!imgUrl) {
+        res.writeHead(400, { 'Content-Type': 'text/plain' })
+        res.end('Missing url parameter')
+        return
+      }
+      const refParam = reqUrl.searchParams.get('referer') || undefined
+      const forceBypass = reqUrl.searchParams.has('_r')
+      const result = await this.fetchCoverImageCoalesced(imgUrl, refParam, forceBypass)
+      if (!result) {
+        res.writeHead(502, {
+          'Access-Control-Allow-Origin': '*',
+          'Content-Type': 'text/plain'
+        })
+        res.end('Cover image fetch failed')
+        return
+      }
+      res.writeHead(200, {
+        'Access-Control-Allow-Origin': '*',
+        'Content-Type': result.entry.contentType,
+        'Content-Length': String(result.entry.data.length),
+        'Cache-Control': 'public, max-age=604800',
+        'X-CineBox-Cover-Cache': result.tier
+      })
+      res.end(result.entry.data)
       return
     }
 
@@ -1477,6 +1856,106 @@ export class LocalStreamProxy {
 
     res.writeHead(404)
     res.end('Not found')
+  }
+
+  private handleOfflineStaticRequest(
+    pathname: string,
+    req: http.IncomingMessage,
+    res: http.ServerResponse
+  ): void {
+    if (!this.offlineRootDir) {
+      res.writeHead(404, { 'Access-Control-Allow-Origin': '*' })
+      res.end('Offline storage not configured')
+      return
+    }
+    let relPath = ''
+    try {
+      relPath = decodeURIComponent(pathname.slice('/offline/'.length))
+    } catch {
+      res.writeHead(400, { 'Access-Control-Allow-Origin': '*' })
+      res.end('Bad offline path')
+      return
+    }
+    const normalized = relPath.replace(/\\/g, '/').replace(/^\/+/, '')
+    if (!normalized || normalized.includes('..')) {
+      res.writeHead(403, { 'Access-Control-Allow-Origin': '*' })
+      res.end('Forbidden path')
+      return
+    }
+    const absPath = path.resolve(this.offlineRootDir, normalized)
+    if (!absPath.startsWith(this.offlineRootDir + path.sep) && absPath !== this.offlineRootDir) {
+      res.writeHead(403, { 'Access-Control-Allow-Origin': '*' })
+      res.end('Forbidden path')
+      return
+    }
+    let stat: fs.Stats
+    try {
+      stat = fs.statSync(absPath)
+      if (!stat.isFile()) {
+        res.writeHead(404, { 'Access-Control-Allow-Origin': '*' })
+        res.end('Not found')
+        return
+      }
+    } catch {
+      res.writeHead(404, { 'Access-Control-Allow-Origin': '*' })
+      res.end('Not found')
+      return
+    }
+
+    const ext = path.extname(absPath).toLowerCase()
+    const mimeMap: Record<string, string> = {
+      '.m3u8': 'application/vnd.apple.mpegurl; charset=utf-8',
+      '.ts': 'video/mp2t',
+      '.mp4': 'video/mp4',
+      '.key': 'application/octet-stream',
+      '.json': 'application/json; charset=utf-8',
+      '.jpg': 'image/jpeg',
+      '.jpeg': 'image/jpeg',
+      '.png': 'image/png',
+      '.webp': 'image/webp',
+      '.gif': 'image/gif',
+      '.avif': 'image/avif'
+    }
+    const contentType = mimeMap[ext] || 'application/octet-stream'
+    const totalSize = stat.size
+    const rangeHeader = req.headers.range
+
+    if (rangeHeader && /^bytes=\d*-\d*$/i.test(rangeHeader)) {
+      const m = rangeHeader.match(/^bytes=(\d*)-(\d*)$/i)
+      const start = m && m[1] ? Number(m[1]) : 0
+      const end = m && m[2] ? Math.min(totalSize - 1, Number(m[2])) : totalSize - 1
+      if (start >= totalSize || start > end) {
+        res.writeHead(416, {
+          'Access-Control-Allow-Origin': '*',
+          'Content-Range': `bytes */${totalSize}`
+        })
+        res.end()
+        return
+      }
+      res.writeHead(206, {
+        'Access-Control-Allow-Origin': '*',
+        'Content-Type': contentType,
+        'Accept-Ranges': 'bytes',
+        'Content-Range': `bytes ${start}-${end}/${totalSize}`,
+        'Content-Length': String(end - start + 1),
+        'Cache-Control': 'no-cache'
+      })
+      const stream = fs.createReadStream(absPath, { start, end })
+      stream.pipe(res)
+      req.on('close', () => stream.destroy())
+      return
+    }
+
+    res.writeHead(200, {
+      'Access-Control-Allow-Origin': '*',
+      'Content-Type': contentType,
+      'Accept-Ranges': 'bytes',
+      'Content-Length': String(totalSize),
+      'Cache-Control': ext === '.m3u8' ? 'no-cache' : 'public, max-age=604800'
+    })
+    const stream = fs.createReadStream(absPath)
+    stream.pipe(res)
+    req.on('close', () => stream.destroy())
   }
 
   private inferReferer(targetUrl: string): string {

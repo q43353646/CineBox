@@ -79,6 +79,33 @@ const currentQuickTags = computed(() => quickTagsMap[mediaType.value] || ['热�
 const enabledSources = computed(() => appStore.sources.filter((s) => s.enabled))
 const latestHistory = computed(() => appStore.history.slice(0, 4))
 
+function triggerVideoCoverPrefetch(list: MediaSummary[]) {
+  if (!appStore.proxyBaseUrl || list.length === 0) return
+  const prefetchItems: Array<{ url: string; referer?: string }> = []
+  for (const it of list.slice(0, 18)) {
+    const raw = it.poster || ''
+    if (!raw) continue
+    try {
+      if (raw.includes('/proxy/image?')) {
+        const u = new URL(raw)
+        const target = u.searchParams.get('url')
+        const ref = u.searchParams.get('referer') || undefined
+        if (target) prefetchItems.push({ url: target, referer: ref })
+      } else if (/^https?:\/\//i.test(raw)) {
+        prefetchItems.push({ url: raw })
+      }
+    } catch {
+      // ignore malformed url
+    }
+  }
+  if (prefetchItems.length === 0) return
+  fetch(`${appStore.proxyBaseUrl}/proxy/image-prefetch`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ token: `vid:${props.tabId}:${Date.now()}`, items: prefetchItems })
+  }).catch(() => {})
+}
+
 async function loadData(reset = true) {
   hasLoadedOnce.value = true
   if (reset) {
@@ -108,9 +135,12 @@ async function loadData(reset = true) {
 
     if (reset) {
       items.value = res.items
+      triggerVideoCoverPrefetch(res.items)
     } else {
       const seen = new Set(items.value.map((i) => i.id))
-      items.value.push(...res.items.filter((i) => !seen.has(i.id)))
+      const appended = res.items.filter((i) => !seen.has(i.id))
+      items.value.push(...appended)
+      triggerVideoCoverPrefetch(appended)
     }
     hasMore.value = res.hasMore
     warning.value = res.warning || ''
@@ -574,7 +604,7 @@ defineExpose({
       </div>
     </section>
 
-    <!-- 轻量化单行“继续观看”条 -->
+    <!-- 轻量化单行“继续观看”条（与漫画首页“继续阅读”像素级对齐） -->
     <div
       v-if="latestHistory.length > 0"
       data-swipe-ignore
@@ -589,15 +619,30 @@ defineExpose({
         v-for="h in latestHistory"
         :key="h.key"
         type="button"
-        class="flex items-center gap-1.5 rounded-lg bg-surface-panel hover:bg-surface-subtle transition shrink-0 cursor-pointer"
-        :class="isMobileApp ? 'px-2.5 py-1 max-w-[200px]' : 'px-3 py-1.5 gap-2 max-w-[240px]'"
+        class="flex items-center gap-1.5 rounded-lg bg-surface-panel hover:bg-surface-subtle border border-surface-border/60 transition shrink-0 cursor-pointer text-left"
+        :class="isMobileApp ? 'pl-1.5 pr-2 py-1 max-w-[220px]' : 'pl-2 pr-2.5 py-1.5 gap-2 max-w-[260px]'"
         @click="resumeHistory(h)"
       >
+        <img
+          v-if="h.poster"
+          :src="h.poster"
+          :alt="h.title"
+          loading="lazy"
+          class="w-5 h-7 rounded object-cover shrink-0 bg-surface-subtle"
+        />
         <span class="text-xs font-medium text-ink truncate">{{ h.title }}</span>
-        <span class="text-[11px] text-ink-faint shrink-0">
+        <span class="text-[11px] text-brand shrink-0">
           {{ h.episodeName }} · {{ Math.floor(h.positionSec / 60) }}:{{ String(Math.floor(h.positionSec % 60)).padStart(2, '0') }}
         </span>
         <ChevronRight class="w-3 h-3 text-ink-faint shrink-0" />
+      </button>
+      <button
+        type="button"
+        class="inline-flex items-center gap-0.5 text-[11px] text-ink-muted hover:text-brand shrink-0 pl-1 cursor-pointer"
+        @click="router.push({ path: '/library', query: { tab: 'history' } })"
+      >
+        <span>全部</span>
+        <ChevronRight class="w-3 h-3" />
       </button>
     </div>
 
@@ -653,10 +698,11 @@ defineExpose({
       "
     >
       <MediaCard
-        v-for="it in items"
+        v-for="(it, idx) in items"
         :key="it.id"
         :item="it"
         :compact="isMobileApp"
+        :eager="idx < 9"
         @select="openDetail"
         @play="quickPlay"
       />

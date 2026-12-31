@@ -2,7 +2,9 @@ import { ref } from 'vue'
 import type { DanmakuItem, MediaSummary, SourceLine } from '@shared/types'
 import { convertChinese } from '@shared/zhConvert'
 import { matchEpisodeIndexInLine } from '@shared/episodeMatch'
+import { router } from '../router'
 import { useAppStore } from '../stores/appStore'
+import { useOfflineStore } from '../stores/offlineStore'
 
 export const mobilePlaybackLoading = ref(false)
 export const mobilePlaybackStatus = ref('')
@@ -143,10 +145,18 @@ export async function launchMobileNativePlayback(
   const initialLine = liveLines[lineIdx]
   const initialEp = initialLine?.episodes[epIdx]
 
-  // 不需嗅探且已有线路时直接同步拼好代理播放 URL；需嗅探或暂无线路时交由原生页异步处理，保证 0 阻塞秒进
+  // 不需嗅探且已有线路时直接同步拼好代理播放 URL；若已存在本地离线缓存则直接零流量秒播本地流与弹幕
+  const offlineStore = useOfflineStore()
+  await offlineStore.init().catch(() => {})
+  const offlineHit = offlineStore.findCompletedVideo(mediaKey, epIdx)
   let playableUrl = ''
   let isHls = false
-  if (initialLine && initialEp && !initialEp.needsSniff && !initialLine.needsSniff) {
+  let initialOfflineDanmaku: DanmakuItem[] = []
+  if (offlineHit) {
+    playableUrl = offlineHit.localPlayUrl
+    isHls = offlineHit.isHls
+    initialOfflineDanmaku = await offlineStore.loadOfflineVideoDanmaku(offlineHit.task).catch(() => [])
+  } else if (initialLine && initialEp && !initialEp.needsSniff && !initialLine.needsSniff) {
     try {
       const res = await window.cinebox.getPlayableUrl({
         url: initialEp.url,
@@ -341,7 +351,7 @@ export async function launchMobileNativePlayback(
       danmakuShowScroll: appStore.settings?.danmakuShowScroll ?? true,
       danmakuColorEnabled: appStore.settings?.danmakuColorEnabled ?? true,
       danmakuOffsetSec: 0,
-      danmakuItems: [],
+      danmakuItems: initialOfflineDanmaku,
       playableUrl,
       referer: initialEp?.referer || initialLine?.referer,
       isHls,
@@ -431,6 +441,12 @@ export async function launchMobileNativePlayback(
           updatedAt: Date.now(),
           doubanId: media.doubanId
         })
+      }
+
+      // 播放器内可能刚刚新增了离线缓存任务，返回主界面后立即刷新快照以确保底栏「我的」角标实时更新
+      void offlineStore.refresh().catch(() => {})
+      if (result.openRoute && result.openRoute.startsWith('/')) {
+        void router.push(result.openRoute)
       }
     }
   } catch (err) {

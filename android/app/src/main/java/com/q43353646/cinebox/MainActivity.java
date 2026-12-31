@@ -4,6 +4,7 @@ import android.os.Bundle;
 import android.webkit.WebSettings;
 import com.getcapacitor.BridgeActivity;
 import com.q43353646.cinebox.player.NativePlayerActivity;
+import com.q43353646.cinebox.plugins.CineDownloadPlugin;
 import com.q43353646.cinebox.plugins.CineHttpPlugin;
 import com.q43353646.cinebox.plugins.CinePlayerPlugin;
 import com.q43353646.cinebox.plugins.CineProxyPlugin;
@@ -20,6 +21,7 @@ public class MainActivity extends BridgeActivity {
         registerPlugin(CineUpdaterPlugin.class);
         registerPlugin(CinePlayerPlugin.class);
         registerPlugin(CineWebBypassPlugin.class);
+        registerPlugin(CineDownloadPlugin.class);
         super.onCreate(savedInstanceState);
 
         if (getBridge() != null && getBridge().getWebView() != null) {

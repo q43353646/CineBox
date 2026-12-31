@@ -8,6 +8,7 @@ import {
   BookOpen,
   ChevronLeft,
   ChevronRight,
+  Download,
   Layers,
   List,
   Loader2,
@@ -28,14 +29,24 @@ import type {
 import { applyVeneraModifyImage } from '@core/comic/imageModifyCompat'
 import { CloudflareChallengeError } from '@core/comic/veneraRuntime'
 import { findMatchedComicChapterIndex, normalizeComicTitle } from '@shared/comicChapterMatch'
+import {
+  computeScrollAnchorDelta,
+  estimateDefaultPageHeight,
+  evaluateTailChapterGuard,
+  pickStableCurrentPage,
+  shouldKeepPageMounted
+} from '@shared/comicReaderGuard'
 import { isMobileApp } from '../bridge/env'
+import OfflineSelectModal from '../components/OfflineSelectModal.vue'
 import { useAppStore } from '../stores/appStore'
 import { useComicStore } from '../stores/comicStore'
+import { useOfflineStore } from '../stores/offlineStore'
 
 const route = useRoute()
 const router = useRouter()
 const appStore = useAppStore()
 const comicStore = useComicStore()
+const offlineStore = useOfflineStore()
 
 const sourceId = computed(() => String(route.query.sourceId || ''))
 const comicId = computed(() => String(route.query.comicId || ''))
@@ -46,6 +57,7 @@ const pages = ref<ComicImagePage[]>([])
 const resolvedUrls = ref<string[]>([])
 const pageStatuses = ref<Array<'pending' | 'loading' | 'loaded' | 'error'>>([])
 const pageHeights = ref<number[]>([])
+const pageMeasured = ref<boolean[]>([])
 
 const currentPage = ref(0)
 const loadingChapter = ref(false)
@@ -58,6 +70,8 @@ const showHud = ref(false)
 const showToc = ref(false)
 const showSettings = ref(false)
 const showAltDrawer = ref(false)
+const showOfflineModal = ref(false)
+const isCurrentChapterOffline = ref(false)
 const loadingAlts = ref(false)
 const switchingAlt = ref(false)
 const alternatives = ref<ComicSummary[]>([])
@@ -82,13 +96,17 @@ const verticalScrollRef = ref<HTMLElement | null>(null)
 const createdObjectUrls = new Set<string>()
 const preloadedSet = new Set<number>()
 const modifyInFlight = new Set<number>()
+const pageLoadStartedAt = new Map<number, number>()
+const autoRetriedPages = new Set<number>()
 let scrollRaf = 0
 let saveHistoryTimer: ReturnType<typeof setTimeout> | null = null
+let slowPageWatchdog: ReturnType<typeof setInterval> | null = null
 let activeChapterPrefetchToken = ''
 let nextChapterPrefetchedIdx = -1
 let autoNextTriggeredAt = 0
 let restoringTargetPage: number | null = null
 let restoringUntilMs = 0
+let suppressScrollUntilMs = 0
 
 const prefs = computed(() => comicStore.readerPrefs)
 const mode = computed<ComicReaderMode>(() => prefs.value.mode || 'vertical')
@@ -108,6 +126,14 @@ const totalChapters = computed(() => detail.value?.chapters.length || 0)
 const totalPages = computed(() => pages.value.length)
 const hasPrevChapter = computed(() => chapterIndex.value > 0)
 const hasNextChapter = computed(() => chapterIndex.value < totalChapters.value - 1)
+const tailGuard = computed(() => evaluateTailChapterGuard(pageStatuses.value, 3))
+const defaultVerticalPageHeight = computed(() => {
+  const hostW =
+    verticalScrollRef.value?.clientWidth ||
+    (typeof window !== 'undefined' ? window.innerWidth : 420)
+  const colW = isMobileApp ? hostW : (hostW * pageWidthPercent.value) / 100
+  return estimateDefaultPageHeight(colW)
+})
 
 const bgClass = computed(() => {
   if (bgTheme.value === 'paper') return 'bg-[#f4ecd8] text-[#2c2519]'
@@ -148,6 +174,8 @@ function revokeObjectUrls() {
   createdObjectUrls.clear()
   preloadedSet.clear()
   modifyInFlight.clear()
+  pageLoadStartedAt.clear()
+  autoRetriedPages.clear()
 }
 
 function resetZoom() {
@@ -157,7 +185,37 @@ function resetZoom() {
 }
 
 function isPageMountedInVertical(idx: number): boolean {
-  return Math.abs(idx - currentPage.value) <= 6
+  return shouldKeepPageMounted(idx, currentPage.value, Boolean(pageMeasured.value[idx]), 10)
+}
+
+function getVerticalPageContainerStyle(idx: number): Record<string, string> | undefined {
+  const mounted = isPageMountedInVertical(idx)
+  const status = pageStatuses.value[idx] || 'pending'
+  // 只要未卸载且已真实加载出图，由图片自然撑开（已记录精确高度）；否则锁死固定高度，彻底杜绝 0px 塌陷与末页挤在一起
+  if (mounted && status === 'loaded') {
+    return undefined
+  }
+  const h = pageHeights.value[idx] || defaultVerticalPageHeight.value
+  return {
+    height: `${h}px`,
+    minHeight: `${h}px`
+  }
+}
+
+function markVisibleLoadStart(anchorIdx: number) {
+  const now = Date.now()
+  const from = Math.max(0, anchorIdx - 1)
+  const to = Math.min(totalPages.value - 1, anchorIdx + 4)
+  for (let i = from; i <= to; i++) {
+    if (pageStatuses.value[i] !== 'loaded' && pageStatuses.value[i] !== 'error') {
+      if (!pageLoadStartedAt.has(i)) {
+        pageLoadStartedAt.set(i, now)
+      }
+      if (pageStatuses.value[i] === 'pending') {
+        pageStatuses.value[i] = 'loading'
+      }
+    }
+  }
 }
 
 async function ensurePageReady(idx: number) {
@@ -210,6 +268,7 @@ async function ensurePageReady(idx: number) {
 }
 
 function preloadAround(anchorIdx: number) {
+  markVisibleLoadStart(anchorIdx)
   // 1. 触发本地代理原生 8-10 路高并发预拉（绕过 WebView 6 连接上限），预拉往后 12 页
   const nativeAhead = Math.min(16, Math.max(8, prefs.value.preloadCount || 12))
   const batchPages = pages.value.slice(anchorIdx, Math.min(totalPages.value, anchorIdx + nativeAhead + 1))
@@ -298,16 +357,35 @@ async function loadChapter(targetIdx: number, initialPage = 0) {
   resolvedUrls.value = []
   pageStatuses.value = []
   pageHeights.value = []
+  pageMeasured.value = []
   currentPage.value = 0
 
   try {
-    const list = await comicStore.loadChapterImages(d.sourceId, d.id, ch.id, d.extra)
+    // 全局离线优先：若该话已完整缓存在本地，直接零流量秒读本地原图（断网同样可用）
+    await offlineStore.init()
+    const offlineTask = offlineStore.findCompletedComicChapter(d.sourceId, d.id, ch.id)
+    let list: ComicImagePage[] = []
+    if (offlineTask) {
+      const localPages = await offlineStore.loadOfflineComicPages(offlineTask)
+      if (localPages && localPages.length > 0) {
+        list = localPages
+        isCurrentChapterOffline.value = true
+      }
+    }
+    if (list.length === 0) {
+      isCurrentChapterOffline.value = false
+      list = await comicStore.loadChapterImages(d.sourceId, d.id, ch.id, d.extra)
+    }
     pages.value = list
-    resolvedUrls.value = list.map((p) =>
-      p.modifyImageScript ? '' : comicStore.resolvePageProxyUrl(p, d.sourceId)
-    )
+    resolvedUrls.value = list.map((p) => {
+      if (p.modifyImageScript) return ''
+      if (p.url.includes('/offline/')) return p.url
+      return comicStore.resolvePageProxyUrl(p, d.sourceId)
+    })
     pageStatuses.value = list.map(() => 'pending')
-    pageHeights.value = list.map(() => 720)
+    const initH = defaultVerticalPageHeight.value
+    pageHeights.value = list.map(() => initH)
+    pageMeasured.value = list.map(() => false)
     const targetPage = Math.min(Math.max(0, initialPage), Math.max(0, list.length - 1))
     currentPage.value = targetPage
 
@@ -354,14 +432,47 @@ async function loadChapter(targetIdx: number, initialPage = 0) {
 async function initReader() {
   if (!sourceId.value || !comicId.value) return
   await comicStore.init()
+  await offlineStore.init()
   loadingChapter.value = true
   errorMsg.value = ''
   try {
-    const loaded = await comicStore.loadDetail(sourceId.value, comicId.value)
+    let loaded: ComicDetail
+    const offlineTaskId = String(route.query.offlineTaskId || '')
+    try {
+      loaded = await comicStore.loadDetail(sourceId.value, comicId.value)
+    } catch (onlineErr) {
+      // 断网或源站不可达时，自动用本地已离线缓存的同本章节构建完整可翻章目录
+      const siblings = offlineStore.completedComicTasks
+        .filter((t) => t.sourceId === sourceId.value && t.meta.comicId === comicId.value)
+        .sort((a, b) => (a.meta.chapterIndex ?? 0) - (b.meta.chapterIndex ?? 0))
+      const anchor = (offlineTaskId ? siblings.find((t) => t.id === offlineTaskId) : siblings[0]) || siblings[0]
+      if (!anchor) throw onlineErr
+      loaded = {
+        id: comicId.value,
+        sourceId: sourceId.value,
+        sourceName: `${anchor.sourceName} · 已离线`,
+        title: anchor.title,
+        cover: anchor.coverRelPath ? offlineStore.buildOfflineUrl(anchor.coverRelPath) : anchor.cover,
+        coverReferer: anchor.coverReferer,
+        description: '本地离线缓存章节（断网可读）',
+        chapters: siblings.map((t, i) => ({
+          id: t.meta.chapterId || '',
+          title: t.subTitle,
+          index: i
+        }))
+      }
+    }
     detail.value = loaded
     const qChRaw = route.query.chapterIndex
     const qPageRaw = route.query.pageIndex
-    const chIdx = Number.isFinite(Number(qChRaw)) ? Number(qChRaw) : 0
+    let chIdx = Number.isFinite(Number(qChRaw)) ? Number(qChRaw) : 0
+    if (offlineTaskId && loaded.chapters.length > 0) {
+      const targetTask = offlineStore.completedComicTasks.find((t) => t.id === offlineTaskId)
+      const matched = targetTask
+        ? loaded.chapters.findIndex((c) => c.id === targetTask.meta.chapterId)
+        : -1
+      if (matched >= 0) chIdx = matched
+    }
     let pageIdx = qPageRaw !== undefined && qPageRaw !== '' && Number.isFinite(Number(qPageRaw))
       ? Number(qPageRaw)
       : -1
@@ -409,6 +520,11 @@ function onVerticalScroll() {
     const container = verticalScrollRef.value
     if (!container || pages.value.length === 0) return
 
+    // 滚动锚点补偿瞬间的合成 scroll 事件忽略，避免页码抖动
+    if (Date.now() < suppressScrollUntilMs) {
+      return
+    }
+
     // 断点页码恢复保护期内，禁止首帧 scrollTop=0 将已恢复的第 N 页误覆盖回第 1 页
     if (restoringTargetPage !== null) {
       if (Date.now() < restoringUntilMs) {
@@ -422,27 +538,24 @@ function onVerticalScroll() {
       restoringTargetPage = null
     }
 
-    const scrollMid = container.scrollTop + container.clientHeight * 0.35
     const nodes = container.querySelectorAll<HTMLElement>('[data-comic-page]')
-    let bestIdx = currentPage.value
+    const rects: Array<{ idx: number; top: number; height: number }> = []
     for (const node of nodes) {
-      const top = node.offsetTop
-      const bottom = top + node.offsetHeight
-      if (scrollMid >= top && scrollMid <= bottom) {
-        bestIdx = Number(node.dataset.comicPage || 0)
-        break
-      }
+      const idx = Number(node.dataset.comicPage || 0)
+      rects.push({ idx, top: node.offsetTop, height: node.offsetHeight })
     }
+    const bestIdx = pickStableCurrentPage(rects, container.scrollTop, container.clientHeight, currentPage.value)
     if (bestIdx !== currentPage.value) {
       currentPage.value = bestIdx
       preloadAround(bestIdx)
       scheduleSaveHistory()
     }
-    // 可选功能：开启「条漫自动无缝切下一话」且滚到最底部时自动切入下一话
+    // 可选功能：开启「条漫自动无缝切下一话」且章末所有页加载完成后才允许自动切下一话，绝不跳过未加载页
     if (
       autoNextVertical.value &&
       hasNextChapter.value &&
       totalPages.value > 0 &&
+      !tailGuard.value.blockAutoNext &&
       container.scrollTop + container.clientHeight >= container.scrollHeight - 24 &&
       Date.now() - autoNextTriggeredAt > 1800
     ) {
@@ -453,28 +566,120 @@ function onVerticalScroll() {
 }
 
 function onImageLoaded(idx: number, evt: Event) {
+  const img = evt.target as HTMLImageElement | null
+  const container = verticalScrollRef.value
+  const pageEl = container?.querySelector<HTMLElement>(`[data-comic-page="${idx}"]`) || null
+  const prevH = pageHeights.value[idx] || defaultVerticalPageHeight.value
+
+  // 在 DOM 高度变化前记录当前阅读锚点页的精确视口相对位置（数学级 0 像素位移补偿）
+  const anchorIdx = currentPage.value
+  const anchorEl =
+    mode.value === 'vertical' && container
+      ? container.querySelector<HTMLElement>(`[data-comic-page="${anchorIdx}"]`)
+      : null
+  const anchorBeforeTop = anchorEl ? anchorEl.getBoundingClientRect().top : null
+
+  let nextH = prevH
+  if (img) {
+    const colW =
+      pageEl?.clientWidth ||
+      img.parentElement?.clientWidth ||
+      (container ? (isMobileApp ? container.clientWidth : (container.clientWidth * pageWidthPercent.value) / 100) : 420)
+    if (img.naturalWidth > 0 && img.naturalHeight > 0 && colW > 60) {
+      nextH = Math.max(80, Math.round((colW * img.naturalHeight) / img.naturalWidth))
+    } else if (img.offsetHeight > 60) {
+      nextH = img.offsetHeight
+    }
+  }
+
+  const pageTop = pageEl?.offsetTop ?? 0
+  const fallbackDelta =
+    mode.value === 'vertical' && container && restoringTargetPage === null
+      ? computeScrollAnchorDelta(idx, anchorIdx, pageTop, container.scrollTop, prevH, nextH)
+      : 0
+
+  pageHeights.value[idx] = nextH
+  pageMeasured.value[idx] = true
   pageStatuses.value[idx] = 'loaded'
-  const img = evt.target as HTMLImageElement
-  if (img && img.offsetHeight > 60) {
-    const prevH = pageHeights.value[idx] || 720
-    pageHeights.value[idx] = img.offsetHeight
+  pageLoadStartedAt.delete(idx)
+
+  if (mode.value === 'vertical' && container) {
     // 断点恢复窗口内，若目标页或上方邻近图高度变化，立即重锚防止页面漂移
     if (
-      mode.value === 'vertical' &&
       restoringTargetPage !== null &&
       Date.now() < restoringUntilMs &&
       idx <= restoringTargetPage &&
-      Math.abs(img.offsetHeight - prevH) > 4
+      Math.abs(nextH - prevH) > 4
     ) {
-      scrollToVerticalPage(restoringTargetPage)
+      void nextTick(() => scrollToVerticalPage(restoringTargetPage!))
+    } else if (idx < anchorIdx && (anchorBeforeTop !== null || fallbackDelta !== 0)) {
+      // 视口上方图片高度变化：以真实 DOM 渲染前后锚点位移精确补偿 scrollTop，锁死画面 0 像素漂移
+      suppressScrollUntilMs = Date.now() + 120
+      void nextTick(() => {
+        const c = verticalScrollRef.value
+        if (!c) return
+        const elNow = c.querySelector<HTMLElement>(`[data-comic-page="${anchorIdx}"]`)
+        const exactShift =
+          elNow && anchorBeforeTop !== null
+            ? Math.round(elNow.getBoundingClientRect().top - anchorBeforeTop)
+            : fallbackDelta
+        if (Math.abs(exactShift) >= 1) {
+          c.scrollTop = Math.max(0, c.scrollTop + exactShift)
+        }
+      })
     }
   }
+}
+
+function onImageError(idx: number) {
+  pageLoadStartedAt.delete(idx)
+  // 首次单图失败自动静默重试一次（带时间戳刷新），二次失败才展示手动重试卡
+  if (!autoRetriedPages.has(idx)) {
+    autoRetriedPages.add(idx)
+    retryPage(idx)
+    return
+  }
+  pageStatuses.value[idx] = 'error'
+}
+
+function retryTailUnfinishedPages() {
+  const start = Math.max(0, totalPages.value - 3)
+  for (let i = start; i < totalPages.value; i++) {
+    if (pageStatuses.value[i] !== 'loaded') {
+      retryPage(i)
+    }
+  }
+}
+
+function startSlowPageWatchdog() {
+  if (slowPageWatchdog) clearInterval(slowPageWatchdog)
+  slowPageWatchdog = setInterval(() => {
+    if (loadingChapter.value || totalPages.value === 0) return
+    const now = Date.now()
+    const from = Math.max(0, currentPage.value)
+    const to = Math.min(totalPages.value - 1, currentPage.value + 3)
+    for (let i = from; i <= to; i++) {
+      const st = pageStatuses.value[i]
+      if (st === 'loaded' || st === 'error') continue
+      const started = pageLoadStartedAt.get(i)
+      if (!started) {
+        pageLoadStartedAt.set(i, now)
+        continue
+      }
+      if (now - started >= 5200 && !autoRetriedPages.has(i)) {
+        autoRetriedPages.add(i)
+        pageLoadStartedAt.set(i, now)
+        retryPage(i)
+      }
+    }
+  }, 1800)
 }
 
 function retryPage(idx: number) {
   const page = pages.value[idx]
   if (!page) return
   pageStatuses.value[idx] = 'loading'
+  pageLoadStartedAt.set(idx, Date.now())
   if (page.modifyImageScript) {
     resolvedUrls.value[idx] = ''
     void ensurePageReady(idx)
@@ -806,6 +1011,7 @@ onMounted(() => {
   if (Capacitor.isNativePlatform()) {
     StatusBar.hide().catch(() => {})
   }
+  startSlowPageWatchdog()
   void initReader()
 })
 
@@ -815,6 +1021,7 @@ onBeforeUnmount(() => {
   window.removeEventListener('pagehide', flushSaveHistoryNow)
   document.removeEventListener('visibilitychange', onVisibilityChange)
   if (saveHistoryTimer) clearTimeout(saveHistoryTimer)
+  if (slowPageWatchdog) clearInterval(slowPageWatchdog)
   if (scrollRaf) cancelAnimationFrame(scrollRaf)
   revokeObjectUrls()
   if (Capacitor.isNativePlatform()) {
@@ -893,6 +1100,7 @@ onBeforeUnmount(() => {
       v-else-if="mode === 'vertical'"
       ref="verticalScrollRef"
       class="w-full h-full overflow-y-auto overflow-x-hidden"
+      style="overflow-anchor: none"
       @scroll.passive="onVerticalScroll"
       @wheel.passive="releaseRestoreLock"
       @touchmove.passive="releaseRestoreLock"
@@ -909,26 +1117,36 @@ onBeforeUnmount(() => {
           v-for="(p, idx) in pages"
           :key="`${chapterIndex}-${idx}`"
           :data-comic-page="idx"
-          class="w-full relative flex items-center justify-center"
-          :style="!isPageMountedInVertical(idx) ? { height: `${pageHeights[idx] || 720}px` } : undefined"
+          class="w-full relative flex items-center justify-center overflow-hidden"
+          :style="getVerticalPageContainerStyle(idx)"
         >
           <template v-if="isPageMountedInVertical(idx)">
             <img
               v-if="resolvedUrls[idx] && pageStatuses[idx] !== 'error'"
               :src="resolvedUrls[idx]"
               :alt="`第 ${idx + 1} 页`"
-              :fetchpriority="idx >= currentPage && idx <= currentPage + 2 ? 'high' : 'auto'"
+              :fetchpriority="idx >= currentPage && idx <= currentPage + 3 ? 'high' : 'auto'"
               decoding="async"
-              class="w-full h-auto block select-none"
+              class="w-full block select-none transition-opacity duration-200"
+              :class="
+                pageStatuses[idx] === 'loaded'
+                  ? 'h-auto opacity-100'
+                  : 'absolute inset-0 h-full object-contain opacity-0 pointer-events-none'
+              "
               draggable="false"
               @load="onImageLoaded(idx, $event)"
-              @error="pageStatuses[idx] = 'error'"
+              @error="onImageError(idx)"
             />
             <div
-              v-else-if="pageStatuses[idx] === 'error'"
-              class="w-full py-16 flex flex-col items-center justify-center gap-2 bg-black/20 text-xs"
+              v-if="pageStatuses[idx] === 'error'"
+              class="w-full h-full flex flex-col items-center justify-center gap-2.5 text-xs border-b"
+              :class="
+                bgTheme === 'dark'
+                  ? 'bg-white/[0.04] text-white/80 border-white/[0.06]'
+                  : 'bg-black/[0.03] text-black/70 border-black/[0.06]'
+              "
             >
-              <span class="opacity-70">第 {{ idx + 1 }} 页加载失败</span>
+              <span class="opacity-80">第 {{ idx + 1 }} / {{ totalPages }} 页加载失败</span>
               <button
                 type="button"
                 class="px-3.5 py-1.5 rounded-full bg-brand text-white text-xs font-semibold inline-flex items-center gap-1 cursor-pointer"
@@ -939,39 +1157,81 @@ onBeforeUnmount(() => {
               </button>
             </div>
             <div
-              v-else
-              class="w-full h-[460px] flex items-center justify-center text-xs opacity-50"
+              v-else-if="pageStatuses[idx] !== 'loaded'"
+              class="w-full h-full flex flex-col items-center justify-center gap-2.5 text-xs border-b"
+              :class="
+                bgTheme === 'dark'
+                  ? 'bg-white/[0.03] text-white/60 border-white/[0.05]'
+                  : 'bg-black/[0.03] text-black/50 border-black/[0.06]'
+              "
             >
-              <Loader2 class="w-5 h-5 animate-spin mr-2" />
-              <span>第 {{ idx + 1 }} 页...</span>
+              <Loader2 class="w-5 h-5 animate-spin text-brand" />
+              <span>第 {{ idx + 1 }} / {{ totalPages }} 页加载中...</span>
             </div>
           </template>
+          <div
+            v-else
+            class="w-full h-full flex items-center justify-center text-[11px] opacity-30"
+          >
+            第 {{ idx + 1 }} 页
+          </div>
         </div>
 
-        <!-- 章节末尾自然衔接栏 -->
+        <!-- 章节末尾自然衔接栏（带末页未加载护栏，杜绝未读完末页误导跳转下一话） -->
         <div class="w-full py-10 px-4 flex flex-col items-center gap-3 text-center">
-          <p class="text-xs opacity-65">
-            本话已读完 · {{ currentChapter?.title }}
-          </p>
-          <div class="flex items-center gap-3">
-            <button
-              v-if="hasPrevChapter"
-              type="button"
-              class="px-4 py-2 rounded-full bg-white/10 hover:bg-white/20 text-xs font-medium cursor-pointer"
-              @click.stop="loadChapter(chapterIndex - 1, 0)"
-            >
-              上一话
-            </button>
-            <button
-              v-if="hasNextChapter"
-              type="button"
-              class="px-5 py-2 rounded-full bg-brand hover:bg-brand-hover text-white text-xs font-semibold cursor-pointer"
-              @click.stop="loadChapter(chapterIndex + 1, 0)"
-            >
-              继续看下一话
-            </button>
-            <span v-else class="text-xs opacity-55">已是最新一话</span>
-          </div>
+          <template v-if="tailGuard.ready">
+            <p class="text-xs opacity-65">
+              本话已读完 · {{ currentChapter?.title }}
+            </p>
+            <div class="flex items-center gap-3">
+              <button
+                v-if="hasPrevChapter"
+                type="button"
+                class="px-4 py-2 rounded-full bg-white/10 hover:bg-white/20 text-xs font-medium cursor-pointer"
+                @click.stop="loadChapter(chapterIndex - 1, 0)"
+              >
+                上一话
+              </button>
+              <button
+                v-if="hasNextChapter"
+                type="button"
+                class="px-5 py-2 rounded-full bg-brand hover:bg-brand-hover text-white text-xs font-semibold cursor-pointer"
+                @click.stop="loadChapter(chapterIndex + 1, 0)"
+              >
+                继续看下一话
+              </button>
+              <span v-else class="text-xs opacity-55">已是最新一话</span>
+            </div>
+          </template>
+          <template v-else>
+            <div class="flex items-center gap-2 text-xs opacity-80">
+              <Loader2 v-if="tailGuard.pendingPages.length > 0" class="w-4 h-4 animate-spin text-brand" />
+              <span v-if="tailGuard.pendingPages.length > 0">
+                本章最后第 {{ tailGuard.pendingPages.join('、') }} 页正在加载，暂未完结
+              </span>
+              <span v-else>
+                本章最后第 {{ tailGuard.errorPages.join('、') }} 页加载失败
+              </span>
+            </div>
+            <div class="flex items-center gap-3">
+              <button
+                type="button"
+                class="px-4 py-2 rounded-full bg-brand hover:bg-brand-hover text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+                @click.stop="retryTailUnfinishedPages"
+              >
+                <RefreshCw class="w-3.5 h-3.5" />
+                <span>重试未加载页</span>
+              </button>
+              <button
+                v-if="hasNextChapter"
+                type="button"
+                class="px-3.5 py-2 rounded-full bg-white/10 hover:bg-white/20 text-[11px] opacity-70 hover:opacity-100 cursor-pointer"
+                @click.stop="loadChapter(chapterIndex + 1, 0)"
+              >
+                跳过并进入下一话
+              </button>
+            </div>
+          </template>
         </div>
       </div>
     </div>
@@ -1077,7 +1337,15 @@ onBeforeUnmount(() => {
           <ArrowLeft class="w-5 h-5" />
         </button>
         <div class="min-w-0">
-          <p class="text-xs sm:text-sm font-bold truncate">{{ detail?.title || '阅读器' }}</p>
+          <p class="text-xs sm:text-sm font-bold truncate flex items-center gap-1.5">
+            <span class="truncate">{{ detail?.title || '阅读器' }}</span>
+            <span
+              v-if="isCurrentChapterOffline"
+              class="px-1.5 py-0.5 rounded bg-emerald-500/25 text-emerald-300 text-[10px] font-semibold shrink-0"
+            >
+              已离线
+            </span>
+          </p>
           <p class="text-[11px] text-white/70 truncate">
             {{ currentChapter?.title || '' }} · {{ detail?.sourceName }}
           </p>
@@ -1085,6 +1353,14 @@ onBeforeUnmount(() => {
       </div>
 
       <div class="flex items-center gap-1.5 shrink-0">
+        <button
+          type="button"
+          class="h-8 px-3 rounded-full bg-white/15 hover:bg-brand border border-white/20 text-white text-xs font-medium inline-flex items-center gap-1.5 transition cursor-pointer"
+          @click="showOfflineModal = true"
+        >
+          <Download class="w-3.5 h-3.5" />
+          <span>缓存</span>
+        </button>
         <button
           type="button"
           class="h-8 px-3 rounded-full bg-white/15 hover:bg-brand border border-white/20 text-white text-xs font-medium inline-flex items-center gap-1.5 transition cursor-pointer"
@@ -1394,5 +1670,12 @@ onBeforeUnmount(() => {
         </div>
       </div>
     </div>
+
+    <OfflineSelectModal
+      :visible="showOfflineModal"
+      mode="comic"
+      :comic-detail="detail"
+      @close="showOfflineModal = false"
+    />
   </div>
 </template>

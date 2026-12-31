@@ -13,6 +13,7 @@ import { WebRuleEngine, destroyWebRuleEngineAgents } from './services/webRuleEng
 import { LocalStore } from './store/localStore'
 import { AppUpdaterManager } from './updater/autoUpdater'
 import { ComicHostBridge } from './services/comicHostBridge'
+import { OfflineDownloadManager } from './services/offlineDownloadManager'
 
 const gotTheLock = app.requestSingleInstanceLock()
 if (!gotTheLock) {
@@ -23,6 +24,7 @@ let mainWindow: BrowserWindow | null = null
 let tray: Tray | null = null
 let activeStreamSniffer: StreamSniffer | null = null
 let activeComicBridge: ComicHostBridge | null = null
+let activeOfflineManager: OfflineDownloadManager | null = null
 let autoUpdateTimer: ReturnType<typeof setTimeout> | null = null
 let exitCleanedUp = false
 const proxy = new LocalStreamProxy()
@@ -51,6 +53,11 @@ function cleanupBeforeExit(destroyWindows = false): void {
   }
   try {
     activeComicBridge?.destroy()
+  } catch {
+    // ignore
+  }
+  try {
+    activeOfflineManager?.dispose()
   } catch {
     // ignore
   }
@@ -189,6 +196,23 @@ app.whenReady().then(async () => {
     // 仅提前释放阻塞退出的后台资源（代理套接字/托盘/嗅探窗/连接池），窗口交由 quitAndInstall 拉起安装器后立即销毁
     cleanupBeforeExit(false)
   })
+  const offlineManager = new OfflineDownloadManager(app.getPath('userData'), {
+    streamSniffer,
+    danmakuManager,
+    comicBridge,
+    customRootDir: store.getSettings().offlineDownloadDir || undefined,
+    onRootDirChanged: (newRootDir) => {
+      proxy.configureOfflineRoot(newRootDir)
+      store.updateSettings({ offlineDownloadDir: newRootDir })
+    },
+    onStateChange: (snapshot) => {
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        mainWindow.webContents.send('offline:state', snapshot)
+      }
+    }
+  })
+  activeOfflineManager = offlineManager
+  proxy.configureOfflineRoot(offlineManager.getOfflineRootDir())
 
   registerIpcHandlers({
     getWindow: () => mainWindow,
@@ -202,7 +226,8 @@ app.whenReady().then(async () => {
     detailService,
     danmakuManager,
     updater,
-    comicBridge
+    comicBridge,
+    offlineManager
   })
 
   mainWindow = createWindow(store)

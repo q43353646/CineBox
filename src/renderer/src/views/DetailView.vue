@@ -5,6 +5,7 @@ import { exitMediaView } from '../router'
 import {
   ArrowLeft,
   ChevronRight,
+  Download,
   ExternalLink,
   Globe,
   Heart,
@@ -24,6 +25,7 @@ import type {
   SourceLine
 } from '@shared/types'
 import MediaCard from '../components/MediaCard.vue'
+import OfflineSelectModal from '../components/OfflineSelectModal.vue'
 import { isMobileApp } from '../bridge/env'
 import { launchMobileNativePlayback } from '../bridge/mobilePlayerLauncher'
 import { useAppStore } from '../stores/appStore'
@@ -39,6 +41,7 @@ const activeTab = ref<DetailTab>('overview')
 const detail = ref<MediaDetail | null>(null)
 const detailLoading = ref(false)
 const introExpanded = ref(false)
+const showOfflineModal = ref(false)
 
 // 后台两段渐进聚合线路（第 1 段 MacCMS 秒出，第 2 段按类型智能追加网页高清源）
 const lines = ref<SourceLine[]>([])
@@ -478,6 +481,16 @@ onMounted(() => {
               >
                 <Heart class="w-3.5 h-3.5 shrink-0" :class="{ 'fill-current': isFavorited }" />
                 <span>{{ isFavorited ? '已追剧' : '未追' }}</span>
+              </button>
+
+              <button
+                v-if="lines.length > 0"
+                type="button"
+                class="inline-flex items-center gap-1.5 px-4 py-2 rounded-full bg-surface-panel border border-surface-border hover:border-brand hover:text-brand text-xs font-semibold text-ink whitespace-nowrap shrink-0 transition shadow-soft cursor-pointer"
+                @click="showOfflineModal = true"
+              >
+                <Download class="w-3.5 h-3.5 shrink-0" />
+                <span>离线缓存</span>
               </button>
 
               <span class="text-xs text-ink-muted">
@@ -931,5 +944,16 @@ onMounted(() => {
         </span>
       </button>
     </div>
+
+    <OfflineSelectModal
+      :visible="showOfflineModal"
+      mode="video"
+      :media-key="mediaKey"
+      :media-title="detail?.title || target?.title || ''"
+      :media-poster="detail?.poster || target?.poster || ''"
+      :video-lines="lines"
+      :initial-line-index="selectedLineIdx"
+      @close="showOfflineModal = false"
+    />
   </div>
 </template>

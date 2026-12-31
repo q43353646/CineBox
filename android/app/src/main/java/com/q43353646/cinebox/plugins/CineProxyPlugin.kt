@@ -5,6 +5,7 @@ import com.getcapacitor.Plugin
 import com.getcapacitor.PluginCall
 import com.getcapacitor.PluginMethod
 import com.getcapacitor.annotation.CapacitorPlugin
+import java.io.File
 
 @CapacitorPlugin(name = "CineProxy")
 class CineProxyPlugin : Plugin() {
@@ -12,6 +13,9 @@ class CineProxyPlugin : Plugin() {
     override fun load() {
         super.load()
         try {
+            // 冷启动即激活独立封面/漫画磁盘缓存与 /offline/ 离线伺服根目录
+            LocalStreamProxyServer.configureDiskCache(context.cacheDir)
+            LocalStreamProxyServer.setOfflineRootDir(File(context.filesDir, "cinebox-offline"))
             LocalStreamProxyServer.start()
         } catch (_: Exception) {
             // lazy retry in start()

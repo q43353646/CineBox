@@ -1,11 +1,12 @@
 <script setup lang="ts">
-import { ref } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { Play, Star } from 'lucide-vue-next'
 import type { MediaSummary } from '@shared/types'
 
-defineProps<{
+const props = defineProps<{
   item: MediaSummary
   compact?: boolean
+  eager?: boolean
 }>()
 
 defineEmits<{
@@ -14,6 +15,33 @@ defineEmits<{
 }>()
 
 const imgError = ref(false)
+const imgLoaded = ref(false)
+const retryCount = ref(0)
+
+watch(
+  () => props.item.poster,
+  () => {
+    imgError.value = false
+    imgLoaded.value = false
+    retryCount.value = 0
+  }
+)
+
+const resolvedSrc = computed(() => {
+  const base = props.item.poster || ''
+  if (!base) return ''
+  if (retryCount.value === 0) return base
+  const sep = base.includes('?') ? '&' : '?'
+  return `${base}${sep}_r=${retryCount.value}`
+})
+
+function onImgError() {
+  if (retryCount.value < 1) {
+    retryCount.value += 1
+    return
+  }
+  imgError.value = true
+}
 </script>
 
 <template>
@@ -27,12 +55,20 @@ const imgError = ref(false)
       :class="compact ? 'aspect-[2/3] rounded-lg' : 'aspect-[3/4] rounded-xl'"
     >
       <img
-        v-if="item.poster && !imgError"
-        :src="item.poster"
+        v-if="resolvedSrc && !imgError"
+        :src="resolvedSrc"
         :alt="item.title"
-        loading="lazy"
-        class="w-full h-full object-cover transition-transform duration-300 group-hover:scale-[1.04]"
-        @error="imgError = true"
+        :loading="eager ? 'eager' : 'lazy'"
+        :fetchpriority="eager ? 'high' : 'auto'"
+        decoding="async"
+        class="w-full h-full object-cover transition-all duration-300 group-hover:scale-[1.04]"
+        :class="imgLoaded ? 'opacity-100' : 'opacity-0'"
+        @load="imgLoaded = true"
+        @error="onImgError"
+      />
+      <div
+        v-if="resolvedSrc && !imgError && !imgLoaded"
+        class="absolute inset-0 bg-surface-subtle animate-pulse pointer-events-none"
       />
       <div
         v-else

@@ -12,6 +12,7 @@ import {
   ArrowLeft,
   Bookmark,
   BookmarkCheck,
+  Download,
   ExternalLink,
   FastForward,
   FileUp,
@@ -37,7 +38,9 @@ import type {
   SourceLine,
   StreamProbeCandidate
 } from '@shared/types'
+import OfflineSelectModal from '../components/OfflineSelectModal.vue'
 import { useAppStore } from '../stores/appStore'
+import { useOfflineStore } from '../stores/offlineStore'
 import { usePlayerStore } from '../stores/playerStore'
 import { isNativeAndroid } from '../bridge/env'
 import { convertChinese } from '@shared/zhConvert'
@@ -64,7 +67,10 @@ import { heightToResolutionLabel, resolveLineQualityText } from '@shared/videoRe
 
 const router = useRouter()
 const appStore = useAppStore()
+const offlineStore = useOfflineStore()
 const playerStore = usePlayerStore()
+const showOfflineModal = ref(false)
+const playingOfflineLocal = ref(false)
 
 const playerContainer = ref<HTMLDivElement | null>(null)
 const rightTab = ref<'episodes' | 'danmaku' | 'info'>('episodes')
@@ -1010,25 +1016,49 @@ async function initPlayerForCurrentEpisode(seekSec = 0) {
   const needsSniff = Boolean(ep.needsSniff || line.needsSniff)
   let playableUrl = ''
   let isHls = false
+  playingOfflineLocal.value = false
 
-  try {
-    if (needsSniff) sniffingStream.value = true
-    const resolved = await window.cinebox.getPlayableUrl({
-      url: ep.url,
-      adFilter: adFilterOn.value,
-      referer: ep.referer || line.referer,
-      needsSniff,
-      requiresProxy: Boolean(line.requiresProxy)
-    })
-    playableUrl = resolved.playableUrl
-    currentResolvedRawUrl = resolved.resolvedRawUrl
-    isHls = resolved.isHls
-  } catch (err) {
-    sniffingStream.value = false
-    handleFatalPlaybackError((err as Error).message || '网页流嗅探失败')
-    return
-  } finally {
-    sniffingStream.value = false
+  // 全局离线优先：若该集本身是本地离线地址或本地已有完整离线缓存，零流量秒播并优先加载本地弹幕
+  await offlineStore.init()
+  const offlineHit = session.value
+    ? offlineStore.findCompletedVideo(session.value.key, activeEpIdx.value)
+    : null
+  const directIsOffline = ep.url.includes('/offline/')
+
+  if (directIsOffline || offlineHit) {
+    playableUrl = directIsOffline ? ep.url : offlineHit!.localPlayUrl
+    currentResolvedRawUrl = playableUrl
+    isHls = directIsOffline ? ep.url.toLowerCase().includes('.m3u8') : offlineHit!.isHls
+    playingOfflineLocal.value = true
+    if (offlineHit) {
+      void offlineStore.loadOfflineVideoDanmaku(offlineHit.task).then(async (dm) => {
+        if (dm.length > 0 && playingOfflineLocal.value) {
+          rawDanmaku.value = dm
+          danmakuProviderLabel.value = '本地离线弹幕'
+          await applyDanmakuToPlayer()
+        }
+      })
+    }
+  } else {
+    try {
+      if (needsSniff) sniffingStream.value = true
+      const resolved = await window.cinebox.getPlayableUrl({
+        url: ep.url,
+        adFilter: adFilterOn.value,
+        referer: ep.referer || line.referer,
+        needsSniff,
+        requiresProxy: Boolean(line.requiresProxy)
+      })
+      playableUrl = resolved.playableUrl
+      currentResolvedRawUrl = resolved.resolvedRawUrl
+      isHls = resolved.isHls
+    } catch (err) {
+      sniffingStream.value = false
+      handleFatalPlaybackError((err as Error).message || '网页流嗅探失败')
+      return
+    } finally {
+      sniffingStream.value = false
+    }
   }
 
   // Android 移动端走原生 Media3 ExoPlayer Activity（支持手势/2x长按/画中画/60fps Canvas 弹幕）
@@ -1877,6 +1907,17 @@ onBeforeUnmount(async () => {
           </button>
 
           <button
+            v-if="session && session.lines.length > 0"
+            type="button"
+            title="离线缓存选集"
+            class="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-surface-subtle border border-surface-border hover:border-brand text-[11px] text-ink transition cursor-pointer"
+            @click="showOfflineModal = true"
+          >
+            <Download class="w-3.5 h-3.5" />
+            <span>{{ playingOfflineLocal ? '已离线 · 缓存' : '缓存' }}</span>
+          </button>
+
+          <button
             title="调用本地 PotPlayer/MPV/VLC 播放"
             class="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-surface-subtle border border-surface-border hover:border-brand text-[11px] text-ink transition"
             @click="openInExternalPlayer"
@@ -2513,5 +2554,16 @@ onBeforeUnmount(async () => {
         </div>
       </div>
     </aside>
+
+    <OfflineSelectModal
+      :visible="showOfflineModal"
+      mode="video"
+      :media-key="session?.key || ''"
+      :media-title="session?.title || ''"
+      :media-poster="session?.poster || ''"
+      :video-lines="session?.lines || []"
+      :initial-line-index="activeLineIdx"
+      @close="showOfflineModal = false"
+    />
   </div>
 </template>

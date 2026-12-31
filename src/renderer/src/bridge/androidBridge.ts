@@ -23,6 +23,11 @@ import type {
   MediaSummary,
   NativePlayerOpenPayload,
   NativePlayerResult,
+  NetworkStatusInfo,
+  OfflineComicDownloadRequest,
+  OfflinePauseReason,
+  OfflineStateSnapshot,
+  OfflineVideoDownloadRequest,
   SearchChunkEvent,
   SearchProgressEvent,
   SkipConfig,
@@ -130,12 +135,38 @@ interface CinePlayerPlugin {
   ): Promise<PluginListenerHandle>
 }
 
+interface CineDownloadPlugin {
+  getState(): Promise<OfflineStateSnapshot>
+  getNetworkStatus(): Promise<NetworkStatusInfo>
+  setAllowCellular(options: { allow: boolean }): Promise<{ ok: boolean }>
+  enqueueVideos(options: { requests: OfflineVideoDownloadRequest[] }): Promise<OfflineStateSnapshot>
+  enqueueComics(options: { requests: OfflineComicDownloadRequest[] }): Promise<OfflineStateSnapshot>
+  saveVideoDanmaku(options: { taskId: string; danmakuJson: string }): Promise<{ ok: boolean }>
+  pauseTask(options: { taskId: string; reason?: OfflinePauseReason }): Promise<OfflineStateSnapshot>
+  pauseAll(options: { reason?: OfflinePauseReason }): Promise<OfflineStateSnapshot>
+  resumeTask(options: { taskId: string; allowCellular?: boolean }): Promise<OfflineStateSnapshot>
+  resumeAll(options: { allowCellular?: boolean }): Promise<OfflineStateSnapshot>
+  removeTask(options: { taskId: string }): Promise<OfflineStateSnapshot>
+  removeGroup(options: { kind: 'video' | 'comic'; groupKey: string }): Promise<OfflineStateSnapshot>
+  clearAll(options: { kind?: 'video' | 'comic' }): Promise<OfflineStateSnapshot>
+  switchVideoSources(options: { requests: import('@shared/types').OfflineSwitchVideoSourceRequest[] }): Promise<OfflineStateSnapshot>
+  addListener(
+    eventName: 'offlineState',
+    cb: (snapshot: OfflineStateSnapshot) => void
+  ): Promise<PluginListenerHandle>
+  addListener(
+    eventName: 'networkChange',
+    cb: (ev: { network: NetworkStatusInfo; pausedByCellular?: boolean }) => void
+  ): Promise<PluginListenerHandle>
+}
+
 const CineHttp = registerPlugin<CineHttpPlugin>('CineHttp')
 const CineProxy = registerPlugin<CineProxyPlugin>('CineProxy')
 const CineSniffer = registerPlugin<CineSnifferPlugin>('CineSniffer')
 const CineUpdater = registerPlugin<CineUpdaterPlugin>('CineUpdater')
 const CinePlayer = registerPlugin<CinePlayerPlugin>('CinePlayer')
 const CineWebBypass = registerPlugin<CineWebBypassPlugin>('CineWebBypass')
+const CineDownload = registerPlugin<CineDownloadPlugin>('CineDownload')
 
 const DEFAULT_COMIC_READER_PREFS: ComicReaderPrefs = {
   mode: 'vertical',
@@ -152,7 +183,7 @@ const DEFAULT_COMIC_READER_PREFS: ComicReaderPrefs = {
   }
 }
 
-const APP_VERSION = '2.0.0'
+const APP_VERSION = '2.0.1'
 const REPO_OWNER = 'q43353646'
 const REPO_NAME = 'CineBox'
 const RELEASES_API = `https://api.github.com/repos/${REPO_OWNER}/${REPO_NAME}/releases/latest`
@@ -240,6 +271,7 @@ const DEFAULT_SETTINGS: AppSettings = {
   autoCheckUpdate: true,
   ignoredUpdateVersion: '',
   alwaysOnTop: false,
+  allowCellularDownload: false,
   webdav: {
     enabled: false,
     serverUrl: '',
@@ -1685,6 +1717,146 @@ export function createAndroidCineBoxApi(): Window['cinebox'] {
       updateStateListeners.add(cb)
       return () => {
         updateStateListeners.delete(cb)
+      }
+    },
+
+    // ---- Android Native Offline Cache & Downloads ----
+    offlineGetState: async (): Promise<OfflineStateSnapshot> => {
+      if (!Capacitor.isNativePlatform()) {
+        return {
+          tasks: [],
+          stats: {
+            totalUsedBytes: 0,
+            videoUsedBytes: 0,
+            comicUsedBytes: 0,
+            freeDiskBytes: 0,
+            lowDiskThresholdBytes: 500 * 1024 * 1024,
+            offlineRootDir: ''
+          },
+          network: { type: 'wifi', isWifi: true, isMetered: false }
+        }
+      }
+      return CineDownload.getState()
+    },
+
+    offlineGetNetworkStatus: async (): Promise<NetworkStatusInfo> => {
+      if (!Capacitor.isNativePlatform()) {
+        return { type: 'wifi', isWifi: true, isMetered: false }
+      }
+      return CineDownload.getNetworkStatus()
+    },
+
+    offlineSetAllowCellular: async (allow: boolean): Promise<boolean> => {
+      if (Capacitor.isNativePlatform()) {
+        await CineDownload.setAllowCellular({ allow: Boolean(allow) }).catch(() => {})
+      }
+      return true
+    },
+
+    offlineEnqueueVideos: async (requests: OfflineVideoDownloadRequest[]): Promise<OfflineStateSnapshot> => {
+      if (!Capacitor.isNativePlatform()) {
+        return api.offlineGetState()
+      }
+      const snap = await CineDownload.enqueueVideos({ requests })
+      // 后台静默抓取各集弹幕并同步落盘到对应离线任务目录，实现断网照看弹幕
+      for (const req of requests) {
+        const taskId = `video:${req.mediaKey}:${req.episodeIndex}`
+        const epNum = req.episodeNumber || req.episodeIndex + 1
+        void danmakuEngine
+          .fetchAutoStream(req.title, epNum, req.episodeName)
+          .then((dm) => {
+            if (dm.items && dm.items.length > 0) {
+              return CineDownload.saveVideoDanmaku({
+                taskId,
+                danmakuJson: JSON.stringify(dm.items)
+              })
+            }
+            return null
+          })
+          .catch(() => {})
+      }
+      return snap
+    },
+
+    offlineEnqueueComics: async (requests: OfflineComicDownloadRequest[]): Promise<OfflineStateSnapshot> => {
+      if (!Capacitor.isNativePlatform()) {
+        return api.offlineGetState()
+      }
+      return CineDownload.enqueueComics({ requests })
+    },
+
+    offlinePauseTask: async (taskId: string, reason?: OfflinePauseReason) =>
+      Capacitor.isNativePlatform()
+        ? CineDownload.pauseTask({ taskId, reason })
+        : api.offlineGetState(),
+
+    offlinePauseAll: async (reason?: OfflinePauseReason) =>
+      Capacitor.isNativePlatform() ? CineDownload.pauseAll({ reason }) : api.offlineGetState(),
+
+    offlineResumeTask: async (taskId: string, allowCellular = false) =>
+      Capacitor.isNativePlatform()
+        ? CineDownload.resumeTask({ taskId, allowCellular })
+        : api.offlineGetState(),
+
+    offlineResumeAll: async (allowCellular = false) =>
+      Capacitor.isNativePlatform()
+        ? CineDownload.resumeAll({ allowCellular })
+        : api.offlineGetState(),
+
+    offlineRemoveTask: async (taskId: string) =>
+      Capacitor.isNativePlatform() ? CineDownload.removeTask({ taskId }) : api.offlineGetState(),
+
+    offlineRemoveGroup: async (kind: 'video' | 'comic', groupKey: string) =>
+      Capacitor.isNativePlatform()
+        ? CineDownload.removeGroup({ kind, groupKey })
+        : api.offlineGetState(),
+
+    offlineClearAll: async (kind?: 'video' | 'comic') =>
+      Capacitor.isNativePlatform() ? CineDownload.clearAll({ kind }) : api.offlineGetState(),
+
+    offlineSwitchVideoSources: async (
+      requests: import('@shared/types').OfflineSwitchVideoSourceRequest[]
+    ) =>
+      Capacitor.isNativePlatform()
+        ? CineDownload.switchVideoSources({ requests })
+        : api.offlineGetState(),
+
+    offlinePickAndChangeDir: async () => ({
+      ok: false,
+      error: '移动端使用应用私有沙盒目录存储'
+    }),
+
+    offlineOpenDir: async () => false,
+
+    onOfflineStateChange: (cb) => {
+      if (!Capacitor.isNativePlatform()) return () => {}
+      let handle: PluginListenerHandle | null = null
+      let disposed = false
+      void CineDownload.addListener('offlineState', (snap) => {
+        if (!disposed) cb(snap)
+      }).then((h) => {
+        if (disposed) void h.remove()
+        else handle = h
+      })
+      return () => {
+        disposed = true
+        if (handle) void handle.remove()
+      }
+    },
+
+    onNetworkStatusChange: (cb) => {
+      if (!Capacitor.isNativePlatform()) return () => {}
+      let handle: PluginListenerHandle | null = null
+      let disposed = false
+      void CineDownload.addListener('networkChange', (ev) => {
+        if (!disposed) cb(ev)
+      }).then((h) => {
+        if (disposed) void h.remove()
+        else handle = h
+      })
+      return () => {
+        disposed = true
+        if (handle) void handle.remove()
       }
     }
   }

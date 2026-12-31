@@ -76,6 +76,7 @@ export function buildComicImageProxyUrl(
     ua?: string
     requiresProxy?: boolean
     manualProxyUrl?: string
+    fast?: boolean
   } = {}
 ): string {
   const clean = String(rawUrl || '').trim()
@@ -89,6 +90,7 @@ export function buildComicImageProxyUrl(
   if (opts.ua) params.set('ua', opts.ua)
   if (opts.requiresProxy) params.set('useProxy', '1')
   if (opts.requiresProxy && opts.manualProxyUrl) params.set('proxy', opts.manualProxyUrl)
+  if (opts.fast) params.set('fast', '1')
   return `${proxyBaseUrl}/proxy/comic-image?${params.toString()}`
 }
 

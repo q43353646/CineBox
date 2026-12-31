@@ -40,6 +40,7 @@ export const usePlayerStore = defineStore('player', {
         initialEpisodeIndex?: number
         initialEpisodeName?: string
         initialPositionSec?: number
+        presetLines?: SourceLine[]
       }
     ) {
       this.session = {
@@ -54,7 +55,11 @@ export const usePlayerStore = defineStore('player', {
         director: media.director,
         description: media.description,
         doubanId: media.doubanId,
-        lines: media.matchedLines ? [...media.matchedLines] : [],
+        lines: options?.presetLines
+          ? [...options.presetLines]
+          : media.matchedLines
+            ? [...media.matchedLines]
+            : [],
         initialSourceId: options?.initialSourceId,
         initialLineIndex: options?.initialLineIndex,
         initialEpisodeIndex: options?.initialEpisodeIndex ?? 0,

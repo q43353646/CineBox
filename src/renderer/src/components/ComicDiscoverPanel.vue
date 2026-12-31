@@ -4,6 +4,7 @@ import { useRouter } from 'vue-router'
 import {
   AlertCircle,
   BookOpen,
+  ChevronRight,
   Clock,
   Layers,
   Loader2,
@@ -162,6 +163,7 @@ async function loadData(reset = true, forceRefresh = false) {
         hasMore.value = update.hasMore
         if (update.items.length > 0) {
           loading.value = false
+          comicStore.triggerCoverPrefetch(update.items, `comic-cov:${props.channel}:${seq}`)
         }
       },
       reset ? [] : items.value
@@ -169,6 +171,9 @@ async function loadData(reset = true, forceRefresh = false) {
 
     if (seq !== activeLoadSeq) return
     items.value = finalRes.items
+    if (finalRes.items.length > 0) {
+      comicStore.triggerCoverPrefetch(finalRes.items, `comic-cov:${props.channel}:${seq}:final`)
+    }
     doneSources.value = finalRes.doneSources
     totalSources.value = finalRes.totalSources
     hasMore.value = finalRes.hasMore && finalRes.items.length > 0
@@ -269,6 +274,11 @@ onBeforeUnmount(() => {
   observer?.disconnect()
   observer = null
 })
+
+defineExpose({
+  refresh: () => loadData(true, true),
+  loading
+})
 </script>
 
 <template>
@@ -276,8 +286,93 @@ onBeforeUnmount(() => {
     class="w-full h-full overflow-y-auto bg-surface-bg"
     :class="isMobileApp ? 'px-3 py-2.5 space-y-2.5' : 'px-4 md:px-7 py-4 md:py-5 space-y-4'"
   >
-    <!-- 1. 全源聚合筛选栏（移至最上方紧贴分类栏，与影视首页对齐） -->
+    <!-- 1. 移动端：无外框扁平横滑筛选区（与影视首页像素级对齐） -->
+    <section v-if="isMobileApp" class="space-y-2 text-[12.5px]">
+      <div class="flex items-center gap-2">
+        <span class="shrink-0 px-2.5 py-0.5 rounded-full bg-brand-soft text-brand text-[11px] font-semibold">
+          题材
+        </span>
+        <div
+          data-swipe-ignore
+          class="flex-1 min-w-0 flex items-center gap-1 overflow-x-auto no-scrollbar"
+        >
+          <button
+            v-for="g in COMIC_GENRES"
+            :key="g"
+            type="button"
+            class="shrink-0 whitespace-nowrap px-2.5 py-0.5 rounded-full transition"
+            :class="
+              selectedGenre === g ? 'text-brand font-semibold bg-brand-soft/60' : 'text-ink-muted'
+            "
+            @click="
+              selectedGenre = g;
+              loadData(true, false)
+            "
+          >
+            {{ g }}
+          </button>
+        </div>
+      </div>
+
+      <div class="flex items-center gap-2">
+        <span class="shrink-0 px-2.5 py-0.5 rounded-full bg-brand-soft text-brand text-[11px] font-semibold">
+          状态
+        </span>
+        <div
+          data-swipe-ignore
+          class="flex-1 min-w-0 flex items-center gap-1 overflow-x-auto no-scrollbar"
+        >
+          <button
+            v-for="st in statusOptions"
+            :key="st.id"
+            type="button"
+            class="shrink-0 whitespace-nowrap px-2.5 py-0.5 rounded-full transition"
+            :class="
+              selectedStatus === st.id ? 'text-brand font-semibold bg-brand-soft/60' : 'text-ink-muted'
+            "
+            @click="
+              selectedStatus = st.id;
+              loadData(true, false)
+            "
+          >
+            {{ st.label }}
+          </button>
+        </div>
+      </div>
+
+      <div class="flex items-center justify-between pt-0.5">
+        <div class="flex items-center">
+          <template v-for="(so, idx) in sortOptions" :key="so.id">
+            <span v-if="idx > 0" class="mx-2 text-surface-border text-[11px] select-none">|</span>
+            <button
+              type="button"
+              class="py-0.5 text-[13px] transition"
+              :class="selectedSort === so.id ? 'text-ink font-bold' : 'text-ink-muted'"
+              @click="
+                selectedSort = so.id;
+                loadData(true, false)
+              "
+            >
+              {{ so.label }}
+            </button>
+          </template>
+        </div>
+
+        <span class="inline-flex items-center gap-1 text-[12px] text-ink-muted shrink-0">
+          <Layers class="w-3.5 h-3.5 text-brand" />
+          <template v-if="doneSources < totalSources && totalSources > 0">
+            聚合中 {{ doneSources }}/{{ totalSources }} 源
+          </template>
+          <template v-else>
+            已聚合 {{ totalSources || comicStore.enabledSources.length }} 源
+          </template>
+        </span>
+      </div>
+    </section>
+
+    <!-- 1. PC 桌面端：扁平多行筛选栏 -->
     <section
+      v-else
       class="rounded-2xl bg-surface-panel/85 border border-surface-border/75 px-3.5 py-2.5 space-y-2 text-xs"
     >
       <div class="flex items-center gap-2">
@@ -369,49 +464,47 @@ onBeforeUnmount(() => {
       </div>
     </section>
 
-    <!-- 2. 继续阅读快捷条（位于筛选栏下方、网格上方，清晰显示精确页码） -->
-    <section v-if="recentHistory.length > 0" class="space-y-1.5">
-      <div class="flex items-center justify-between">
-        <div class="flex items-center gap-1.5 text-xs font-semibold text-ink">
-          <Clock class="w-3.5 h-3.5 text-brand" />
-          <span>继续阅读</span>
-        </div>
-        <button
-          type="button"
-          class="text-[11px] text-ink-muted hover:text-brand transition cursor-pointer"
-          @click="router.push({ path: '/comic/library', query: { tab: 'history' } })"
-        >
-          查看全部
-        </button>
-      </div>
-      <div
-        data-swipe-ignore
-        class="flex items-center gap-2.5 overflow-x-auto no-scrollbar pb-0.5"
+    <!-- 2. 继续阅读快捷条（与影视首页“继续观看”完全统一的轻量化单行横滑条） -->
+    <div
+      v-if="recentHistory.length > 0"
+      data-swipe-ignore
+      class="flex items-center gap-2 overflow-x-auto no-scrollbar border-t border-surface-border/70"
+      :class="isMobileApp ? 'pt-2 pb-0.5' : 'pt-3 pb-1 gap-2.5'"
+    >
+      <span class="inline-flex items-center gap-1 text-xs font-semibold text-ink-muted shrink-0">
+        <Clock class="w-3.5 h-3.5 text-brand" />
+        继续阅读
+      </span>
+      <button
+        v-for="h in recentHistory"
+        :key="`${h.sourceId}:${h.comicId}`"
+        type="button"
+        class="flex items-center gap-1.5 rounded-lg bg-surface-panel hover:bg-surface-subtle border border-surface-border/60 transition shrink-0 cursor-pointer text-left"
+        :class="isMobileApp ? 'pl-1.5 pr-2 py-1 max-w-[220px]' : 'pl-2 pr-2.5 py-1.5 gap-2 max-w-[260px]'"
+        @click="resumeComic(h)"
       >
-        <button
-          v-for="h in recentHistory"
-          :key="`${h.sourceId}:${h.comicId}`"
-          type="button"
-          class="shrink-0 w-[225px] sm:w-[245px] flex items-center gap-2.5 p-2 rounded-2xl bg-surface-panel border border-surface-border/75 hover:border-brand/40 transition text-left cursor-pointer"
-          @click="resumeComic(h)"
-        >
-          <div class="w-10 h-[54px] rounded-lg overflow-hidden bg-surface-subtle shrink-0">
-            <img
-              v-if="h.cover"
-              :src="getCoverSrc(h)"
-              :alt="h.title"
-              loading="lazy"
-              class="w-full h-full object-cover"
-            />
-          </div>
-          <div class="min-w-0 flex-1 space-y-0.5">
-            <p class="text-xs font-semibold text-ink truncate">{{ h.title }}</p>
-            <p class="text-[11px] text-brand truncate font-medium">{{ formatHistoryProgress(h) }}</p>
-            <p class="text-[10px] text-ink-faint truncate">{{ h.sourceName }}</p>
-          </div>
-        </button>
-      </div>
-    </section>
+        <img
+          v-if="h.cover"
+          :src="getCoverSrc(h)"
+          :alt="h.title"
+          loading="lazy"
+          class="w-5 h-7 rounded object-cover shrink-0 bg-surface-subtle"
+        />
+        <span class="text-xs font-medium text-ink truncate">{{ h.title }}</span>
+        <span class="text-[11px] text-brand shrink-0 max-w-[96px] truncate">
+          {{ formatHistoryProgress(h) }}
+        </span>
+        <ChevronRight class="w-3 h-3 text-ink-faint shrink-0" />
+      </button>
+      <button
+        type="button"
+        class="inline-flex items-center gap-0.5 text-[11px] text-ink-muted hover:text-brand shrink-0 pl-1 cursor-pointer"
+        @click="router.push({ path: '/comic/library', query: { tab: 'history' } })"
+      >
+        <span>全部</span>
+        <ChevronRight class="w-3 h-3" />
+      </button>
+    </div>
 
     <!-- 异常 / Cloudflare 过盾提示 -->
     <div
@@ -461,7 +554,7 @@ onBeforeUnmount(() => {
       class="grid grid-cols-3 sm:grid-cols-4 md:grid-cols-5 lg:grid-cols-6 gap-3 md:gap-4"
     >
       <article
-        v-for="item in items"
+        v-for="(item, idx) in items"
         :key="item.key"
         class="group cursor-pointer flex flex-col"
         @click="openComicDetail(item)"
@@ -473,7 +566,9 @@ onBeforeUnmount(() => {
             v-if="getAggregatedCoverSrc(item)"
             :src="getAggregatedCoverSrc(item)"
             :alt="item.title"
-            loading="lazy"
+            :loading="idx < 9 ? 'eager' : 'lazy'"
+            :fetchpriority="idx < 9 ? 'high' : 'auto'"
+            decoding="async"
             class="w-full h-full object-cover transition-transform duration-300 group-hover:scale-[1.03]"
             @error="onAggregatedCoverError(item)"
           />
