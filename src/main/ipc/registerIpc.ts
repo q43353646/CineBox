@@ -16,6 +16,9 @@ import type {
   DanmakuItem,
   FavoriteItem,
   MediaSummary,
+  OfflineComicDownloadRequest,
+  OfflinePauseReason,
+  OfflineVideoDownloadRequest,
   SkipConfig,
   VideoSource,
   WatchHistoryItem,
@@ -47,6 +50,7 @@ import { parseImportedWebRules, type WebRuleEngine } from '../services/webRuleEn
 import type { LocalStore } from '../store/localStore'
 import type { AppUpdaterManager } from '../updater/autoUpdater'
 import type { ComicHostBridge } from '../services/comicHostBridge'
+import type { OfflineDownloadManager } from '../services/offlineDownloadManager'
 
 export interface IpcContext {
   getWindow: () => BrowserWindow | null
@@ -61,6 +65,7 @@ export interface IpcContext {
   danmakuManager: DanmakuManager
   updater: AppUpdaterManager
   comicBridge: ComicHostBridge
+  offlineManager: OfflineDownloadManager
 }
 
 export function registerIpcHandlers(ctx: IpcContext): void {
@@ -1064,4 +1069,37 @@ export function registerIpcHandlers(ctx: IpcContext): void {
   ipcMain.handle('updater:download', () => updater.downloadUpdate())
   ipcMain.handle('updater:install', () => updater.quitAndInstall())
   ipcMain.handle('updater:ignore', (_e, version: string) => updater.ignoreVersion(version))
+
+  // ---- Offline Cache & Downloads ----
+  ipcMain.handle('offline:getState', () => ctx.offlineManager.getSnapshot())
+  ipcMain.handle('offline:getNetworkStatus', () => ctx.offlineManager.getNetworkStatus())
+  ipcMain.handle('offline:enqueueVideos', (_e, reqs: OfflineVideoDownloadRequest[]) =>
+    ctx.offlineManager.enqueueVideoDownloads(Array.isArray(reqs) ? reqs : [])
+  )
+  ipcMain.handle('offline:enqueueComics', (_e, reqs: OfflineComicDownloadRequest[]) =>
+    ctx.offlineManager.enqueueComicDownloads(Array.isArray(reqs) ? reqs : [])
+  )
+  ipcMain.handle('offline:pauseTask', (_e, payload: { taskId: string; reason?: OfflinePauseReason }) =>
+    ctx.offlineManager.pauseTask(payload.taskId, payload.reason || 'user')
+  )
+  ipcMain.handle('offline:pauseAll', (_e, reason?: OfflinePauseReason) =>
+    ctx.offlineManager.pauseAll(reason || 'user')
+  )
+  ipcMain.handle('offline:resumeTask', (_e, taskId: string) =>
+    ctx.offlineManager.resumeTask(taskId)
+  )
+  ipcMain.handle('offline:resumeAll', () => ctx.offlineManager.resumeAll())
+  ipcMain.handle('offline:removeTask', (_e, taskId: string) =>
+    ctx.offlineManager.removeTask(taskId)
+  )
+  ipcMain.handle('offline:removeGroup', (_e, payload: { kind: 'video' | 'comic'; groupKey: string }) =>
+    ctx.offlineManager.removeGroup(payload.kind, payload.groupKey)
+  )
+  ipcMain.handle('offline:clearAll', (_e, kind?: 'video' | 'comic') =>
+    ctx.offlineManager.clearAll(kind)
+  )
+  ipcMain.handle('offline:openDir', async () => {
+    await shell.openPath(ctx.offlineManager.getOfflineRootDir())
+    return true
+  })
 }

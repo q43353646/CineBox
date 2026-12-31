@@ -75,6 +75,7 @@ import com.q43353646.cinebox.cast.DlnaController
 import com.q43353646.cinebox.cast.DlnaDevice
 import com.q43353646.cinebox.cast.DlnaDiscovery
 import com.q43353646.cinebox.cast.DlnaProtocolUtils
+import com.q43353646.cinebox.download.OfflineDownloadEngine
 import com.q43353646.cinebox.plugins.AndroidStreamSniffer
 import com.q43353646.cinebox.plugins.CinePlayerPlugin
 import com.q43353646.cinebox.plugins.LocalStreamProxyServer
@@ -555,6 +556,7 @@ class NativePlayerActivity : AppCompatActivity() {
     // Playback & Metadata state
     private var mediaKey = ""
     private var mediaTitle = ""
+    private var mediaPoster = ""
     private var mediaYear = ""
     private var mediaArea = ""
     private var mediaRating = ""
@@ -709,6 +711,7 @@ class NativePlayerActivity : AppCompatActivity() {
             }
         }
         audioManager = getSystemService(AUDIO_SERVICE) as AudioManager
+        OfflineDownloadEngine.init(this, this)
 
         // 先预读 theme / mode 再搭建原生 UI
         val rawJson = readPayloadJson()
@@ -1578,6 +1581,23 @@ class NativePlayerActivity : AppCompatActivity() {
                 marginEnd = dp(8)
             }
         }
+        val offlineCacheBtn = TextView(this).apply {
+            text = "缓存"
+            setTextColor(colorBrand)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+            typeface = Typeface.DEFAULT_BOLD
+            setPadding(dp(12), dp(5), dp(12), dp(5))
+            background = GradientDrawable().apply {
+                cornerRadius = dp(14).toFloat()
+                setColor(if (isDarkMode) Color.parseColor("#1A2E25") else Color.parseColor("#E8F5EE"))
+                setStroke(dp(1), colorBrand)
+            }
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { marginEnd = dp(8) }
+            setOnClickListener { openOfflineCacheDialog() }
+        }
         favToggleBtn = TextView(this).apply {
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
             typeface = Typeface.DEFAULT_BOLD
@@ -1593,6 +1613,7 @@ class NativePlayerActivity : AppCompatActivity() {
             }
         }
         metaRow.addView(detailMetaView)
+        metaRow.addView(offlineCacheBtn)
         metaRow.addView(favToggleBtn)
         detailCol.addView(metaRow)
 
@@ -2100,6 +2121,7 @@ class NativePlayerActivity : AppCompatActivity() {
         mediaKey = obj.optString("mediaKey", "")
         githubProxyPrefix = obj.optString("githubProxyPrefix", "").trim()
         mediaTitle = obj.optString("title", "CineBox")
+        mediaPoster = obj.optString("poster", "")
         mediaYear = obj.optString("year", "")
         mediaArea = obj.optString("area", "")
         mediaRating = obj.optString("rating", "")
@@ -2864,6 +2886,26 @@ class NativePlayerActivity : AppCompatActivity() {
         scheduleBackgroundLineProbes()
 
         val sig = "$safeEpIdx:${ep.name}"
+        // 全局离线优先：若该集已完整缓存在本地，直接零流量秒播本地流与本地弹幕
+        val offlineHit = if (mediaKey.isNotBlank()) {
+            OfflineDownloadEngine.findCompletedVideoEpisode(mediaKey, safeEpIdx)
+        } else null
+        if (offlineHit != null) {
+            if (!offlineHit.danmakuJson.isNullOrBlank()) {
+                lastDanmakuItemsJson = offlineHit.danmakuJson
+                danmakuView.setItemsFromJson(offlineHit.danmakuJson)
+                updateDanmakuBadge()
+            } else if (notifyDanmaku && sig != lastNotifiedEpSignature) {
+                lastNotifiedEpSignature = sig
+                danmakuView.setItemsFromJson("[]")
+                updateDanmakuBadge()
+            }
+            currentRawMediaUrl = offlineHit.localPlayUrl
+            startMediaUrl(offlineHit.localPlayUrl, "", seekSec)
+            Toast.makeText(this, "已优先加载离线缓存", Toast.LENGTH_SHORT).show()
+            return
+        }
+
         if (notifyDanmaku && sig != lastNotifiedEpSignature) {
             lastNotifiedEpSignature = sig
             danmakuView.setItemsFromJson("[]")
@@ -2908,6 +2950,306 @@ class NativePlayerActivity : AppCompatActivity() {
             currentRawMediaUrl = ep.url
             startMediaUrl(wrapViaLocalProxy(ep.url, ref), ref, seekSec)
         }
+    }
+
+    private fun openOfflineCacheDialog() {
+        if (lines.isEmpty()) {
+            Toast.makeText(this, "线路尚未加载完成，请稍后再试", Toast.LENGTH_SHORT).show()
+            return
+        }
+        // 默认优先选中直连采集源（若当前正在播直连源则沿用当前源，否则优先推荐最快直连采集源）
+        var selectedLineIdx = activeLineIdx.coerceIn(0, lines.lastIndex)
+        if (lines[selectedLineIdx].needsSniff || lines[selectedLineIdx].kind == "web") {
+            val directIdx = lines.indexOfFirst { !it.needsSniff && it.kind != "web" && it.episodes.isNotEmpty() }
+            if (directIdx >= 0) selectedLineIdx = directIdx
+        }
+
+        val epStatusMap = OfflineDownloadEngine.getVideoEpisodeStatuses(mediaKey)
+        val selectedEpIndices = LinkedHashSet<Int>()
+
+        val root = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(16), dp(12), dp(16), dp(12))
+        }
+
+        val lineChipsScroll = HorizontalScrollView(this).apply {
+            isHorizontalScrollBarEnabled = false
+        }
+        val lineChipsRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+        }
+        lineChipsScroll.addView(lineChipsRow)
+        root.addView(lineChipsScroll)
+
+        val epListContainer = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+        }
+        val epScroll = ScrollView(this).apply {
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                dp(300)
+            ).apply { topMargin = dp(10) }
+        }
+        epScroll.addView(epListContainer)
+        root.addView(epScroll)
+
+        val actionBar = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(10) }
+        }
+        val selectAllBtn = TextView(this).apply {
+            text = "全选未缓存"
+            setTextColor(colorBrand)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+            typeface = Typeface.DEFAULT_BOLD
+            setPadding(dp(8), dp(8), dp(12), dp(8))
+        }
+        val startBtn = TextView(this).apply {
+            text = "开始缓存 (0)"
+            setTextColor(Color.WHITE)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+            typeface = Typeface.DEFAULT_BOLD
+            gravity = Gravity.CENTER
+            setPadding(dp(18), dp(9), dp(18), dp(9))
+            background = GradientDrawable().apply {
+                cornerRadius = dp(18).toFloat()
+                setColor(colorBrand)
+            }
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        actionBar.addView(selectAllBtn)
+        actionBar.addView(startBtn)
+        root.addView(actionBar)
+
+        lateinit var dialog: AlertDialog
+
+        fun updateStartText() {
+            startBtn.text = if (selectedEpIndices.isEmpty()) "请选择要缓存的集数" else "开始缓存 (${selectedEpIndices.size} 集)"
+            startBtn.alpha = if (selectedEpIndices.isEmpty()) 0.55f else 1f
+        }
+
+        fun rebuildEpisodeRows() {
+            epListContainer.removeAllViews()
+            selectedEpIndices.clear()
+            val curLine = lines.getOrNull(selectedLineIdx) ?: return
+            val eps = curLine.episodes
+            val cols = 3
+            var row: LinearLayout? = null
+            eps.forEachIndexed { idx, ep ->
+                if (idx % cols == 0) {
+                    row = LinearLayout(this).apply {
+                        orientation = LinearLayout.HORIZONTAL
+                        layoutParams = LinearLayout.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT,
+                            ViewGroup.LayoutParams.WRAP_CONTENT
+                        ).apply { bottomMargin = dp(8) }
+                    }
+                    epListContainer.addView(row)
+                }
+                val st = epStatusMap[idx]
+                val isDone = st == "completed"
+                val isBusy = st == "downloading" || st == "queued" || st == "resolving"
+                val chip = TextView(this).apply {
+                    text = when {
+                        isDone -> "${ep.name} · 已离线"
+                        isBusy -> "${ep.name} · 缓存中"
+                        else -> ep.name
+                    }
+                    maxLines = 1
+                    ellipsize = TextUtils.TruncateAt.END
+                    gravity = Gravity.CENTER
+                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+                    setPadding(dp(6), dp(10), dp(6), dp(10))
+                    layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                        marginEnd = if (idx % cols < cols - 1) dp(6) else 0
+                    }
+                }
+                fun styleChip() {
+                    val chosen = selectedEpIndices.contains(idx)
+                    chip.setTextColor(
+                        when {
+                            isDone -> Color.parseColor("#16A34A")
+                            isBusy -> Color.parseColor("#D97706")
+                            chosen -> Color.WHITE
+                            else -> if (isDarkMode) Color.WHITE else Color.parseColor("#1F2937")
+                        }
+                    )
+                    chip.background = GradientDrawable().apply {
+                        cornerRadius = dp(10).toFloat()
+                        setColor(
+                            when {
+                                chosen -> colorBrand
+                                isDone -> Color.parseColor("#1A16A34A")
+                                isBusy -> Color.parseColor("#1AD97706")
+                                else -> if (isDarkMode) Color.parseColor("#222624") else Color.parseColor("#F3F4F6")
+                            }
+                        )
+                    }
+                }
+                styleChip()
+                if (!isDone && !isBusy) {
+                    chip.setOnClickListener {
+                        if (selectedEpIndices.contains(idx)) selectedEpIndices.remove(idx)
+                        else selectedEpIndices.add(idx)
+                        styleChip()
+                        updateStartText()
+                    }
+                }
+                row?.addView(chip)
+            }
+            val rem = eps.size % cols
+            if (rem != 0) {
+                for (k in 0 until (cols - rem)) {
+                    row?.addView(View(this).apply {
+                        layoutParams = LinearLayout.LayoutParams(0, 1, 1f)
+                    })
+                }
+            }
+            updateStartText()
+        }
+
+        fun rebuildLineChips() {
+            lineChipsRow.removeAllViews()
+            lines.forEachIndexed { lIdx, ln ->
+                if (ln.episodes.isEmpty()) return@forEachIndexed
+                val isWeb = ln.needsSniff || ln.kind == "web"
+                val tag = if (isWeb) "网页嗅探" else "直连推荐"
+                val active = lIdx == selectedLineIdx
+                val tv = TextView(this).apply {
+                    text = "${cleanLineNameAt(lIdx)} ($tag)"
+                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
+                    setTextColor(if (active) Color.WHITE else colorMuted)
+                    setPadding(dp(10), dp(6), dp(10), dp(6))
+                    background = GradientDrawable().apply {
+                        cornerRadius = dp(14).toFloat()
+                        setColor(if (active) colorBrand else if (isDarkMode) Color.parseColor("#222624") else Color.parseColor("#EEF2F0"))
+                    }
+                    layoutParams = LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.WRAP_CONTENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT
+                    ).apply { marginEnd = dp(6) }
+                    setOnClickListener {
+                        selectedLineIdx = lIdx
+                        rebuildLineChips()
+                        rebuildEpisodeRows()
+                    }
+                }
+                lineChipsRow.addView(tv)
+            }
+        }
+
+        fun submitDownloads(allowCellularOnce: Boolean) {
+            val curLine = lines.getOrNull(selectedLineIdx) ?: return
+            val arr = JSONArray()
+            val sorted = selectedEpIndices.sorted()
+            for (epIdx in sorted) {
+                val ep = curLine.episodes.getOrNull(epIdx) ?: continue
+                val obj = JSONObject().apply {
+                    put("mediaKey", mediaKey.ifBlank { mediaTitle })
+                    put("title", mediaTitle)
+                    put("poster", mediaPoster)
+                    put("sourceId", curLine.sourceId)
+                    put("sourceName", cleanLineNameAt(selectedLineIdx))
+                    put("sourceType", if (curLine.kind == "web" || curLine.needsSniff) "web" else "api")
+                    put("episodeIndex", epIdx)
+                    put("episodeName", ep.name)
+                    put("episodeUrl", ep.url)
+                    put("needsSniff", ep.needsSniff || curLine.needsSniff)
+                    put("referer", ep.referer.ifBlank { curLine.referer })
+                    put("adFilter", adFilterOn)
+                    put("episodeNumber", epIdx + 1)
+                    put("allowCellular", allowCellularOnce)
+                }
+                arr.put(obj)
+            }
+            if (arr.length() == 0) return
+            OfflineDownloadEngine.enqueueVideos(arr)
+            if (sorted.contains(activeEpIdx) && lastDanmakuItemsJson.length > 4) {
+                val taskId = "video:${mediaKey.ifBlank { mediaTitle }}:$activeEpIdx"
+                OfflineDownloadEngine.saveVideoDanmaku(taskId, lastDanmakuItemsJson)
+            }
+            dialog.dismiss()
+            Toast.makeText(
+                this,
+                "已加入 ${arr.length()} 集至离线缓存（可在 我的 -> 离线缓存 查看）",
+                Toast.LENGTH_LONG
+            ).show()
+        }
+
+        selectAllBtn.setOnClickListener {
+            val curLine = lines.getOrNull(selectedLineIdx) ?: return@setOnClickListener
+            selectedEpIndices.clear()
+            curLine.episodes.forEachIndexed { idx, _ ->
+                val st = epStatusMap[idx]
+                if (st != "completed" && st != "downloading" && st != "queued" && st != "resolving") {
+                    selectedEpIndices.add(idx)
+                }
+            }
+            rebuildEpisodeRows()
+            // 重新勾选未缓存的全部项
+            val cur2 = lines.getOrNull(selectedLineIdx) ?: return@setOnClickListener
+            cur2.episodes.forEachIndexed { idx, _ ->
+                val st = epStatusMap[idx]
+                if (st != "completed" && st != "downloading" && st != "queued" && st != "resolving") {
+                    selectedEpIndices.add(idx)
+                }
+            }
+            // 直接刷新高亮
+            for (r in 0 until epListContainer.childCount) {
+                val rowView = epListContainer.getChildAt(r) as? LinearLayout ?: continue
+                for (c in 0 until rowView.childCount) {
+                    val v = rowView.getChildAt(c) as? TextView ?: continue
+                    val idx = r * 3 + c
+                    if (selectedEpIndices.contains(idx)) {
+                        v.setTextColor(Color.WHITE)
+                        v.background = GradientDrawable().apply {
+                            cornerRadius = dp(10).toFloat()
+                            setColor(colorBrand)
+                        }
+                    }
+                }
+            }
+            updateStartText()
+        }
+
+        startBtn.setOnClickListener {
+            if (selectedEpIndices.isEmpty()) return@setOnClickListener
+            val net = OfflineDownloadEngine.queryNetworkStatus()
+            if (net.type == "none") {
+                Toast.makeText(this, "当前无网络连接，无法开始缓存", Toast.LENGTH_SHORT).show()
+                return@setOnClickListener
+            }
+            if (!net.isWifi && !OfflineDownloadEngine.isAllowCellularGlobal()) {
+                AlertDialog.Builder(this)
+                    .setTitle("当前未连接 Wi-Fi")
+                    .setMessage("你正在使用移动网络，继续缓存 ${selectedEpIndices.size} 集影视将消耗移动流量，是否继续？")
+                    .setNegativeButton("取消", null)
+                    .setNeutralButton("始终允许流量下载") { _, _ ->
+                        OfflineDownloadEngine.setAllowCellularGlobal(true)
+                        submitDownloads(true)
+                    }
+                    .setPositiveButton("使用流量下载") { _, _ ->
+                        submitDownloads(true)
+                    }
+                    .show()
+                return@setOnClickListener
+            }
+            submitDownloads(false)
+        }
+
+        rebuildLineChips()
+        rebuildEpisodeRows()
+
+        dialog = AlertDialog.Builder(this)
+            .setTitle("离线缓存 · $mediaTitle")
+            .setView(root)
+            .setNegativeButton("关闭", null)
+            .create()
+        dialog.show()
     }
 
     private fun extractRawMediaUrl(url: String): String {

@@ -26,6 +26,7 @@ import { isMobileApp } from '../bridge/env'
 import { launchMobileNativePlayback } from '../bridge/mobilePlayerLauncher'
 import { useAppStore } from '../stores/appStore'
 import { useComicStore } from '../stores/comicStore'
+import { useOfflineStore } from '../stores/offlineStore'
 import { usePlayerStore } from '../stores/playerStore'
 
 const DesktopMeView = defineAsyncComponent(() => import('./DesktopMeView.vue'))
@@ -33,6 +34,7 @@ const DesktopMeView = defineAsyncComponent(() => import('./DesktopMeView.vue'))
 const router = useRouter()
 const appStore = useAppStore()
 const comicStore = useComicStore()
+const offlineStore = useOfflineStore()
 const playerStore = usePlayerStore()
 const checkingUpdate = ref(false)
 const syncing = ref(false)
@@ -371,6 +373,43 @@ onMounted(() => {
             <span class="text-[11.5px] font-medium text-ink">阅读记录</span>
           </button>
         </div>
+      </section>
+
+      <!-- 3.5 离线缓存快捷入口卡 -->
+      <section
+        class="rounded-3xl bg-surface-panel border border-surface-border/75 px-4 py-3 flex items-center justify-between gap-3 shadow-soft cursor-pointer active:scale-[0.99] transition"
+        @click="router.push('/offline')"
+      >
+        <div class="flex items-center gap-3 min-w-0">
+          <div class="w-10 h-10 rounded-2xl bg-brand-soft text-brand flex items-center justify-center shrink-0 relative">
+            <Download class="w-5 h-5" />
+            <span
+              v-if="offlineStore.runningCount > 0"
+              class="absolute -top-0.5 -right-0.5 min-w-[16px] h-4 px-1 rounded-full bg-amber-500 text-white text-[9px] font-bold flex items-center justify-center"
+            >
+              {{ offlineStore.runningCount }}
+            </span>
+          </div>
+          <div class="min-w-0">
+            <div class="flex items-center gap-2">
+              <span class="text-sm font-bold text-ink">离线缓存</span>
+              <span
+                v-if="offlineStore.completedCount > 0"
+                class="px-1.5 py-0.5 rounded-full bg-brand-soft text-brand text-[10px] font-semibold"
+              >
+                {{ offlineStore.completedCount }} 项已离线
+              </span>
+            </div>
+            <p class="text-[11px] text-ink-muted truncate mt-0.5">
+              {{
+                offlineStore.runningCount > 0
+                  ? `${offlineStore.runningCount} 个任务正在后台缓存 · 点击查看进度`
+                  : '管理已下载的影视剧集与漫画章节，断网随时秒看'
+              }}
+            </p>
+          </div>
+        </div>
+        <ChevronRight class="w-4 h-4 text-ink-faint shrink-0" />
       </section>
 
       <!-- 4. 我的漫画书架 · 封面横滑橱窗 -->

@@ -8,6 +8,7 @@ import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.InputStreamReader
 import java.io.OutputStream
+import java.io.RandomAccessFile
 import java.net.Inet4Address
 import java.net.InetAddress
 import java.net.NetworkInterface
@@ -178,6 +179,35 @@ object LocalStreamProxyServer {
     @Volatile
     private var activeComicPrefetchToken: String = ""
 
+    // 独立封面高速缓存池：L1 24MB 内存 LRU + L2 120MB 持久化磁盘 LRU + 8 路并发预热（与用户离线目录严格隔离）
+    private const val COVER_IMG_CACHE_MAX_BYTES = 24L * 1024L * 1024L
+    private const val COVER_IMG_DISK_MAX_BYTES = 120L * 1024L * 1024L
+    private val coverImgCache = object : LinkedHashMap<String, CachedTsSegment>(64, 0.75f, true) {}
+    private val coverImgCacheLock = Any()
+    private var coverImgCacheBytes = 0L
+
+    private val coverDiskLock = Any()
+    private val coverDiskIndex = object : LinkedHashMap<String, DiskRingSegmentEntry>(160, 0.75f, true) {}
+    private var coverDiskBytes = 0L
+    @Volatile
+    private var coverDiskDir: File? = null
+
+    private val coverImgInflight = ConcurrentHashMap<String, InflightSegmentSlot>()
+    private val coverPrefetchPool = Executors.newFixedThreadPool(8)
+    @Volatile
+    private var activeCoverPrefetchToken: String = ""
+
+    // 用户主动离线下载文件伺服根目录（仅 /offline/ 静态路由读取，位于 filesDir 下永不随临时缓存清除）
+    @Volatile
+    private var offlineRootDir: File? = null
+
+    fun setOfflineRootDir(dir: File?) {
+        if (dir != null && !dir.exists()) {
+            try { dir.mkdirs() } catch (_: Exception) {}
+        }
+        offlineRootDir = dir?.canonicalFile
+    }
+
     private fun comicHashKey(key: String): String {
         val md = MessageDigest.getInstance("SHA-1")
         return md.digest(key.toByteArray(Charsets.UTF_8)).joinToString("") { "%02x".format(it) }
@@ -312,10 +342,14 @@ object LocalStreamProxyServer {
         origin: String,
         ua: String,
         useProxy: Boolean,
-        manualProxyUrl: String
+        manualProxyUrl: String,
+        fast: Boolean = false,
+        forceBypass: Boolean = false
     ): CachedTsSegment? {
         val cacheKey = "${if (useProxy) "P" else "D"}::$referer::$targetUrl"
-        getCachedComicImage(cacheKey)?.let { return it.first }
+        if (!forceBypass) {
+            getCachedComicImage(cacheKey)?.let { return it.first }
+        }
 
         val newSlot = InflightSegmentSlot()
         val existing = comicImgInflight.putIfAbsent(cacheKey, newSlot)
@@ -325,13 +359,13 @@ object LocalStreamProxyServer {
 
         try {
             val fastClient = SharedOkHttp.buildClient(
-                timeoutMs = 6500L,
+                timeoutMs = if (fast) 4200L else 6500L,
                 manualProxyUrl = manualProxyUrl.takeIf { it.isNotBlank() },
                 useComicCookies = true,
                 bypassDoh = useProxy
             )
             val fallbackClient = SharedOkHttp.buildClient(
-                timeoutMs = 12000L,
+                timeoutMs = if (fast) 5200L else 12000L,
                 manualProxyUrl = manualProxyUrl.takeIf { it.isNotBlank() },
                 useComicCookies = true,
                 bypassDoh = useProxy
@@ -407,14 +441,390 @@ object LocalStreamProxyServer {
             val ua = it.optString("ua", "")
             val useProxy = it.optBoolean("useProxy", false)
             val proxy = it.optString("proxy", "")
+            val fast = it.optBoolean("fast", false)
             comicPrefetchPool.execute {
                 if (activeComicPrefetchToken != token) return@execute
                 val cacheKey = "${if (useProxy) "P" else "D"}::$referer::$url"
                 if (hasComicImageCached(cacheKey)) return@execute
-                fetchComicImageCoalesced(url, referer, origin, ua, useProxy, proxy)
+                fetchComicImageCoalesced(url, referer, origin, ua, useProxy, proxy, fast = fast)
             }
         }
         return count
+    }
+
+    // ---- 独立影视封面高速缓存池（L1 24MB 内存 + L2 120MB 持久化磁盘 + 8 路预热 + 豆瓣镜像容灾）----
+
+    private fun initCoverDiskCache(baseCacheDir: File?) {
+        synchronized(coverDiskLock) {
+            coverDiskIndex.clear()
+            coverDiskBytes = 0L
+            if (baseCacheDir == null) {
+                coverDiskDir = null
+                return
+            }
+            val dir = File(baseCacheDir, "cover_img_cache")
+            if (!dir.exists()) dir.mkdirs()
+            coverDiskDir = dir
+            val files = dir.listFiles()?.filter { it.isFile && it.name.endsWith(".bin") }?.sortedBy { it.lastModified() } ?: emptyList()
+            for (f in files) {
+                val hash = f.name.removeSuffix(".bin")
+                val meta = File(dir, "$hash.ct")
+                val ct = try {
+                    if (meta.exists()) meta.readText(Charsets.UTF_8).trim().ifBlank { "image/jpeg" } else "image/jpeg"
+                } catch (_: Exception) { "image/jpeg" }
+                val len = f.length()
+                if (len > 0L) {
+                    coverDiskIndex[hash] = DiskRingSegmentEntry(f, len, ct, 200)
+                    coverDiskBytes += len
+                }
+            }
+            evictCoverDiskLocked()
+        }
+    }
+
+    private fun evictCoverDiskLocked() {
+        val it = coverDiskIndex.entries.iterator()
+        while (coverDiskBytes > COVER_IMG_DISK_MAX_BYTES && it.hasNext()) {
+            val eldest = it.next()
+            coverDiskBytes = (coverDiskBytes - eldest.value.sizeBytes).coerceAtLeast(0L)
+            try { eldest.value.file.delete() } catch (_: Exception) {}
+            try { File(eldest.value.file.parentFile, "${eldest.key}.ct").delete() } catch (_: Exception) {}
+            it.remove()
+        }
+    }
+
+    private fun putCoverMemoryOnly(key: String, seg: CachedTsSegment) {
+        if (seg.data.size > 4 * 1024 * 1024) return
+        synchronized(coverImgCacheLock) {
+            coverImgCache.remove(key)?.let { coverImgCacheBytes = (coverImgCacheBytes - it.data.size).coerceAtLeast(0L) }
+            coverImgCache[key] = seg
+            coverImgCacheBytes += seg.data.size
+            val it = coverImgCache.entries.iterator()
+            while (coverImgCacheBytes > COVER_IMG_CACHE_MAX_BYTES && coverImgCache.size > 1 && it.hasNext()) {
+                val eldest = it.next()
+                coverImgCacheBytes = (coverImgCacheBytes - eldest.value.data.size).coerceAtLeast(0L)
+                it.remove()
+            }
+        }
+    }
+
+    private fun getCachedCoverImage(key: String): Pair<CachedTsSegment, String>? {
+        synchronized(coverImgCacheLock) {
+            coverImgCache[key]?.let { return Pair(it, "HIT-MEM") }
+        }
+        val hash = comicHashKey(key)
+        val entry = synchronized(coverDiskLock) { coverDiskIndex[hash] } ?: return null
+        return try {
+            val data = entry.file.readBytes()
+            if (data.isEmpty()) return null
+            val seg = CachedTsSegment(data, entry.contentType, 200)
+            putCoverMemoryOnly(key, seg)
+            Pair(seg, "HIT-DISK")
+        } catch (_: Exception) {
+            synchronized(coverDiskLock) {
+                coverDiskIndex.remove(hash)?.let { coverDiskBytes = (coverDiskBytes - it.sizeBytes).coerceAtLeast(0L) }
+            }
+            null
+        }
+    }
+
+    private fun hasCoverImageCached(key: String): Boolean {
+        synchronized(coverImgCacheLock) {
+            if (coverImgCache.containsKey(key)) return true
+        }
+        val hash = comicHashKey(key)
+        return synchronized(coverDiskLock) { coverDiskIndex.containsKey(hash) }
+    }
+
+    private fun putCachedCoverImage(key: String, seg: CachedTsSegment) {
+        putCoverMemoryOnly(key, seg)
+        val dir = coverDiskDir ?: return
+        if (seg.data.isEmpty() || seg.data.size > 6 * 1024 * 1024) return
+        val hash = comicHashKey(key)
+        val file = File(dir, "$hash.bin")
+        val meta = File(dir, "$hash.ct")
+        try {
+            file.writeBytes(seg.data)
+            meta.writeText(seg.contentType, Charsets.UTF_8)
+            synchronized(coverDiskLock) {
+                coverDiskIndex.remove(hash)?.let { coverDiskBytes = (coverDiskBytes - it.sizeBytes).coerceAtLeast(0L) }
+                coverDiskIndex[hash] = DiskRingSegmentEntry(file, seg.data.size.toLong(), seg.contentType, 200)
+                coverDiskBytes += seg.data.size.toLong()
+                evictCoverDiskLocked()
+            }
+        } catch (_: Exception) {
+            // ignore disk write error
+        }
+    }
+
+    private fun inferSmartCoverReferer(targetUrl: String, explicitReferer: String): String {
+        val clean = explicitReferer.trim()
+        if (clean.isNotBlank() && !clean.equals("none", ignoreCase = true)) {
+            if (clean.contains("douban.com", ignoreCase = true) && !targetUrl.contains("douban", ignoreCase = true)) {
+                return ""
+            }
+            return clean
+        }
+        return if (targetUrl.contains("douban", ignoreCase = true)) "https://movie.douban.com/" else ""
+    }
+
+    private fun buildDoubanMirrorCandidates(targetUrl: String): List<String> {
+        val list = mutableListOf(targetUrl)
+        val m = Regex("""^(https?://img)([1239])(\.doubanio\.com/.*)$""", RegexOption.IGNORE_CASE).matchEntire(targetUrl)
+        if (m != null) {
+            val sub = m.groupValues[2]
+            val alt = if (sub == "9") "2" else if (sub == "2") "9" else "2"
+            list.add("${m.groupValues[1]}$alt${m.groupValues[3]}")
+        }
+        return list
+    }
+
+    private fun fetchCoverImageCoalesced(
+        targetUrl: String,
+        explicitReferer: String,
+        forceBypass: Boolean = false
+    ): Pair<CachedTsSegment, String>? {
+        val ref = inferSmartCoverReferer(targetUrl, explicitReferer)
+        val cacheKey = "COVER::$ref::$targetUrl"
+        if (!forceBypass) {
+            getCachedCoverImage(cacheKey)?.let { return it }
+        }
+
+        val newSlot = InflightSegmentSlot()
+        val existing = coverImgInflight.putIfAbsent(cacheKey, newSlot)
+        if (existing != null) {
+            val awaited = existing.awaitResult()
+            return if (awaited != null) Pair(awaited, "MISS") else null
+        }
+
+        try {
+            val fastClient = SharedOkHttp.buildClient(timeoutMs = 4500L, manualProxyUrl = null, useComicCookies = false, bypassDoh = false)
+            val retryClient = SharedOkHttp.buildClient(timeoutMs = 5200L, manualProxyUrl = null, useComicCookies = false, bypassDoh = false)
+            val candidates = buildDoubanMirrorCandidates(targetUrl)
+            var resultSeg: CachedTsSegment? = null
+
+            for (urlToTry in candidates) {
+                if (resultSeg != null) break
+                val rb = Request.Builder()
+                    .url(urlToTry)
+                    .header("User-Agent", DEFAULT_UA)
+                    .header("Accept", "image/avif,image/webp,image/apng,image/*,*/*;q=0.8")
+                if (ref.isNotBlank()) rb.header("Referer", ref)
+                var code = 502
+                try {
+                    fastClient.newCall(rb.build()).execute().use { resp ->
+                        code = resp.code
+                        if (resp.isSuccessful) {
+                            val ct = resp.header("Content-Type") ?: "image/jpeg"
+                            val data = resp.body?.bytes()
+                            if (data != null && data.isNotEmpty() && !ct.contains("text/html", ignoreCase = true)) {
+                                resultSeg = CachedTsSegment(data, ct, 200)
+                            }
+                        }
+                    }
+                } catch (_: Exception) {
+                    // fall through to retry
+                }
+                if (resultSeg == null && (!urlToTry.contains("douban", ignoreCase = true) || code == 403 || code == 401)) {
+                    try {
+                        val rb2 = Request.Builder()
+                            .url(urlToTry)
+                            .header("User-Agent", DEFAULT_UA)
+                            .header("Accept", "image/avif,image/webp,image/apng,image/*,*/*;q=0.8")
+                            .header("Connection", "close")
+                        retryClient.newCall(rb2.build()).execute().use { resp ->
+                            if (resp.isSuccessful) {
+                                val ct = resp.header("Content-Type") ?: "image/jpeg"
+                                val data = resp.body?.bytes()
+                                if (data != null && data.isNotEmpty() && !ct.contains("text/html", ignoreCase = true)) {
+                                    resultSeg = CachedTsSegment(data, ct, 200)
+                                }
+                            }
+                        }
+                    } catch (_: Exception) {
+                        // try next mirror
+                    }
+                }
+            }
+
+            val seg = resultSeg
+            if (seg != null) {
+                putCachedCoverImage(cacheKey, seg)
+                newSlot.complete(seg)
+                return Pair(seg, "MISS")
+            }
+            newSlot.fail(RuntimeException("Cover fetch failed"))
+            return null
+        } finally {
+            coverImgInflight.remove(cacheKey, newSlot)
+        }
+    }
+
+    private fun scheduleCoverPrefetch(bodyJson: String): Int {
+        val obj = JSONObject(bodyJson)
+        val token = obj.optString("token", System.currentTimeMillis().toString())
+        activeCoverPrefetchToken = token
+        val arr = obj.optJSONArray("items") ?: return 0
+        val count = min(arr.length(), 24)
+        for (i in 0 until count) {
+            val it = arr.optJSONObject(i) ?: continue
+            val url = it.optString("url", "")
+            if (!url.startsWith("http://", true) && !url.startsWith("https://", true)) continue
+            val referer = it.optString("referer", "")
+            coverPrefetchPool.execute {
+                if (activeCoverPrefetchToken != token) return@execute
+                val ref = inferSmartCoverReferer(url, referer)
+                val cacheKey = "COVER::$ref::$url"
+                if (hasCoverImageCached(cacheKey)) return@execute
+                fetchCoverImageCoalesced(url, referer, forceBypass = false)
+            }
+        }
+        return count
+    }
+
+    private fun handleCoverImage(
+        output: OutputStream,
+        targetUrl: String,
+        referer: String,
+        forceBypass: Boolean,
+        keepAlive: Boolean
+    ): Boolean {
+        val res = fetchCoverImageCoalesced(targetUrl, referer, forceBypass)
+        if (res == null) {
+            writeText(output, 502, "Cover Fetch Failed", "Cover image fetch failed", keepAlive = false)
+            return false
+        }
+        val (seg, tier) = res
+        val connHeader = if (keepAlive) "keep-alive" else "close"
+        val sb = StringBuilder()
+        sb.append("HTTP/1.1 200 OK\r\n")
+        sb.append("Content-Type: ${seg.contentType}\r\n")
+        sb.append("Access-Control-Allow-Origin: *\r\n")
+        sb.append("Cache-Control: public, max-age=604800\r\n")
+        sb.append("X-CineBox-Cover-Cache: $tier\r\n")
+        sb.append("Content-Length: ${seg.data.size}\r\n")
+        sb.append("Connection: $connHeader\r\n\r\n")
+        output.write(sb.toString().toByteArray(Charsets.UTF_8))
+        output.write(seg.data)
+        output.flush()
+        return keepAlive
+    }
+
+    private fun handleOfflineStaticRequest(
+        output: OutputStream,
+        method: String,
+        rawPath: String,
+        rangeHeader: String?,
+        keepAlive: Boolean
+    ): Boolean {
+        val root = offlineRootDir
+        if (root == null) {
+            writeText(output, 404, "Not Found", "Offline root not configured", keepAlive = false)
+            return false
+        }
+        val relDecoded = try {
+            URLDecoder.decode(rawPath.removePrefix("/offline/"), "UTF-8")
+        } catch (_: Exception) {
+            writeText(output, 400, "Bad Request", "Invalid offline path", keepAlive = false)
+            return false
+        }.replace('\\', '/').trimStart('/')
+
+        if (relDecoded.isBlank() || relDecoded.contains("..")) {
+            writeText(output, 403, "Forbidden", "Invalid path", keepAlive = false)
+            return false
+        }
+        val targetFile = File(root, relDecoded).canonicalFile
+        if (!targetFile.path.startsWith(root.path + File.separator) && targetFile.path != root.path) {
+            writeText(output, 403, "Forbidden", "Path traversal blocked", keepAlive = false)
+            return false
+        }
+        if (!targetFile.exists() || !targetFile.isFile) {
+            writeText(output, 404, "Not Found", "Offline file missing", keepAlive = false)
+            return false
+        }
+
+        val ext = targetFile.extension.lowercase(Locale.US)
+        val contentType = when (ext) {
+            "m3u8" -> "application/vnd.apple.mpegurl; charset=utf-8"
+            "ts" -> "video/mp2t"
+            "mp4" -> "video/mp4"
+            "key" -> "application/octet-stream"
+            "json" -> "application/json; charset=utf-8"
+            "jpg", "jpeg" -> "image/jpeg"
+            "png" -> "image/png"
+            "webp" -> "image/webp"
+            "gif" -> "image/gif"
+            "avif" -> "image/avif"
+            else -> "application/octet-stream"
+        }
+        val totalLen = targetFile.length()
+        val connHeader = if (keepAlive) "keep-alive" else "close"
+
+        if (method == "HEAD") {
+            val sb = StringBuilder()
+            sb.append("HTTP/1.1 200 OK\r\n")
+            sb.append("Access-Control-Allow-Origin: *\r\n")
+            sb.append("Content-Type: $contentType\r\n")
+            sb.append("Accept-Ranges: bytes\r\n")
+            sb.append("Content-Length: $totalLen\r\n")
+            sb.append("Connection: $connHeader\r\n\r\n")
+            output.write(sb.toString().toByteArray(Charsets.UTF_8))
+            output.flush()
+            return keepAlive
+        }
+
+        var start = 0L
+        var end = (totalLen - 1L).coerceAtLeast(0L)
+        var isPartial = false
+        if (!rangeHeader.isNullOrBlank()) {
+            val m = rangeHeaderRegex.find(rangeHeader.trim())
+            if (m != null) {
+                start = m.groupValues[1].toLongOrNull() ?: 0L
+                val rawEnd = m.groupValues[2].toLongOrNull()
+                end = if (rawEnd != null) min(totalLen - 1L, rawEnd) else (totalLen - 1L)
+                isPartial = true
+            }
+        }
+        if (totalLen > 0L && (start >= totalLen || start > end)) {
+            val sb = StringBuilder()
+            sb.append("HTTP/1.1 416 Range Not Satisfiable\r\n")
+            sb.append("Access-Control-Allow-Origin: *\r\n")
+            sb.append("Content-Range: bytes */$totalLen\r\n")
+            sb.append("Content-Length: 0\r\n")
+            sb.append("Connection: close\r\n\r\n")
+            output.write(sb.toString().toByteArray(Charsets.UTF_8))
+            output.flush()
+            return false
+        }
+
+        val sendLen = if (totalLen == 0L) 0L else (end - start + 1L)
+        val sb = StringBuilder()
+        sb.append(if (isPartial) "HTTP/1.1 206 Partial Content\r\n" else "HTTP/1.1 200 OK\r\n")
+        sb.append("Access-Control-Allow-Origin: *\r\n")
+        sb.append("Content-Type: $contentType\r\n")
+        sb.append("Accept-Ranges: bytes\r\n")
+        if (isPartial) sb.append("Content-Range: bytes $start-$end/$totalLen\r\n")
+        sb.append("Content-Length: $sendLen\r\n")
+        sb.append("Cache-Control: ${if (ext == "m3u8") "no-cache" else "public, max-age=604800"}\r\n")
+        sb.append("Connection: $connHeader\r\n\r\n")
+        output.write(sb.toString().toByteArray(Charsets.UTF_8))
+
+        if (sendLen > 0L) {
+            RandomAccessFile(targetFile, "r").use { raf ->
+                raf.seek(start)
+                val buf = ByteArray(32768)
+                var remaining = sendLen
+                while (remaining > 0L) {
+                    val toRead = min(buf.size.toLong(), remaining).toInt()
+                    val n = raf.read(buf, 0, toRead)
+                    if (n <= 0) break
+                    output.write(buf, 0, n)
+                    remaining -= n
+                }
+            }
+        }
+        output.flush()
+        return keepAlive
     }
 
     private val executor = Executors.newCachedThreadPool()
@@ -837,6 +1247,7 @@ object LocalStreamProxyServer {
         diskCacheDir = dir
         maxDiskCacheBytes = maxBytes
         initComicDiskCache(baseCacheDir)
+        initCoverDiskCache(baseCacheDir)
     }
 
     fun setMeteredNetwork(metered: Boolean) {
@@ -1412,6 +1823,49 @@ object LocalStreamProxyServer {
                 val qIdx = rawTarget.indexOf('?')
                 val path = if (qIdx >= 0) rawTarget.substring(0, qIdx) else rawTarget
 
+                // 离线缓存本地静态伺服路由：/offline/<relPath>
+                if (path.startsWith("/offline/")) {
+                    val okKeep = try {
+                        handleOfflineStaticRequest(output, method, path, reqHeaders["range"], wantKeepAlive)
+                    } catch (_: java.io.IOException) {
+                        false
+                    } catch (e: Exception) {
+                        writeText(output, 502, "Bad Gateway", "Offline error: ${e.message}", keepAlive = false)
+                        false
+                    }
+                    if (!okKeep || !wantKeepAlive) break
+                    continue
+                }
+
+                // 封面高速并发预热路由
+                if (path == "/proxy/image-prefetch" && method == "POST") {
+                    val clen = reqHeaders["content-length"]?.toIntOrNull() ?: 0
+                    val bodyStr = if (clen in 1..262144) {
+                        val buf = CharArray(clen)
+                        var offset = 0
+                        while (offset < clen) {
+                            val n = reader.read(buf, offset, clen - offset)
+                            if (n <= 0) break
+                            offset += n
+                        }
+                        String(buf, 0, offset)
+                    } else "{}"
+                    val queued = try { scheduleCoverPrefetch(bodyStr) } catch (_: Exception) { 0 }
+                    val json = """{"ok":true,"queued":$queued}"""
+                    val bytes = json.toByteArray(Charsets.UTF_8)
+                    val sb = StringBuilder()
+                    sb.append("HTTP/1.1 202 Accepted\r\n")
+                    sb.append("Access-Control-Allow-Origin: *\r\n")
+                    sb.append("Content-Type: application/json; charset=utf-8\r\n")
+                    sb.append("Content-Length: ${bytes.size}\r\n")
+                    sb.append("Connection: ${if (wantKeepAlive) "keep-alive" else "close"}\r\n\r\n")
+                    output.write(sb.toString().toByteArray(Charsets.UTF_8))
+                    output.write(bytes)
+                    output.flush()
+                    if (!wantKeepAlive) break
+                    continue
+                }
+
                 // 漫画专用管理/预拉路由（不依赖 query.url）
                 if (path == "/proxy/comic-cache-clear") {
                     val cleared = clearComicImageCache()
@@ -1508,7 +1962,13 @@ object LocalStreamProxyServer {
                         "/proxy/m3u8", "/proxy/index.m3u8" ->
                             handleM3u8(output, targetUrl, adFilter, referer, publicBaseUrl, wantKeepAlive)
                         "/proxy/image" ->
-                            handleBinary(output, targetUrl, referer.ifBlank { "https://movie.douban.com/" }, reqHeaders["range"], wantKeepAlive, measureSpeed = false)
+                            handleCoverImage(
+                                output = output,
+                                targetUrl = targetUrl,
+                                referer = referer,
+                                forceBypass = query.containsKey("_r"),
+                                keepAlive = wantKeepAlive
+                            )
                         "/proxy/comic-image" ->
                             handleComicImage(
                                 output = output,
@@ -1518,6 +1978,8 @@ object LocalStreamProxyServer {
                                 ua = query["ua"] ?: "",
                                 useProxy = query["useProxy"] == "1",
                                 manualProxyUrl = query["proxy"] ?: "",
+                                fast = query["fast"] == "1",
+                                forceBypass = query.containsKey("_r"),
                                 keepAlive = wantKeepAlive
                             )
                         "/proxy/media" ->
@@ -1558,28 +2020,41 @@ object LocalStreamProxyServer {
         ua: String,
         useProxy: Boolean,
         manualProxyUrl: String,
+        fast: Boolean = false,
+        forceBypass: Boolean = false,
         keepAlive: Boolean
     ): Boolean {
         val cacheKey = "${if (useProxy) "P" else "D"}::$referer::$targetUrl"
-        val cached = getCachedComicImage(cacheKey)
-        if (cached != null) {
-            val (hit, tier) = cached
-            val connHeader = if (keepAlive) "keep-alive" else "close"
-            val sb = StringBuilder()
-            sb.append("HTTP/1.1 200 OK\r\n")
-            sb.append("Content-Type: ${hit.contentType}\r\n")
-            sb.append("Access-Control-Allow-Origin: *\r\n")
-            sb.append("Cache-Control: public, max-age=86400\r\n")
-            sb.append("X-CineBox-Comic-Cache: $tier\r\n")
-            sb.append("Content-Length: ${hit.data.size}\r\n")
-            sb.append("Connection: $connHeader\r\n\r\n")
-            output.write(sb.toString().toByteArray(Charsets.UTF_8))
-            output.write(hit.data)
-            output.flush()
-            return keepAlive
+        if (!forceBypass) {
+            val cached = getCachedComicImage(cacheKey)
+            if (cached != null) {
+                val (hit, tier) = cached
+                val connHeader = if (keepAlive) "keep-alive" else "close"
+                val sb = StringBuilder()
+                sb.append("HTTP/1.1 200 OK\r\n")
+                sb.append("Content-Type: ${hit.contentType}\r\n")
+                sb.append("Access-Control-Allow-Origin: *\r\n")
+                sb.append("Cache-Control: public, max-age=604800\r\n")
+                sb.append("X-CineBox-Comic-Cache: $tier\r\n")
+                sb.append("Content-Length: ${hit.data.size}\r\n")
+                sb.append("Connection: $connHeader\r\n\r\n")
+                output.write(sb.toString().toByteArray(Charsets.UTF_8))
+                output.write(hit.data)
+                output.flush()
+                return keepAlive
+            }
         }
 
-        val fetched = fetchComicImageCoalesced(targetUrl, referer, origin, ua, useProxy, manualProxyUrl)
+        val fetched = fetchComicImageCoalesced(
+            targetUrl = targetUrl,
+            referer = referer,
+            origin = origin,
+            ua = ua,
+            useProxy = useProxy,
+            manualProxyUrl = manualProxyUrl,
+            fast = fast,
+            forceBypass = forceBypass
+        )
         if (fetched == null) {
             writeText(output, 502, "Image Fetch Failed", "Comic image fetch failed", keepAlive = false)
             return false
@@ -1590,7 +2065,7 @@ object LocalStreamProxyServer {
         sb.append("HTTP/1.1 200 OK\r\n")
         sb.append("Content-Type: ${fetched.contentType}\r\n")
         sb.append("Access-Control-Allow-Origin: *\r\n")
-        sb.append("Cache-Control: public, max-age=86400\r\n")
+        sb.append("Cache-Control: public, max-age=604800\r\n")
         sb.append("X-CineBox-Comic-Cache: MISS\r\n")
         sb.append("Content-Length: ${fetched.data.size}\r\n")
         sb.append("Connection: $connHeader\r\n\r\n")

@@ -107,6 +107,8 @@ const pageTitle = computed(() => {
       return '影片详情'
     case '/me':
       return '我的'
+    case '/offline':
+      return '离线缓存'
     case '/comic':
       return '漫库'
     case '/comic/search':

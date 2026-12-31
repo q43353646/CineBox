@@ -162,6 +162,7 @@ async function loadData(reset = true, forceRefresh = false) {
         hasMore.value = update.hasMore
         if (update.items.length > 0) {
           loading.value = false
+          comicStore.triggerCoverPrefetch(update.items, `comic-cov:${props.channel}:${seq}`)
         }
       },
       reset ? [] : items.value
@@ -169,6 +170,9 @@ async function loadData(reset = true, forceRefresh = false) {
 
     if (seq !== activeLoadSeq) return
     items.value = finalRes.items
+    if (finalRes.items.length > 0) {
+      comicStore.triggerCoverPrefetch(finalRes.items, `comic-cov:${props.channel}:${seq}:final`)
+    }
     doneSources.value = finalRes.doneSources
     totalSources.value = finalRes.totalSources
     hasMore.value = finalRes.hasMore && finalRes.items.length > 0
@@ -461,7 +465,7 @@ onBeforeUnmount(() => {
       class="grid grid-cols-3 sm:grid-cols-4 md:grid-cols-5 lg:grid-cols-6 gap-3 md:gap-4"
     >
       <article
-        v-for="item in items"
+        v-for="(item, idx) in items"
         :key="item.key"
         class="group cursor-pointer flex flex-col"
         @click="openComicDetail(item)"
@@ -473,7 +477,9 @@ onBeforeUnmount(() => {
             v-if="getAggregatedCoverSrc(item)"
             :src="getAggregatedCoverSrc(item)"
             :alt="item.title"
-            loading="lazy"
+            :loading="idx < 9 ? 'eager' : 'lazy'"
+            :fetchpriority="idx < 9 ? 'high' : 'auto'"
+            decoding="async"
             class="w-full h-full object-cover transition-transform duration-300 group-hover:scale-[1.03]"
             @error="onAggregatedCoverError(item)"
           />

@@ -13,6 +13,7 @@ export const router = createRouter({
     { path: '/sources', name: 'sources', component: () => import('../views/SourcesView.vue') },
     { path: '/settings', name: 'settings', component: () => import('../views/SettingsView.vue') },
     { path: '/me', name: 'me', component: () => import('../views/MobileMeView.vue') },
+    { path: '/offline', name: 'offline', component: () => import('../views/OfflineCacheView.vue') },
     // 漫画模块路由（/comic/search 统一重定向至聚合搜索页漫画 Tab）
     { path: '/comic', name: 'comicDiscover', component: () => import('../views/ComicDiscoverView.vue') },
     {

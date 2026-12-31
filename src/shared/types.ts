@@ -524,6 +524,7 @@ export interface AppSettings {
   autoCheckUpdate: boolean
   ignoredUpdateVersion: string
   alwaysOnTop: boolean
+  allowCellularDownload?: boolean
   webdav: WebDavConfig
 }
 
@@ -745,4 +746,136 @@ export interface ComicBypassResult {
   cookies: string
   userAgent: string
   error?: string
+}
+
+// ============================================================
+// Offline Cache & Download Types (Windows + Android Unified)
+// ============================================================
+
+export type NetworkKind = 'wifi' | 'cellular' | 'none' | 'unknown'
+
+export interface NetworkStatusInfo {
+  type: NetworkKind
+  isWifi: boolean
+  isMetered: boolean
+}
+
+export type OfflineTaskKind = 'video' | 'comic'
+export type OfflineTaskStatus = 'queued' | 'resolving' | 'downloading' | 'paused' | 'completed' | 'error'
+export type OfflinePauseReason = 'user' | 'cellular' | 'low-disk'
+
+export interface OfflineVideoDownloadRequest {
+  mediaKey: string
+  title: string
+  poster?: string
+  sourceId: string
+  sourceName: string
+  sourceType: 'api' | 'web'
+  episodeIndex: number
+  episodeName: string
+  episodeUrl: string
+  needsSniff?: boolean
+  requiresProxy?: boolean
+  referer?: string
+  adFilter?: boolean
+  episodeNumber?: number
+  allowCellular?: boolean
+}
+
+export interface OfflineComicDownloadRequest {
+  comicKey: string
+  sourceId: string
+  sourceName: string
+  comicId: string
+  title: string
+  cover: string
+  coverReferer?: string
+  chapterId: string
+  chapterTitle: string
+  chapterIndex: number
+  totalChapters?: number
+  extra?: Record<string, string>
+  pages: ComicImagePage[]
+  requiresProxy?: boolean
+  manualProxyUrl?: string
+  allowCellular?: boolean
+}
+
+export interface OfflineDownloadTask {
+  id: string
+  kind: OfflineTaskKind
+  groupKey: string
+  title: string
+  subTitle: string
+  cover: string
+  coverReferer?: string
+  sourceId: string
+  sourceName: string
+  sourceType?: 'api' | 'web'
+  status: OfflineTaskStatus
+  progress: number
+  doneItems: number
+  totalItems: number
+  downloadedBytes: number
+  speedBytesPerSec: number
+  error?: string
+  pausedReason?: OfflinePauseReason
+  createdAt: number
+  updatedAt: number
+  completedAt?: number
+  /** 相对于 offlineRootDir 的路径（用于 /offline/<relPath> 本地伺服） */
+  localRelPath?: string
+  danmakuRelPath?: string
+  coverRelPath?: string
+  isHls?: boolean
+  meta: {
+    mediaKey?: string
+    episodeIndex?: number
+    episodeName?: string
+    episodeUrl?: string
+    needsSniff?: boolean
+    requiresProxy?: boolean
+    referer?: string
+    adFilter?: boolean
+    episodeNumber?: number
+    comicKey?: string
+    comicId?: string
+    chapterId?: string
+    chapterTitle?: string
+    chapterIndex?: number
+    totalChapters?: number
+    extra?: Record<string, string>
+    pageCount?: number
+  }
+}
+
+export interface OfflineStorageStats {
+  totalUsedBytes: number
+  videoUsedBytes: number
+  comicUsedBytes: number
+  freeDiskBytes: number
+  lowDiskThresholdBytes: number
+  offlineRootDir: string
+}
+
+export interface OfflineStateSnapshot {
+  tasks: OfflineDownloadTask[]
+  stats: OfflineStorageStats
+  network: NetworkStatusInfo
+}
+
+export interface OfflineComicManifest {
+  comicKey: string
+  sourceId: string
+  sourceName: string
+  comicId: string
+  title: string
+  chapterId: string
+  chapterTitle: string
+  chapterIndex: number
+  pages: Array<{
+    fileName: string
+    originalUrl: string
+    modifyImageScript?: string
+  }>
 }

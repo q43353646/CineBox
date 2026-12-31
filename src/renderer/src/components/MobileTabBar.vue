@@ -34,7 +34,8 @@ const tabs = [
       p === '/comic/library' ||
       p === '/sources' ||
       p === '/comic/sources' ||
-      p === '/settings'
+      p === '/settings' ||
+      p === '/offline'
   }
 ]
 </script>

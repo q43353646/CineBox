@@ -79,6 +79,33 @@ const currentQuickTags = computed(() => quickTagsMap[mediaType.value] || ['çƒ­é—
 const enabledSources = computed(() => appStore.sources.filter((s) => s.enabled))
 const latestHistory = computed(() => appStore.history.slice(0, 4))
 
+function triggerVideoCoverPrefetch(list: MediaSummary[]) {
+  if (!appStore.proxyBaseUrl || list.length === 0) return
+  const prefetchItems: Array<{ url: string; referer?: string }> = []
+  for (const it of list.slice(0, 18)) {
+    const raw = it.poster || ''
+    if (!raw) continue
+    try {
+      if (raw.includes('/proxy/image?')) {
+        const u = new URL(raw)
+        const target = u.searchParams.get('url')
+        const ref = u.searchParams.get('referer') || undefined
+        if (target) prefetchItems.push({ url: target, referer: ref })
+      } else if (/^https?:\/\//i.test(raw)) {
+        prefetchItems.push({ url: raw })
+      }
+    } catch {
+      // ignore malformed url
+    }
+  }
+  if (prefetchItems.length === 0) return
+  fetch(`${appStore.proxyBaseUrl}/proxy/image-prefetch`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ token: `vid:${props.tabId}:${Date.now()}`, items: prefetchItems })
+  }).catch(() => {})
+}
+
 async function loadData(reset = true) {
   hasLoadedOnce.value = true
   if (reset) {
@@ -108,9 +135,12 @@ async function loadData(reset = true) {
 
     if (reset) {
       items.value = res.items
+      triggerVideoCoverPrefetch(res.items)
     } else {
       const seen = new Set(items.value.map((i) => i.id))
-      items.value.push(...res.items.filter((i) => !seen.has(i.id)))
+      const appended = res.items.filter((i) => !seen.has(i.id))
+      items.value.push(...appended)
+      triggerVideoCoverPrefetch(appended)
     }
     hasMore.value = res.hasMore
     warning.value = res.warning || ''
@@ -653,10 +683,11 @@ defineExpose({
       "
     >
       <MediaCard
-        v-for="it in items"
+        v-for="(it, idx) in items"
         :key="it.id"
         :item="it"
         :compact="isMobileApp"
+        :eager="idx < 9"
         @select="openDetail"
         @play="quickPlay"
       />

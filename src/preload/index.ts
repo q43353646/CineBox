@@ -22,6 +22,11 @@ import type {
   MediaSummary,
   NativePlayerOpenPayload,
   NativePlayerResult,
+  NetworkStatusInfo,
+  OfflineComicDownloadRequest,
+  OfflinePauseReason,
+  OfflineStateSnapshot,
+  OfflineVideoDownloadRequest,
   SearchChunkEvent,
   SearchProgressEvent,
   SkipConfig,
@@ -341,7 +346,42 @@ const api = {
     return () => {
       ipcRenderer.removeListener('updater:state', listener)
     }
-  }
+  },
+
+  // ---- Offline Cache & Downloads ----
+  offlineGetState: () => ipcRenderer.invoke('offline:getState') as Promise<OfflineStateSnapshot>,
+  offlineGetNetworkStatus: () =>
+    ipcRenderer.invoke('offline:getNetworkStatus') as Promise<NetworkStatusInfo>,
+  offlineEnqueueVideos: (requests: OfflineVideoDownloadRequest[]) =>
+    ipcRenderer.invoke('offline:enqueueVideos', requests) as Promise<OfflineStateSnapshot>,
+  offlineEnqueueComics: (requests: OfflineComicDownloadRequest[]) =>
+    ipcRenderer.invoke('offline:enqueueComics', requests) as Promise<OfflineStateSnapshot>,
+  offlinePauseTask: (taskId: string, reason?: OfflinePauseReason) =>
+    ipcRenderer.invoke('offline:pauseTask', { taskId, reason }) as Promise<OfflineStateSnapshot>,
+  offlinePauseAll: (reason?: OfflinePauseReason) =>
+    ipcRenderer.invoke('offline:pauseAll', reason) as Promise<OfflineStateSnapshot>,
+  offlineResumeTask: (taskId: string, _allowCellular?: boolean) =>
+    ipcRenderer.invoke('offline:resumeTask', taskId) as Promise<OfflineStateSnapshot>,
+  offlineResumeAll: (_allowCellular?: boolean) =>
+    ipcRenderer.invoke('offline:resumeAll') as Promise<OfflineStateSnapshot>,
+  offlineRemoveTask: (taskId: string) =>
+    ipcRenderer.invoke('offline:removeTask', taskId) as Promise<OfflineStateSnapshot>,
+  offlineRemoveGroup: (kind: 'video' | 'comic', groupKey: string) =>
+    ipcRenderer.invoke('offline:removeGroup', { kind, groupKey }) as Promise<OfflineStateSnapshot>,
+  offlineClearAll: (kind?: 'video' | 'comic') =>
+    ipcRenderer.invoke('offline:clearAll', kind) as Promise<OfflineStateSnapshot>,
+  offlineOpenDir: () => ipcRenderer.invoke('offline:openDir') as Promise<boolean>,
+  offlineSetAllowCellular: async (_allow: boolean): Promise<boolean> => true,
+  onOfflineStateChange: (cb: (snapshot: OfflineStateSnapshot) => void): (() => void) => {
+    const listener = (_e: Electron.IpcRendererEvent, snap: OfflineStateSnapshot) => cb(snap)
+    ipcRenderer.on('offline:state', listener)
+    return () => {
+      ipcRenderer.removeListener('offline:state', listener)
+    }
+  },
+  onNetworkStatusChange: (
+    _cb: (ev: { network: NetworkStatusInfo; pausedByCellular?: boolean }) => void
+  ): (() => void) => () => {}
 }
 
 export type CineBoxApi = typeof api

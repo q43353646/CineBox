@@ -8,6 +8,7 @@ import {
   BookOpen,
   ChevronDown,
   ChevronUp,
+  Download,
   Layers,
   Loader2,
   Play,
@@ -20,11 +21,13 @@ import type { ComicChapter, ComicDetail, ComicSummary } from '@shared/types'
 import { CloudflareChallengeError } from '@core/comic/veneraRuntime'
 import { normalizeComicTitle } from '@shared/comicChapterMatch'
 import { isMobileApp } from '../bridge/env'
+import OfflineSelectModal from '../components/OfflineSelectModal.vue'
 import { useComicStore } from '../stores/comicStore'
 
 const route = useRoute()
 const router = useRouter()
 const comicStore = useComicStore()
+const showOfflineModal = ref(false)
 
 const sourceId = computed(() => String(route.query.sourceId || ''))
 const comicId = computed(() => String(route.query.comicId || ''))
@@ -423,7 +426,7 @@ onMounted(() => {
           <button
             type="button"
             :disabled="!detail"
-            class="flex-1 h-11 px-3.5 rounded-2xl border text-sm font-semibold inline-flex items-center justify-center gap-1.5 active:scale-[0.99] transition cursor-pointer disabled:opacity-50 shrink-0"
+            class="flex-1 h-11 px-3 rounded-2xl border text-xs sm:text-sm font-semibold whitespace-nowrap inline-flex items-center justify-center gap-1.5 active:scale-[0.99] transition cursor-pointer disabled:opacity-50 shrink-0"
             :class="
               inBookshelf
                 ? 'bg-brand-soft border-brand/40 text-brand'
@@ -433,6 +436,17 @@ onMounted(() => {
           >
             <BookMarked class="w-4 h-4 shrink-0" />
             <span>{{ inBookshelf ? '已在书架' : '加入书架' }}</span>
+          </button>
+
+          <button
+            type="button"
+            :disabled="!detail || detail.chapters.length === 0"
+            title="离线缓存章节"
+            class="h-11 px-3.5 rounded-2xl border border-surface-border bg-surface-panel hover:border-brand hover:text-brand text-ink text-sm font-semibold inline-flex items-center justify-center gap-1.5 active:scale-[0.99] transition cursor-pointer disabled:opacity-50 shrink-0"
+            @click="showOfflineModal = true"
+          >
+            <Download class="w-4 h-4 shrink-0" />
+            <span>缓存</span>
           </button>
         </div>
       </div>
@@ -598,5 +612,12 @@ onMounted(() => {
         </div>
       </div>
     </div>
+
+    <OfflineSelectModal
+      :visible="showOfflineModal"
+      mode="comic"
+      :comic-detail="detail"
+      @close="showOfflineModal = false"
+    />
   </div>
 </template>

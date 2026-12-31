@@ -19,6 +19,7 @@ import {
 import MobileTabBar from './components/MobileTabBar.vue'
 import TitleBar from './components/TitleBar.vue'
 import UpdateModal from './components/UpdateModal.vue'
+import CellularConfirmModal from './components/CellularConfirmModal.vue'
 import { isMobileApp } from './bridge/env'
 import {
   cancelMobilePlaybackLoading,
@@ -27,6 +28,7 @@ import {
 } from './bridge/mobilePlayerLauncher'
 import { useAppStore } from './stores/appStore'
 import { useComicStore } from './stores/comicStore'
+import { useOfflineStore } from './stores/offlineStore'
 import { usePlayerStore } from './stores/playerStore'
 import { exitMediaView } from './router'
 import { isMediaViewPath } from '@shared/navigationHistory'
@@ -37,6 +39,7 @@ const route = useRoute()
 const router = useRouter()
 const appStore = useAppStore()
 const comicStore = useComicStore()
+const offlineStore = useOfflineStore()
 const playerStore = usePlayerStore()
 
 const isComicReader = computed(() => route.path === '/comic/reader')
@@ -53,7 +56,7 @@ const desktopNavItems = [
     path: '/me',
     label: '我的',
     icon: User,
-    match: (p: string) => p === '/me' || p === '/library' || p === '/comic/library'
+    match: (p: string) => p === '/me' || p === '/library' || p === '/comic/library' || p === '/offline'
   }
 ]
 
@@ -75,6 +78,7 @@ function handleDesktopBack() {
 onMounted(() => {
   appStore.init()
   comicStore.init()
+  offlineStore.init()
 })
 
 watch(
@@ -242,5 +246,6 @@ watch(
     </transition>
 
     <UpdateModal />
+    <CellularConfirmModal />
   </div>
 </template>

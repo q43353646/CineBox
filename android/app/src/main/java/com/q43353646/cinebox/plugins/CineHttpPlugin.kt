@@ -47,13 +47,13 @@ object SharedOkHttp {
         val sslContext = SSLContext.getInstance("TLS")
         sslContext.init(null, arrayOf<TrustManager>(trustAllManager), SecureRandom())
         val dispatcher = Dispatcher().apply {
-            maxRequests = 96
-            maxRequestsPerHost = 16
+            maxRequests = 128
+            maxRequestsPerHost = 24
         }
         OkHttpClient.Builder()
             .dns(SharedDohEdgeDns.instance)
             .dispatcher(dispatcher)
-            .connectionPool(ConnectionPool(24, 5, TimeUnit.MINUTES))
+            .connectionPool(ConnectionPool(32, 5, TimeUnit.MINUTES))
             .retryOnConnectionFailure(true)
             .sslSocketFactory(sslContext.socketFactory, trustAllManager)
             .hostnameVerifier { _, _ -> true }

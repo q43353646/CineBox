@@ -8,6 +8,7 @@ import {
   ChevronRight,
   Clock,
   Cloud,
+  Download,
   Film,
   Play,
   RefreshCw,
@@ -24,11 +25,13 @@ import type {
 import logoImg from '../assets/logo.png'
 import { useAppStore } from '../stores/appStore'
 import { useComicStore } from '../stores/comicStore'
+import { useOfflineStore } from '../stores/offlineStore'
 import { usePlayerStore } from '../stores/playerStore'
 
 const router = useRouter()
 const appStore = useAppStore()
 const comicStore = useComicStore()
+const offlineStore = useOfflineStore()
 const playerStore = usePlayerStore()
 
 type DesktopMeTab = 'videoHistory' | 'comicHistory' | 'videoFavorites' | 'comicBookshelf'
@@ -305,8 +308,21 @@ onMounted(() => {
             </div>
           </div>
 
-          <!-- 三栏统计数字 -->
-          <div class="flex items-center gap-7 shrink-0">
+          <!-- 四栏统计数字（含离线缓存快捷直达） -->
+          <div class="flex items-center gap-6 shrink-0">
+            <button
+              type="button"
+              class="text-center group cursor-pointer relative"
+              @click="router.push('/offline')"
+            >
+              <p class="text-lg font-bold text-ink group-hover:text-brand transition tabular-nums inline-flex items-center gap-1">
+                <Download class="w-4 h-4 text-brand" />
+                <span>{{ offlineStore.completedCount }}</span>
+              </p>
+              <p class="text-xs text-ink-muted mt-0.5">
+                离线缓存{{ offlineStore.runningCount > 0 ? ` · ${offlineStore.runningCount}进行` : '' }}
+              </p>
+            </button>
             <button
               type="button"
               class="text-center group cursor-pointer"

@@ -169,7 +169,8 @@ export const useComicStore = defineStore('comic', {
       return buildComicImageProxyUrl(cover, appStore.proxyBaseUrl, {
         referer: coverReferer || (src ? src.customBaseUrl || src.defaultBaseUrl : undefined),
         requiresProxy: Boolean(src?.requiresProxy),
-        manualProxyUrl: manualProxy
+        manualProxyUrl: manualProxy,
+        fast: true
       })
     },
 
@@ -331,6 +332,38 @@ export const useComicStore = defineStore('comic', {
             ua: h['User-Agent'] || h['user-agent'] || '',
             useProxy: Boolean(src?.requiresProxy),
             proxy: src?.requiresProxy && manualProxy ? manualProxy : ''
+          }
+        })
+      if (items.length === 0) return
+      fetch(`${appStore.proxyBaseUrl}/proxy/comic-prefetch`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ token, items })
+      }).catch(() => {})
+    },
+
+    /**
+     * 首页漫画封面高速并发预热（绕过浏览器/WebView 6 连接上限，使用 fast 短超时不堵连接槽）
+     */
+    triggerCoverPrefetch(
+      list: Array<{ cover: string; sourceId: string; coverReferer?: string }>,
+      token: string
+    ): void {
+      const appStore = useAppStore()
+      if (!appStore.proxyBaseUrl || !list.length) return
+      const manualProxy =
+        appStore.settings?.proxyMode === 'manual' ? appStore.settings.manualProxyUrl : undefined
+      const items = list
+        .slice(0, 20)
+        .filter((it) => it?.cover && /^https?:\/\//i.test(it.cover))
+        .map((it) => {
+          const src = this.getSourceById(it.sourceId)
+          return {
+            url: it.cover,
+            referer: it.coverReferer || (src ? src.customBaseUrl || src.defaultBaseUrl : ''),
+            useProxy: Boolean(src?.requiresProxy),
+            proxy: src?.requiresProxy && manualProxy ? manualProxy : '',
+            fast: true
           }
         })
       if (items.length === 0) return
