@@ -183,7 +183,7 @@ const DEFAULT_COMIC_READER_PREFS: ComicReaderPrefs = {
   }
 }
 
-const APP_VERSION = '2.0.0'
+const APP_VERSION = '2.0.1'
 const REPO_OWNER = 'q43353646'
 const REPO_NAME = 'CineBox'
 const RELEASES_API = `https://api.github.com/repos/${REPO_OWNER}/${REPO_NAME}/releases/latest`
